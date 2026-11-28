@@ -265,6 +265,21 @@ None. The label | control | ↺ row reuses `K.icon_reset`, `K.changed_edge` and 
 - HC5: Esc innermost first, through `ImGui_Shortcut`.
 - HC6: unchanged: Space not forwarded while a popup is open.
 
+## Amendments after the first build (2026-11-28, TheFancyWolf in chat)
+
+These replace the matching parts of the sections above.
+
+- **Note menu, shorter.** Snap to Semitone, Quantize to Scale, Split at Edit Cursor, Merge Selected Notes and Move Edit Cursor to Note are removed: they are on the note action bar with their keys, and the menu was too tall. The menu now reads: Bypass (B) · Reset to Original Pitch (R) ─ Add Pitch Point Here · Reset Pitch Points (N) ─ the value rows ─ the note's name. The Help row reads "Note menu: bypass, reset, pitch points, values".
+- **Clear Track Default only in Settings.** It is removed from the top-bar value menu and the selection pill menu. Settings > Item Value Defaults gets a **Clear Track Default** button beside Restore Factory Defaults… (same quiet style; on the same line when it fits, else below). It is disabled with its reason in the tooltip ("No track default", "The item has no track", or analysing), and runs the existing `K.clear_track_default` (one undo point, status message).
+- **Range box menu (new).** Right-click the read-only Range box in the top bar: **Find Range and Key Again** (as in "…" and the Key / Scale menu) and **Analyze** / **Re-Analyze…** (the analysis settings, where Vocal Range is chosen). Each is disabled with its reason in the tooltip. Esc closes it (HC5).
+- **Pitched Items row menu.** It is drawn after the row's own style is popped (no item spacing, transparent hover fill, row text colour and font), so its spacing and hover highlight match the other menus.
+
+- **Show in Arrange scrolls vertically too.** After the horizontal scroll it selects the item's track alone, runs REAPER's "Track: Vertical scroll selected tracks into view" (40913) and puts the user's track selection back, inside the same undo block. This replaces the open question below about vertical scrolling.
+- **Note menu keys right-aligned.** The key of each note menu entry is drawn flush with the menu's right edge, where the value rows' ↺ end.
+- **Rows under an open menu take no hover.** The Pitched Items rows draw their hover fill only while the list itself is hovered, not while the row menu covers it.
+
+- **Show in Arrange removed from the row menu; a plain row click does it.** A plain click on a Pitched Items row (which already makes it the active item and selects it in REAPER) also scrolls the arrange view to the item when it is out of view: sideways keeping the zoom, and up or down to its track (40913, track selection put back). View only: no undo point. Cmd- and Shift-clicks only change the selection. The row menu reads Rename… · Remove Item… / Remove N Items… · Clear All Items (N)…. The row tooltip and the Help row say the click shows the item.
+
 ## Open questions / assumptions
 
 - **Show in Arrange vs Select in Arrange (needs your call).** You approved "Select in Arrange", but clicking a Pitched Items row already selects its item in the arrange view (`K.mirror_row_sel_to_arrange`), so that entry would add nothing. This doc specifies **Show in Arrange**: it selects the item and scrolls the arrange view horizontally to it. Vertical scrolling to the item's track has no clean API that leaves track selection alone, so it is left out. Alternatively, drop the entry.

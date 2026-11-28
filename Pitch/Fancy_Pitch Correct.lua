@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.33.0
+-- @version 2.34.0
 -- @changelog
---   Shift + Up / Down now moves the selected notes by an octave. The 10-cent fine-tune moved to Cmd + Up / Down (Ctrl on Windows), the same fine-adjust key as the rest of the script.
+--   Tidier right-click menus. The note menu is shorter: Bypass and Reset with their keys, the pitch point entries, the note's values as label | value | ↺ rows like Settings, then the note's name. Bypass in the menu acts on every selected note, like B. The Range box gets a menu (Find Range and Key Again, Analyze). Clear Track Default moves to Settings. The other menus are shorter and in Title Case, a greyed entry says why in its tooltip, the Pitched Items menu has one Remove entry that follows your selection, and clicking a Pitched Items row scrolls the arrange view to its item.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -951,7 +951,7 @@ K.item_off_defaults = function(data)
   return n
 end
 
---- The model part of "Reset this item to defaults": every item value (K.ITEM_KEYS) becomes its default
+--- The model part of "Reset Item to Defaults": every item value (K.ITEM_KEYS) becomes its default
 --- (K.item_default, by data.guid); Key and Scale are not changed, and the notes keep their own values. A model change
 --- only (K.reset_item_all writes it).
 K.item_reset_values = function(data)
@@ -1969,15 +1969,9 @@ K.MODE_UNUSED_TIP = {
   classic = "In Classic mode: how fast the pitch jumps between scale notes. 0% glides, 100% steps at once.",
 }
 K.TOLERANCE_IDLE_TIP = "Not used yet: raise Tighten first."
--- The note menu's value tooltips: what a change reaches, where the value comes from (the [level] tag), the gestures
+-- The note menu's value tooltips: what a change reaches, the gestures
 K.CM_SCOPE_NOTE = "Changes this note."
 K.CM_SCOPE_NOTES = "Changes the %d selected notes."
-K.CM_LEVEL = {
-  note = "[note]: this note has its own value.",
-  item = "[item]: this note uses the item's value.",
-  default = "[default]: this note uses the default value.",
-}
-K.CM_LEVEL_MODE_ITEM = "[item]: this note uses the item's mode."
 K.CM_GESTURES = string.format("Drag to change (%s-drag: fine). Double-click: back to the item's value. "
   .. "%s-click: type a value.", K.MOD_LABEL, K.MOD_LABEL)
 
@@ -8013,6 +8007,56 @@ K.value_track = function(dl, x1, x2, y2, lo_frac, hi_frac, color)
   if fx2 > fx1 then reaper.ImGui_DrawList_AddRectFilled(dl, fx1, top, fx2, y2, color) end
 end
 
+--- The label | control | \xE2\x86\xBA rows of the note and point menus (docs/design/pitch-correct-context-menus.md), laid out
+--- like the form rows (K.form_rows_draw with reset_icon). `labels`: every row's label (the label column fits the
+--- widest); min_w: the controls' least width. The controls take the width the menu's widest entry gives, so each
+--- \xE2\x86\xBA ends at the menu's right edge (where the shortcut column ends). Call where the first row starts.
+K.menu_rows_layout = function(mctx, labels, min_w)
+  local S = K.MODAL_SPACE
+  local label_w = 0
+  for _, t in ipairs(labels) do label_w = math.max(label_w, (reaper.ImGui_CalcTextSize(mctx, t)) or 0) end
+  local reset_w = reaper.ImGui_GetFrameHeight(mctx) or 0   -- MT1: the form rows' \xE2\x86\xBA size
+  local avail = (reaper.ImGui_GetContentRegionAvail(mctx)) or 0
+  local x0 = reaper.ImGui_GetCursorPosX(mctx) or 0
+  local col_x = x0 + label_w + S.control_gap
+  -- Whole pixels: the content is then exactly as wide as the menu, which does not creep wider frame by frame
+  local ctrl_w = math.floor(math.max(min_w, avail - label_w - reset_w - S.control_gap * 2))
+  return { col_x = col_x, ctrl_w = ctrl_w, reset_w = reset_w, reset_x = col_x + ctrl_w + S.control_gap }
+end
+
+--- One row of K.menu_rows_layout `lay`. row = { id, label, draw (draws the control, lay.ctrl_w wide; its own
+--- tooltip and gesture tests go right after the control), own (the value is the note's or point's own: the accent
+--- left edge, and the \xE2\x86\xBA lit), lit_tip, dim_tip (the tooltip of the lit / the dim and disabled \xE2\x86\xBA) }.
+--- Returns true when the \xE2\x86\xBA was clicked.
+K.menu_row = function(mctx, lay, row)
+  local P = Theme.get_palette()
+  Theme.align(mctx)
+  reaper.ImGui_TextColored(mctx, P.text_dim, row.label)
+  reaper.ImGui_SameLine(mctx, 0, 0)
+  reaper.ImGui_SetCursorPosX(mctx, lay.col_x)
+  reaper.ImGui_BeginGroup(mctx)
+  reaper.ImGui_PushItemWidth(mctx, lay.ctrl_w)
+  row.draw()
+  reaper.ImGui_PopItemWidth(mctx)
+  reaper.ImGui_EndGroup(mctx)
+  if row.own then K.changed_edge() end
+  reaper.ImGui_SameLine(mctx, 0, 0)
+  reaper.ImGui_SetCursorPosX(mctx, math.max((reaper.ImGui_GetCursorPosX(mctx) or 0) + K.MODAL_SPACE.control_gap,
+    lay.reset_x))
+  -- As the form rows' \xE2\x86\xBA: the icon is drawn on the draw list, which BeginDisabled does not fade, so a disabled one
+  -- takes P.text_dim with the disabled alpha (GetColorEx)
+  local reason = (not row.own) and row.dim_tip or nil
+  reaper.ImGui_BeginDisabled(mctx, reason ~= nil)
+  local col = P.text
+  if reason then col = reaper.ImGui_GetColorEx(mctx, P.text_dim) or P.text_dim end
+  local clicked = Theme.icon_btn(mctx, "###" .. row.id, K.icon_reset, { w = lay.reset_w, h = lay.reset_w, color = col })
+  reaper.ImGui_EndDisabled(mctx)
+  if reaper.ImGui_IsItemHovered(mctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+    Theme.tooltip(mctx, reason or row.lit_tip)
+  end
+  return clicked and reason == nil
+end
+
 -- Parameter colours on the canvas (K.param_color): the wash of a highlighted span and of a hovered note zone
 K.PARAM_WASH = { span = 0.26, zone = 0.27 }
 --- The colour of the parameter `key`, the same wherever it shows: its value bar, its drag readout and its highlight
@@ -9877,8 +9921,8 @@ local function draw_graph(draw_ctx, w, h)
       state.context_point = { note_idx = hp.note_idx, frame = hp.frame, start_st = hp_knot.st }
       reaper.ImGui_OpenPopup(draw_ctx, "##point_context_menu")
     elseif state.hovered_note and state.notes[state.hovered_note] then
-      -- A right-click on a note that is already selected keeps the selection: Tighten and Tolerance in the menu
-      -- write to every selected note
+      -- A right-click on a note that is already selected keeps the selection: the menu's commands and values act on
+      -- every selected note
       if not state.selected_notes[state.hovered_note] then
         state.selected_note = state.hovered_note
         state.selected_notes = { [state.hovered_note] = true }
@@ -11168,227 +11212,230 @@ local function draw_graph(draw_ctx, w, h)
       local cp = ctrl.center_pitch
       local nearest = math.floor(cp + 0.5)
       local cents = math.floor((cp - nearest) * 100 + 0.5)
-      local sign = cents >= 0 and "+" or ""
       local note_name = midi_to_name(nearest)
-      local in_scale = is_pitch_in_scale(nearest)
-      local scale_str = in_scale and "(In Scale)" or "(Out of Scale)"
-      local header = string.format("%s %s%d\xC2\xA2 %s", note_name, sign, cents, scale_str)
-
-      local pushed = Theme.push_font(draw_ctx, fonts.medium_bold)
-      reaper.ImGui_Text(draw_ctx, header)
-      Theme.pop_font(draw_ctx, pushed)
-      if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-        Theme.tooltip(draw_ctx, select(5, K.note_readout(cp, Theme.get_palette().canvas)))
-      end
-
-      reaper.ImGui_Separator(draw_ctx)
-
-      -- A wider gap between each control and its label on the right (the menu's rows read as label pairs)
-      local _, inner_y = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing())
-      reaper.ImGui_PushStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing(), L.md, inner_y)
-
-      local bp = ctrl.bypassed or false
-      local changed, new_bp = reaper.ImGui_Checkbox(draw_ctx, "Bypass This Note", bp)
-      if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-        Theme.tooltip(draw_ctx, K.tip("Bypass This Note",
-          "Turns the correction off for this note: it plays as sung. Its values and pitch points are kept.",
-          "B bypasses the selected notes."))
-      end
-      if changed then
-        ctrl.bypassed = new_bp
-        apply_envelope_to_take("Toggle Note Bypass")
-      end
-
-      reaper.ImGui_Separator(draw_ctx)
-
-      reaper.ImGui_PushItemWidth(draw_ctx, 120)
-
-      -- How many notes a row with `spread` writes to: every selected note when the menu's note is one of several
-      local spread_n = 0
-      if state.selected_notes[note_idx] then
-        for idx in pairs(state.selected_notes) do
-          if state.notes[idx] and state.notes[idx].controls then spread_n = spread_n + 1 end
-        end
-      end
-
-      --- One value row. `spread`: the value is written to every selected note (see spread_n), and the row says
-      --- how many. A value outside the cascade (Tighten, Slide In) has nothing to inherit and shows no level.
-      local function draw_cm_slider(label, key, min_v, max_v, fmt, scale, default, spread)
-         local level = get_override_level(note, key)
-         local cur_val = ctrl[key] or get_effective(note, key) or default or 0
-         if scale then cur_val = cur_val * scale end
-         spread = spread and spread_n > 1
-
-         -- param_drag tests the gestures right after the control (not after SameLine / TextDisabled, which would test the text)
-         local name = PARAM_LABELS[key] or label
-         -- The note's mode may not use this value: its text is dim (as in the top bar)
-         local unused = K.mode_unused(key, { note }, 1)
-         local dim = (unused == "mode" or unused == "hard")
-         if dim then reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_Text(), Theme.get_palette().text_dim) end
-         local s_changed, new_val, committed, reset = param_drag(draw_ctx, "cm_" .. key, label, cur_val, min_v, max_v, fmt)
-         if dim then reaper.ImGui_PopStyleColor(draw_ctx) end
-         -- The top bar's range fill (K.value_fill), in the parameter's colour
-         K.value_fill(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), K.param_color(key),
-            reaper.ImGui_CalcItemWidth(draw_ctx))
-         -- Tooltip of the drag (no item was submitted since): name, what it does, why it does nothing now (if so),
-         -- what it changes and where its value comes from, the gestures
-         if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
-            and not reaper.ImGui_IsItemActive(draw_ctx) then
-            local idle = K.tip(unused and K.MODE_UNUSED_TIP[unused],
-               (key == "tolerance" and unused ~= "mode" and (tonumber(get_effective(note, "tighten")) or 0) <= 0)
-                  and K.TOLERANCE_IDLE_TIP or nil)
-            local scope = spread and string.format(K.CM_SCOPE_NOTES, spread_n) or K.CM_SCOPE_NOTE
-            Theme.tooltip(draw_ctx, K.tip(name, K.VALUE_TIP[key], idle,
-               scope .. "\n" .. (K.CM_LEVEL[level] or ""), K.CM_GESTURES))
-         end
-         if K.drag_hot.hovered or K.drag_hot.active then
-            -- The canvas shades where this value acts on the menu's note
-            local set = state.setting_hint.menu_set
-            for k in pairs(set) do set[k] = nil end
-            set[note_idx] = true
-            if spread then
-               for idx in pairs(state.selected_notes) do set[idx] = true end
-            end
-            K.setting_hint(draw_ctx, key, K.drag_hot.active, set)
-         end
-         local edit = state.context_edit
-         if reset then
-            -- Double-click: drop the per-note override so the note inherits again (one undo point)
-            if edit and edit.key == key then state.context_edit = nil end
-            local had = ctrl[key] ~= nil
-            ctrl[key] = nil
-            if spread then
-               for idx in pairs(state.selected_notes) do
-                  local o = state.notes[idx]
-                  if o and o ~= note and o.controls and o.controls[key] ~= nil then
-                     o.controls[key] = nil
-                     had = true
-                  end
-               end
-            end
-            if had then
-               apply_envelope_to_take("Reset " .. name)
-            end
-         else
-            if s_changed then
-               -- The model is ahead of the envelope until the commit: remember the value to go back to (nil = inherit)
-               if not (edit and edit.note == note and edit.key == key) then
-                  edit = { note = note, key = key, raw = ctrl[key] }
-                  -- Each of the other selected notes remembers its own value for Esc
-                  if spread then
-                     edit.others = {}
-                     for idx in pairs(state.selected_notes) do
-                        local o = state.notes[idx]
-                        if o and o ~= note and o.controls then
-                           edit.others[#edit.others + 1] = { note = o, raw = o.controls[key] }
-                        end
-                     end
-                  end
-                  state.context_edit = edit
-               end
-               if scale then new_val = new_val / scale end
-               ctrl[key] = new_val
-               for _, o in ipairs(edit.others or {}) do o.note.controls[key] = new_val end
-            end
-            if committed and not nm_esc then
-               apply_envelope_to_take("Adjust " .. name)
-               state.context_edit = nil
-            end
-         end
-         if key == "tolerance" or key == "retune_speed" then
-            reaper.ImGui_SameLine(draw_ctx)
-            reaper.ImGui_TextDisabled(draw_ctx, "[" .. level .. "]")
-         end
-         if spread then
-            reaper.ImGui_SameLine(draw_ctx)
-            reaper.ImGui_TextDisabled(draw_ctx, string.format("(%d notes)", spread_n))
-         end
-      end
-
-      -- Mode: the note's mode in effect; a choice is written to the menu's note, or to every selected note when it
-      -- is one of several (as the value rows do), as one undo point. Choosing what every one already has does nothing
-      do
-        local choice, m_changed = Theme.combo(draw_ctx, "##cm_mode", K.MODES, K.mode_value(note) + 1,
-          { w = reaper.ImGui_CalcItemWidth(draw_ctx),
-            tooltip = K.tip("Mode", K.MODE_TIP,
-              (spread_n > 1 and string.format(K.CM_SCOPE_NOTES, spread_n) or K.CM_SCOPE_NOTE) .. "\n"
-                .. (ctrl.correct_mode ~= nil and K.CM_LEVEL.note or K.CM_LEVEL_MODE_ITEM)) })
-        -- The label sits where a value row's label does: the inner spacing right of the control
-        local inner = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing())
-        reaper.ImGui_SameLine(draw_ctx, 0, inner)
-        reaper.ImGui_Text(draw_ctx, "Mode")
-        reaper.ImGui_SameLine(draw_ctx)
-        reaper.ImGui_TextDisabled(draw_ctx, ctrl.correct_mode ~= nil and "[note]" or "[item]")
-        if spread_n > 1 then
-          reaper.ImGui_SameLine(draw_ctx)
-          reaper.ImGui_TextDisabled(draw_ctx, string.format("(%d notes)", spread_n))
-        end
-        if m_changed then
-          local targets = { note }
-          if spread_n > 1 then
-            for idx in pairs(state.selected_notes) do
-              local o = state.notes[idx]
-              if o and o ~= note and o.controls then targets[#targets + 1] = o end
-            end
-          end
-          local differs = false
-          for _, o in ipairs(targets) do
-            if K.mode_value(o) ~= choice - 1 then differs = true break end
-          end
-          if differs then
-            for _, o in ipairs(targets) do o.controls.correct_mode = choice - 1 end
-            apply_envelope_to_take("Set Mode")
-          end
-        end
-      end
-      draw_cm_slider(PARAM_LABELS.tighten, "tighten", 0, 100, "%.0f%%", 100, nil, true)
-      draw_cm_slider(PARAM_LABELS.tolerance, "tolerance", K.LIMITS.tolerance[1], K.LIMITS.tolerance[2], "%.0f \xC2\xA2", nil, nil, true)
-      draw_cm_slider(PARAM_LABELS.slide_in, "slide_in", 0, 100, "%.0f%%", 100, nil, true)
-      draw_cm_slider(PARAM_LABELS.retune_speed, "retune_speed", 0, 100, "%.0f%%", 100, nil, true)
-
-      reaper.ImGui_PopItemWidth(draw_ctx)
-      reaper.ImGui_PopStyleVar(draw_ctx)
-      reaper.ImGui_Separator(draw_ctx)
-
-      -- Snap, Quantize, Split and Reset are not repeated here: their keys are in the Shortcuts list and on the
-      -- note action bar. A disabled entry still explains itself.
       local item_tip_flags = reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()
-      -- Pitch points: add one where the menu was opened, or put the note's points back (disabled with the reason)
-      local _, add_reason = K.point_can_add(note, state.context_menu_time or note.start_time)
-      local add_why = (not state.show_smart_spots) and "layer is off"
-        or ctrl.bypassed and "note is bypassed"
-        or (not state.context_menu_live) and "zoom in first"
-        or add_reason == "no_pitch" and "no pitch here"
-        or add_reason == "too_close" and "a point is already here" or nil
-      local add_clicked = reaper.ImGui_MenuItem(draw_ctx, "Add Pitch Point Here", add_why, false, add_why == nil)
-      if reaper.ImGui_IsItemHovered(draw_ctx, item_tip_flags) then
-        Theme.tooltip(draw_ctx, K.tip("Add Pitch Point Here",
-          "Adds a point where you right-clicked. Drag it up or down to bend the pitch at that moment.",
-          "You can also double-click the pitch line."))
+      -- The command chosen: run after the menu is drawn, so every row of this frame reads the notes as they were
+      local run_cmd = nil
+
+      -- The selection, in note order (the right-click keeps it when the menu's note is in it, else selects that note)
+      local sel = {}
+      for idx in pairs(state.selected_notes) do
+        local o = state.notes[idx]
+        if o and o.controls then sel[#sel + 1] = idx end
       end
-      if add_clicked then
-        local knot, reason = K.point_add(note, state.context_menu_time or note.start_time)
-        if knot then
-          apply_envelope_to_take("Add Pitch Point")
-        elseif reason == "no_pitch" then
-          set_status("No pitch detected here: a point needs a pitch to sit on.")
+      table.sort(sel)
+      -- How many notes a value row writes to: every selected note when the menu's note is one of several
+      local spread_n = state.selected_notes[note_idx] and #sel or 0
+      local targets = { note }
+      if spread_n > 1 then
+        for _, idx in ipairs(sel) do
+          local o = state.notes[idx]
+          if o ~= note then targets[#targets + 1] = o end
+        end
+      end
+      --- Whether a note the value rows write to has its own `key` (the row's accent edge and lit \xE2\x86\xBA)
+      local function own_value(key)
+        for _, o in ipairs(targets) do
+          if o.controls[key] ~= nil then return true end
+        end
+        return false
+      end
+      --- One menu entry with its key in the shortcut column and, disabled, its reason in the tooltip (EP2)
+      --- The key is right-aligned at the menu's right edge (where the value rows' \xE2\x86\xBA end): MenuItem still gets it,
+      --- so the menu is wide enough, but draws it transparent, and it is drawn again flush right
+      local function entry(label, id, shortcut, checked, reason, tip)
+        local key_col
+        if shortcut then
+          key_col = reaper.ImGui_GetStyleColor(draw_ctx, reaper.ImGui_Col_TextDisabled())
+          reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_TextDisabled(), Theme.with_alpha(key_col, 0))
+        end
+        local clicked = reaper.ImGui_MenuItem(draw_ctx, label .. "###" .. id, shortcut, checked, reason == nil)
+        if shortcut then
+          reaper.ImGui_PopStyleColor(draw_ctx)
+          -- The content's right edge (the item itself reaches into the window padding): where the \xE2\x86\xBA end
+          local _, y1 = reaper.ImGui_GetItemRectMin(draw_ctx)
+          local _, y2 = reaper.ImGui_GetItemRectMax(draw_ctx)
+          local wx = reaper.ImGui_GetWindowPos(draw_ctx)
+          local pad_x = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_WindowPadding())
+          local x2 = wx and pad_x and (wx + reaper.ImGui_GetWindowWidth(draw_ctx) - pad_x)
+          local tw, th = reaper.ImGui_CalcTextSize(draw_ctx, shortcut)
+          if reason then   -- a disabled entry: faded as ImGui fades the rest of it
+            local a = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_DisabledAlpha()) or 1
+            key_col = Theme.with_alpha(key_col, a)
+          end
+          if x2 and y1 and y2 and tw then
+            reaper.ImGui_DrawList_AddText(reaper.ImGui_GetWindowDrawList(draw_ctx), x2 - tw,
+              y1 + ((y2 - y1) - th) * 0.5, key_col, shortcut)
+          end
+        end
+        if reaper.ImGui_IsItemHovered(draw_ctx, item_tip_flags) then
+          Theme.tooltip(draw_ctx, reason and K.tip(label, reason) or tip)
+        end
+        return clicked and reason == nil
+      end
+
+      -- 1. Bypass: every selected note, as B; checked when each one is bypassed
+      local all_bp = #sel > 0
+      for _, idx in ipairs(sel) do
+        if not state.notes[idx].controls.bypassed then all_bp = false break end
+      end
+      if #sel == 0 then all_bp = ctrl.bypassed == true end
+      if entry("Bypass", "cm_bypass", "B", all_bp, nil, K.tip("Bypass",
+          "Turns the correction off for the selected notes: they play as sung. Their values and pitch points are kept.")) then
+        run_cmd = function() K.note_action("bypass") end
+      end
+      -- 2. Reset to Original Pitch, on the selection (as R). Snap, Quantize, Split, Merge and Cursor are not repeated
+      -- here: they are on the note action bar, with their keys
+      if entry("Reset to Original Pitch", "cm_reset", "R", false, nil,
+          "Puts the selected notes back as detected: their pitch, values and pitch points.") then
+        run_cmd = function() reset_selected_note() end
+      end
+      reaper.ImGui_Separator(draw_ctx)
+
+      -- 3. Pitch points: add one where the menu was opened, or put the note's points back (disabled with the reason)
+      local _, add_reason = K.point_can_add(note, state.context_menu_time or note.start_time)
+      local add_why = (not state.show_smart_spots) and "The Pitch Points layer is off."
+        or ctrl.bypassed and "The note is bypassed."
+        or (not state.context_menu_live) and "Zoom in first."
+        or add_reason == "no_pitch" and "No pitch here."
+        or add_reason == "too_close" and "A point is already here." or nil
+      if entry("Add Pitch Point Here", "cm_add_point", "Double-click", false, add_why, K.tip("Add Pitch Point Here",
+          "Adds a point where you right-clicked. Drag it up or down to bend the pitch at that moment.",
+          "You can also double-click the pitch line.")) then
+        run_cmd = function()
+          local knot, reason = K.point_add(note, state.context_menu_time or note.start_time)
+          if knot then
+            apply_envelope_to_take("Add Pitch Point")
+          elseif reason == "no_pitch" then
+            set_status("No pitch detected here: a point needs a pitch to sit on.")
+          end
         end
       end
       local n_points = K.points_count(note)
-      local reset_points = reaper.ImGui_MenuItem(draw_ctx, string.format("Reset Pitch Points (%d)###reset_points", n_points),
-          n_points == 0 and "none moved or added" or nil, false, n_points > 0)
-      if reaper.ImGui_IsItemHovered(draw_ctx, item_tip_flags) then
-        Theme.tooltip(draw_ctx, K.tip("Reset Pitch Points",
-          "Puts this note's moved points back to 0 and removes the points you added.",
-          "One undo step."))
-      end
-      if reset_points then
-        local n_done = K.points_reset(note)
-        if n_done > 0 and apply_envelope_to_take("Reset Pitch Points") then
-          set_status(string.format("Reset %d pitch %s on %s. Undo reverts this.", n_done,
-            plural(n_done, "point", "points"), note_name))
+      if entry(string.format("Reset Pitch Points (%d)", n_points), "cm_reset_points", nil, false,
+          n_points == 0 and "No point moved or added." or nil, K.tip("Reset Pitch Points",
+          "Puts this note's moved points back to 0 and removes the points you added.", "One undo step.")) then
+        run_cmd = function()
+          local n_done = K.points_reset(note)
+          if n_done > 0 and apply_envelope_to_take("Reset Pitch Points") then
+            set_status(string.format("Reset %d pitch %s on %s. Undo reverts this.", n_done,
+              plural(n_done, "point", "points"), note_name))
+          end
         end
       end
+      reaper.ImGui_Separator(draw_ctx)
+
+      -- 4. The note's values: label | control | \xE2\x86\xBA rows (K.menu_row), in the top bar's order
+      local CM_LABELS = { "Mode", "Tighten", "Tolerance", "Strength", "Slide In" }
+      local lay = K.menu_rows_layout(draw_ctx, CM_LABELS, Theme.calc_combo_width(draw_ctx, K.MODES))
+      local scope = spread_n > 1 and string.format(K.CM_SCOPE_NOTES, spread_n) or K.CM_SCOPE_NOTE
+      local RESET_LIT, RESET_DIM = "Back to the item's value.", "Uses the item's value."
+
+      --- Drop `key` from every note the rows write to (the \xE2\x86\xBA and the double-click): one undo point when one had it
+      local function drop_own(key, undo_label)
+        local had = false
+        for _, o in ipairs(targets) do
+          if o.controls[key] ~= nil then o.controls[key], had = nil, true end
+        end
+        if had then apply_envelope_to_take(undo_label) end
+      end
+
+      -- Mode: a choice is written to every note the rows write to, as one undo point. Choosing what every one already
+      -- has does nothing
+      if K.menu_row(draw_ctx, lay, { id = "cm_mode_reset", label = "Mode", own = own_value("correct_mode"),
+          lit_tip = RESET_LIT, dim_tip = RESET_DIM,
+          draw = function()
+            local choice, m_changed = Theme.combo(draw_ctx, "##cm_mode", K.MODES, K.mode_value(note) + 1,
+              { w = lay.ctrl_w, tooltip = K.tip("Mode", K.MODE_TIP, scope) })
+            if not m_changed then return end
+            local differs = false
+            for _, o in ipairs(targets) do
+              if K.mode_value(o) ~= choice - 1 then differs = true break end
+            end
+            if differs then
+              for _, o in ipairs(targets) do o.controls.correct_mode = choice - 1 end
+              apply_envelope_to_take("Set Mode")
+            end
+          end }) then
+        drop_own("correct_mode", "Reset Mode")
+      end
+
+      --- One value row: param_drag as the top bar's (HC2 / HC3), written to every note the rows write to
+      local function value_row(label, key, min_v, max_v, fmt, scale)
+        local cur_val = ctrl[key] or get_effective(note, key) or 0
+        if scale then cur_val = cur_val * scale end
+        local name = PARAM_LABELS[key] or label
+        -- The note's mode may not use this value, or Tolerance waits for Tighten: the row is dim (still editable)
+        local unused = K.mode_unused(key, { note }, 1)
+        local idle = key == "tolerance" and unused ~= "mode" and (tonumber(get_effective(note, "tighten")) or 0) <= 0
+        local dim = unused == "mode" or unused == "hard" or idle
+        local s_changed, new_val, committed, reset
+        local icon_reset = K.menu_row(draw_ctx, lay, { id = "cm_reset_" .. key, label = label, own = own_value(key),
+          lit_tip = RESET_LIT, dim_tip = RESET_DIM,
+          draw = function()
+            -- param_drag tests the gestures right after the control
+            if dim then reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_Text(), P.text_dim) end
+            s_changed, new_val, committed, reset = param_drag(draw_ctx, "cm_" .. key, "", cur_val, min_v, max_v, fmt)
+            if dim then reaper.ImGui_PopStyleColor(draw_ctx) end
+            -- The top bar's range fill (K.value_fill), in the parameter's colour
+            K.value_fill(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), K.param_color(key), lay.ctrl_w)
+            -- Name, what it does, why it does nothing now (if so), what it changes, the gestures
+            if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
+               and not reaper.ImGui_IsItemActive(draw_ctx) then
+              Theme.tooltip(draw_ctx, K.tip(name, K.VALUE_TIP[key],
+                K.tip(unused and K.MODE_UNUSED_TIP[unused], idle and K.TOLERANCE_IDLE_TIP or nil), scope, K.CM_GESTURES))
+            end
+            if K.drag_hot.hovered or K.drag_hot.active then
+              -- The canvas shades where this value acts
+              local set = state.setting_hint.menu_set
+              for k in pairs(set) do set[k] = nil end
+              for _, o_idx in ipairs(spread_n > 1 and sel or { note_idx }) do set[o_idx] = true end
+              K.setting_hint(draw_ctx, key, K.drag_hot.active, set)
+            end
+          end })
+        local edit = state.context_edit
+        if reset or icon_reset then
+          -- Double-click or \xE2\x86\xBA: drop the notes' own value so they follow the item again (one undo point)
+          if edit and edit.key == key then state.context_edit = nil end
+          drop_own(key, "Reset " .. name)
+          return
+        end
+        if s_changed then
+          -- The model is ahead of the envelope until the commit: remember the value to go back to (nil = inherit)
+          if not (edit and edit.note == note and edit.key == key) then
+            edit = { note = note, key = key, raw = ctrl[key], others = {} }
+            -- Each of the other notes remembers its own value for Esc
+            for i = 2, #targets do
+              edit.others[#edit.others + 1] = { note = targets[i], raw = targets[i].controls[key] }
+            end
+            state.context_edit = edit
+          end
+          if scale then new_val = new_val / scale end
+          ctrl[key] = new_val
+          for _, o in ipairs(edit.others) do o.note.controls[key] = new_val end
+        end
+        if committed and not nm_esc then
+          apply_envelope_to_take("Adjust " .. name)
+          state.context_edit = nil
+        end
+      end
+      value_row("Tighten", "tighten", 0, 100, "%.0f%%", 100)
+      value_row("Tolerance", "tolerance", K.LIMITS.tolerance[1], K.LIMITS.tolerance[2], "%.0f \xC2\xA2", nil)
+      value_row("Strength", "retune_speed", 0, 100, "%.0f%%", 100)
+      value_row("Slide In", "slide_in", 0, 100, "%.0f%%", 100)
+      reaper.ImGui_Separator(draw_ctx)
+
+      -- 5. The note's name, last
+      local name_line = string.format("%s %s%d\xC2\xA2 \xC2\xB7 %s", note_name, cents >= 0 and "+" or "", cents,
+        is_pitch_in_scale(nearest) and "In Scale" or "Out of Scale")
+      local pushed = Theme.push_font(draw_ctx, fonts.medium_bold)
+      reaper.ImGui_Text(draw_ctx, name_line)
+      Theme.pop_font(draw_ctx, pushed)
+      if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(draw_ctx, select(5, K.note_readout(cp, P.canvas)))
+      end
+
+      if run_cmd then run_cmd() end
     end
     reaper.ImGui_EndPopup(draw_ctx)
   end
@@ -11403,7 +11450,7 @@ local function draw_graph(draw_ctx, w, h)
     state.context_edit = nil
   end
 
-  -- Point Context Menu: the offset of one pitch point, put it back, remove it (added points only)
+  -- Point Context Menu: the offset of one pitch point (its \xE2\x86\xBA puts it back), remove it (added points only)
   local point_menu_open = reaper.ImGui_BeginPopup(draw_ctx, "##point_context_menu")
   if point_menu_open then
     -- HC5: Esc closes this menu, unless its typed-entry popup is open (that one is innermost). Esc also ends an
@@ -11424,25 +11471,35 @@ local function draw_graph(draw_ctx, w, h)
       point_menu_open = false
     else
       local pt_hint = " Undo reverts this."
-      reaper.ImGui_PushItemWidth(draw_ctx, 120)
-      local _, inner_y = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing())
-      reaper.ImGui_PushStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing(), Theme.layout.md, inner_y)
-      local ch, val, committed, reset = param_drag(draw_ctx, "pt_offset", "Offset", pt_knot.st * 100,
-        -K.POINT_MAX_ST * 100, K.POINT_MAX_ST * 100, "%+.0f \xC2\xA2")
-      if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
-          and not reaper.ImGui_IsItemActive(draw_ctx) then
-        Theme.tooltip(draw_ctx, K.tip("Offset",
-          "How far this point bends the pitch, in cents (100\xC2\xA2 = one semitone). + bends up, - bends down.",
-          string.format("Drag to change (%s-drag: fine). Double-click: back to 0. %s-click: type a value.",
-            K.MOD_LABEL, K.MOD_LABEL)))
-      end
-      reaper.ImGui_PopStyleVar(draw_ctx)
-      reaper.ImGui_PopItemWidth(draw_ctx)
-      cpt.active = K.drag_hot.active   -- the Offset is being dragged or typed (the Preview Curve follows it)
-      if reset then
+      local pushed = Theme.push_font(draw_ctx, fonts.medium_bold)
+      reaper.ImGui_Text(draw_ctx, "Pitch Point")
+      Theme.pop_font(draw_ctx, pushed)
+      reaper.ImGui_Separator(draw_ctx)
+
+      -- Offset: label | control | \xE2\x86\xBA (K.menu_row); the \xE2\x86\xBA puts the point back to 0 (dim and disabled at 0)
+      local pt_fmt = "%+.0f \xC2\xA2"
+      local pad_x = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_FramePadding()) or 0
+      local min_w = ((reaper.ImGui_CalcTextSize(draw_ctx, string.format(pt_fmt, -K.POINT_MAX_ST * 100))) or 0) + pad_x * 2
+      local lay = K.menu_rows_layout(draw_ctx, { "Offset" }, min_w)
+      local ch, val, committed, reset
+      local icon_reset = K.menu_row(draw_ctx, lay, { id = "pt_offset_reset", label = "Offset", own = pt_knot.st ~= 0,
+        lit_tip = "Back to 0\xC2\xA2.", dim_tip = "Already at 0\xC2\xA2.",
+        draw = function()
+          ch, val, committed, reset = param_drag(draw_ctx, "pt_offset", "", pt_knot.st * 100,
+            -K.POINT_MAX_ST * 100, K.POINT_MAX_ST * 100, pt_fmt)
+          if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
+              and not reaper.ImGui_IsItemActive(draw_ctx) then
+            Theme.tooltip(draw_ctx, K.tip("Offset",
+              "How far this point bends the pitch, in cents (100\xC2\xA2 = one semitone). + bends up, - bends down.",
+              string.format("Drag to change (%s-drag: fine). Double-click: back to 0. %s-click: type a value.",
+                K.MOD_LABEL, K.MOD_LABEL)))
+          end
+          cpt.active = K.drag_hot.active   -- the Offset is being dragged or typed (the Preview Curve follows it)
+        end })
+      if reset or icon_reset then
         if pt_knot.st ~= 0 then
           K.point_set(pt_note, pt_knot, 0)
-          apply_envelope_to_take("Reset Pitch Point")
+          if apply_envelope_to_take("Reset Pitch Point") and icon_reset then set_status("Reset the pitch point." .. pt_hint) end
         end
         cpt.start_st, cpt.live = 0, nil
       else
@@ -11463,22 +11520,13 @@ local function draw_graph(draw_ctx, w, h)
 
       local cur = K.point_knot_at(pt_note, cpt.frame) or pt_knot
       local pt_tip_flags = reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()
-      local reset_pt = reaper.ImGui_MenuItem(draw_ctx, "Reset Point", cur.st == 0 and "already at 0" or nil, false, cur.st ~= 0)
-      if reaper.ImGui_IsItemHovered(draw_ctx, pt_tip_flags) then
-        Theme.tooltip(draw_ctx, "Puts this point back to 0\xC2\xA2: the pitch there is as sung.")
-      end
-      if reset_pt then
-        K.point_set(pt_note, cur, 0)
-        cpt.start_st, cpt.live = 0, nil
-        if apply_envelope_to_take("Reset Pitch Point") then set_status("Reset the pitch point." .. pt_hint) end
-      end
       local can_remove = cur.kind == "added"
-      local remove_pt = reaper.ImGui_MenuItem(draw_ctx, "Remove Point", not can_remove and "detected points stay" or nil, false, can_remove)
+      local remove_pt = reaper.ImGui_MenuItem(draw_ctx, "Remove Point###pt_remove", nil, false, can_remove)
       if reaper.ImGui_IsItemHovered(draw_ctx, pt_tip_flags) then
-        Theme.tooltip(draw_ctx, K.tip("Removes this point.",
-          "Only points you added can be removed. Points found by the analysis stay: reset them to 0 instead."))
+        Theme.tooltip(draw_ctx, can_remove and "Removes this point."
+          or K.tip("Only points you added can be removed.", "Points found by the analysis stay: reset them to 0 instead."))
       end
-      if remove_pt then
+      if remove_pt and can_remove then
         if K.point_remove(pt_note, cur) then
           if apply_envelope_to_take("Remove Pitch Point") then set_status("Removed the pitch point." .. pt_hint) end
           state.context_point = nil
@@ -11993,7 +12041,7 @@ K.row_sel_reset = function()
   state.row_sel_target = state.target_take_guid
 end
 
---- "Remove Selected" (on the On line) / row menu "Remove Selected Items (N)…": confirm before removing the selected rows (count, up to
+--- "Remove Selected" (on the On line) / row menu "Remove N Items…": confirm before removing the selected rows (count, up to
 --- five names, the pitch-algorithm resets). The guids are frozen here.
 K.request_remove_selected_confirm = function()
   local guids = K.row_sel_sync()
@@ -12162,13 +12210,12 @@ local BODY = {
   -- Row selection: the bar shown while two or more rows are selected, and the row's right-click menu
   sel_remove = "Remove Selected",
   sel_remove_tip_fmt = "Remove the %d selected items from Pitched Items and clear their envelopes and saved analysis (asks to confirm)",
-  menu_remove_one = "Remove This Item…",
-  menu_remove_sel_fmt = "Remove Selected Items (%d)…",
-  menu_no_selection = "no rows selected",
+  menu_remove_one = "Remove Item…",
+  menu_remove_sel_fmt = "Remove %d Items…",
   menu_wipe_fmt = "Clear All Items (%d)…",
   menu_rename = "Rename…",
   menu_rename_missing = "item not in project",
-  row_click_tip = string.format("Click to make this the active item · %s-click to add or remove · Shift-click for a range"
+  row_click_tip = string.format("Click to make this the active item and show it in the arrange · %s-click to add or remove · Shift-click for a range"
     .. "\nDouble-click to rename (the take in REAPER is renamed too)", K.MOD_LABEL),
 }
 
@@ -12304,7 +12351,7 @@ K.INFO_SECTIONS = {
     { K.MOD_LABEL .. " + Click", "Toggle note in/out of selection", panel = { "Select", 4, "Add / remove" } },
     { "← / →", "Select previous / next note (Shift=Extend)", panel = { "Select", 2, "Prev / next note" } },
     { "Click empty canvas", "Deselect, move the REAPER edit cursor" },
-    { "Click a Pitched Items row", "Switch the active item, select only that row" },
+    { "Click a Pitched Items row", "Switch the active item, select only that row, show it in the arrange view" },
     { K.MOD_LABEL .. " + Click a row", "Add / remove the row from the selection" },
     { "Shift + Click a row", "Select a range of rows" },
     { "Double-click a row's name", "Rename the item (Enter renames, Esc keeps the name)" },
@@ -12343,7 +12390,7 @@ K.INFO_SECTIONS = {
     { "Q", "Quantize selected note(s) to scale", panel = { "Edit", 6, "Quantize to scale" } },
     { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Edit", 4, "Bypass note" } },
     { "R / Backspace / Delete", "Reset note(s) to original detected pitch", panel = { "Edit", 3, "Reset pitch", "R" } },
-    { "Right-click a note", "Note menu: bypass, mode, values, pitch points", panel = { "Edit", 9, "Note menu", "Right-click" } },
+    { "Right-click a note", "Note menu: bypass, reset, pitch points, values", panel = { "Edit", 9, "Note menu", "Right-click" } },
     { "Click the pill", "Apply values to other items, or reset this item to defaults" },
     { "Right-click a top bar value", "Reset, or apply it to other items" },
     { "Double-click a value", "Back to the item's value (notes) or the default (item)" },
@@ -12671,7 +12718,9 @@ K.draw_items_body = function(sidebar_ctx)
         local card_y2 = card_y1 + card_h
 
         local dl = reaper.ImGui_GetWindowDrawList(sidebar_ctx)
-        local is_row_hovered = reaper.ImGui_IsMouseHoveringRect(sidebar_ctx, card_x1, card_y1, card_x2, card_y2)
+        -- Not while a popup (the row menu) covers the list: the rows under it do not take the hover
+        local is_row_hovered = reaper.ImGui_IsWindowHovered(sidebar_ctx)
+          and reaper.ImGui_IsMouseHoveringRect(sidebar_ctx, card_x1, card_y1, card_x2, card_y2)
         -- A selected row takes the selection tint; the active row keeps its accent bar (and bold name) either way
         if is_selected then
           reaper.ImGui_DrawList_AddRectFilled(dl, card_x1, card_y1, card_x2, card_y2, P.select, L.rounding)
@@ -12773,27 +12822,10 @@ K.draw_items_body = function(sidebar_ctx)
            and reaper.ImGui_IsItemHovered(sidebar_ctx) and reaper.ImGui_IsMouseDoubleClicked(sidebar_ctx, 0) then
           row_action = { kind = "rename", guid = guid }
         end
-        if not renaming and not rows_locked and reaper.ImGui_BeginPopupContextItem(sidebar_ctx, "##row_menu") then
-          if reaper.ImGui_Shortcut(sidebar_ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(sidebar_ctx) end
-          local rename_reason = is_missing and BODY.menu_rename_missing or nil
-          if reaper.ImGui_MenuItem(sidebar_ctx, BODY.menu_rename, rename_reason, false, rename_reason == nil) then
-            row_action = { kind = "rename", guid = guid }
-          end
-          if reaper.ImGui_MenuItem(sidebar_ctx, BODY.menu_remove_one) then
-            row_action = { kind = "remove_one", guid = guid }
-          end
-          local sel_n = #sel_list
-          local sel_reason = sel_n == 0 and BODY.menu_no_selection or nil
-          if reaper.ImGui_MenuItem(sidebar_ctx, string.format(BODY.menu_remove_sel_fmt, sel_n) .. "###menu_remove_sel",
-               sel_reason, false, sel_reason == nil) then
-            row_action = { kind = "remove_selected" }
-          end
-          reaper.ImGui_Separator(sidebar_ctx)
-          local all_n = #state.session_order
-          if reaper.ImGui_MenuItem(sidebar_ctx, string.format(BODY.menu_wipe_fmt, all_n) .. "###menu_wipe") then
-            row_action = { kind = "wipe" }
-          end
-          reaper.ImGui_EndPopup(sidebar_ctx)
+        -- Right-click opens the row menu; it is drawn further down, once the row's style (no item spacing, no hover
+        -- fill, the row's text colour and font) is popped, so the menu looks and hovers like every other menu
+        if not renaming and not rows_locked then
+          reaper.ImGui_OpenPopupOnItemClick(sidebar_ctx, "##row_menu", reaper.ImGui_PopupFlags_MouseButtonRight())
         end
         if rows_locked then reaper.ImGui_EndDisabled(sidebar_ctx) end
         reaper.ImGui_PopStyleVar(sidebar_ctx, 2)
@@ -12812,6 +12844,34 @@ K.draw_items_body = function(sidebar_ctx)
             if state_tip then state_para = "Outdated: " .. state_tip end
           end
           Theme.tooltip(sidebar_ctx, K.tip(facts, state_para, BODY.row_click_tip))
+        end
+
+        -- The row menu (opened on the name above), outside the row's pushed style
+        if not renaming and not rows_locked and reaper.ImGui_BeginPopup(sidebar_ctx, "##row_menu") then
+          if reaper.ImGui_Shortcut(sidebar_ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(sidebar_ctx) end
+          -- A disabled entry has its reason in its tooltip (EP2); the shortcut column only carries real gestures
+          local missing_reason = is_missing and BODY.menu_rename_missing or nil
+          local row_tip_flags = reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()
+          if reaper.ImGui_MenuItem(sidebar_ctx, BODY.menu_rename .. "###menu_rename", "Double-click", false,
+               missing_reason == nil) and missing_reason == nil then
+            row_action = { kind = "rename", guid = guid }
+          end
+          if missing_reason and reaper.ImGui_IsItemHovered(sidebar_ctx, row_tip_flags) then
+            Theme.tooltip(sidebar_ctx, missing_reason)
+          end
+          -- The clicked row inside a selection of two or more: Remove acts on the selection, else on the row
+          local on_sel = state.row_sel[guid] and #sel_list >= 2
+          reaper.ImGui_Separator(sidebar_ctx)
+          local remove_label = on_sel and string.format(BODY.menu_remove_sel_fmt, #sel_list) or BODY.menu_remove_one
+          if reaper.ImGui_MenuItem(sidebar_ctx, remove_label .. "###menu_remove") then
+            row_action = on_sel and { kind = "remove_selected" } or { kind = "remove_one", guid = guid }
+          end
+          reaper.ImGui_Separator(sidebar_ctx)
+          local all_n = #state.session_order
+          if reaper.ImGui_MenuItem(sidebar_ctx, string.format(BODY.menu_wipe_fmt, all_n) .. "###menu_wipe") then
+            row_action = { kind = "wipe" }
+          end
+          reaper.ImGui_EndPopup(sidebar_ctx)
         end
 
         -- State tag (dim text, never colour alone), right before the X
@@ -12893,6 +12953,39 @@ K.mirror_row_sel_to_arrange = function()
   state.last_seen_sel_guid = (sel_take and not reaper.TakeIsMIDI(sel_take)) and get_take_guid(sel_take) or nil
 end
 
+--- A plain click on a Pitched Items row brings its item into the arrange view (the user: "I almost always want to see
+--- it when I'm working on it"): sideways, keeping the zoom, only when it is not in view already, and up or down to its
+--- track. View only: no undo point, and the selections are as they were (the row click has already selected the item).
+K.scroll_arrange_to_item = function(item)
+  if not (item and reaper.ValidatePtr2(0, item, "MediaItem*")) then return end
+  reaper.PreventUIRefresh(1)
+  local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+  local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+  local view_s, view_e = reaper.GetSet_ArrangeView2(0, false, 0, 0, 0, 0)
+  if pos and len and view_s and view_e and view_e > view_s and (pos < view_s or pos + len > view_e) then
+    local span = view_e - view_s
+    -- The item centred when it fits the view, else its start a tenth of the view in from the left edge
+    local start = (len < span) and (pos + len * 0.5 - span * 0.5) or (pos - span * 0.1)
+    start = math.max(0, start)
+    reaper.GetSet_ArrangeView2(0, true, 0, 0, start, start + span)
+  end
+  -- Its track in view: REAPER scrolls only to selected tracks (40913, Track: Vertical scroll selected tracks into
+  -- view), so the item's track is selected alone for that and the user's track selection put back
+  local track = reaper.GetMediaItem_Track(item)
+  if track then
+    local kept = {}
+    for i = 0, reaper.CountSelectedTracks(0) - 1 do kept[#kept + 1] = reaper.GetSelectedTrack(0, i) end
+    reaper.SetOnlyTrackSelected(track)
+    reaper.Main_OnCommand(40913, 0)
+    reaper.SetTrackSelected(track, false)
+    for _, t in ipairs(kept) do
+      if reaper.ValidatePtr2(0, t, "MediaTrack*") then reaper.SetTrackSelected(t, true) end
+    end
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.UpdateArrange()
+end
+
 --- Carry out what a row click, the row menu or Remove Selected asked for (after the list was drawn).
 K.run_row_action = function(a)
   if not a then return end
@@ -12919,7 +13012,15 @@ K.run_row_action = function(a)
   end
   if a.kind == "click" or a.kind == "toggle" or a.kind == "range" then
     K.mirror_row_sel_to_arrange()
+    -- A plain click: the item comes into view in the arrange (Cmd- and Shift-clicks only change the selection)
+    if a.kind == "click" then
+      local take = resolve_take_by_guid(a.guid, true)
+      K.scroll_arrange_to_item(take and K.take_item(take) or nil)
+    end
   elseif a.kind == "remove_one" then
+    -- The row menu's Remove Item… on a row outside the selection: that row becomes the selection
+    state.row_sel = { [a.guid] = true }
+    state.row_anchor = a.guid
     request_remove_confirm(a.guid)
   elseif a.kind == "remove_selected" then
     K.request_remove_selected_confirm()
@@ -14581,6 +14682,22 @@ K.item_defaults_draw = function(inner_w)
     reaper.ImGui_TextColored(ctx, P.text_dim, string.format(K.ITEM_DEFAULTS_DIFFER[n == 1 and 1 or 2], n))
     if pushed then Theme.pop_font(ctx, pushed) end
   end
+  -- Clear Track Default: the one place to forget the open item's Track Default (the menus only set it). On the same
+  -- line when it fits, else below
+  local clear_text = "Clear Track Default"
+  local clear_w = K.footer_btn_w(clear_text)
+  reaper.ImGui_SameLine(ctx, 0, S.scope_gap)
+  local room = select(1, reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  if room < clear_w then reaper.ImGui_NewLine(ctx) end
+  local clear_reason = K.clear_track_reason()
+  reaper.ImGui_BeginDisabled(ctx, clear_reason ~= nil)
+  local clear_clicked = K.quiet_button(clear_text .. "###clear_track_default", clear_w)
+  reaper.ImGui_EndDisabled(ctx)
+  if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+    Theme.tooltip(ctx, clear_reason
+      or "New analyses on the open item's track start with your System Default again. Undo reverts it.")
+  end
+  if clear_clicked and clear_reason == nil then K.clear_track_default() end
   return clicked and n > 0
 end
 
@@ -16906,7 +17023,7 @@ end
 K.RESET_ITEM_UNDO = "Reset item to defaults"
 K.RESET_ITEM_STATUS = "Item reset to the defaults."
 
---- The pill menu's "Reset this item to defaults": the open item takes the script's default of every value
+--- The pill menu's "Reset Item to Defaults": the open item takes the script's default of every value
 --- (DEFAULTS, K.item_reset_values; Key and Scale are not changed); its notes keep their own values. One undo point
 --- (K.RESET_ITEM_UNDO). When
 --- Separation differs and the analysed frames are in memory, the item is split again as part of it (K.resplit, which
@@ -17580,7 +17697,7 @@ do
   local HDR_MORE_TIP = "Menu\n\nAnalyze, Analyze Selected Items, Find Range and Key Again, Reset, Layers, Note Tone,"
     .. " Settings and Help."
   -- The right-click menu of Key and Scale (hdr_key_menu)
-  local HDR_APPLY_KEY = "Apply Key to other items\xE2\x80\xA6"
+  local HDR_APPLY_KEY = "Apply Key and Scale to Other Items\xE2\x80\xA6"
 
   -- The units of each group, and the group every unit belongs to (a separator is drawn where the group changes).
   -- The Values group is the pill, then three named groups (K.BAR_GROUP: Notes, Correction, Shaping), split by
@@ -17780,8 +17897,8 @@ do
     return w, rows
   end
 
-  --- The pitch algorithm line of the item badge tooltip: the algorithm the item uses now, and who chose it
-  --- (this script writes it with every apply unless "Keep each item's own pitch algorithm" is on).
+  --- The pitch algorithm line of the item badge tooltip: the algorithm the item uses now, and "(your own setting)"
+  --- when the user chose it (this script writes it with every apply unless "Keep each item's own pitch algorithm" is on).
   local function hdr_pitch_algorithm_line(take)
     local mode = take and reaper.GetMediaItemTakeInfo_Value(take, "I_PITCHMODE")
     local name = "Unknown"
@@ -17789,7 +17906,8 @@ do
       if entry.value == mode then name = entry.name; break end
     end
     local by_script = not state.keep_pitch_mode and script_set_pitch_mode(take)
-    return string.format("Pitch algorithm: %s %s", name, by_script and "(set by Fancy Pitch Correct)" or "(your own setting)")
+    -- Only the user's own choice is called out: the one this script sets is the usual case (the user)
+    return by_script and ("Pitch algorithm: " .. name) or string.format("Pitch algorithm: %s (your own setting)", name)
   end
 
   -- The vibrato line of the script's icon, in the 24-unit artwork of toolbar_icons/svg/fancy_pitch_correct.svg:
@@ -17868,12 +17986,16 @@ do
     reaper.ImGui_PopStyleVar(ctx)
   end
 
-  --- The right-click menu of the Key and Scale combos (call right after the combo): Apply Key to other items…
-  local function hdr_key_menu(id)
+  --- The right-click menu of the Key and Scale combos (call right after the combo): Find Range and Key Again (also in
+  --- "…") and Apply Key and Scale to Other Items…; a disabled entry has its reason in its tooltip
+  local function hdr_key_menu(id, has_target)
     if not reaper.ImGui_BeginPopupContextItem(ctx, id) then return end
     -- HC5: Esc closes this menu (innermost)
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
-    K.apply_menu_item(ctx, HDR_APPLY_KEY, { "key_idx", "scale_idx" })
+    if K.menu_entry(ctx, "Find Range and Key Again###menu_find_again", K.find_again_reason(has_target)) then
+      K.find_again_request()
+    end
+    K.apply_menu_item(ctx, HDR_APPLY_KEY .. "###menu_apply_key", { "key_idx", "scale_idx" })
     reaper.ImGui_EndPopup(ctx)
   end
 
@@ -17898,7 +18020,7 @@ do
       end
       reaper.ImGui_EndCombo(ctx)
     end
-    hdr_key_menu("##ctx_key")   -- right after the combo: it asks about the last item
+    hdr_key_menu("##ctx_key", hs.has_target)   -- right after the combo: it asks about the last item
     if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
       -- Built on hover only (K.key_tooltip: a found key names its track and the runner-up)
       Theme.tooltip(ctx, K.key_tooltip(state.target_take_guid and state.session_takes[state.target_take_guid],
@@ -17919,7 +18041,7 @@ do
       tooltip = K.scale_tooltip(state.key_idx, state.scale_idx, state.scale_user),
     })
     if changed then K.scale_pick(new_pos) end
-    hdr_key_menu("##ctx_scale")
+    hdr_key_menu("##ctx_scale", hs.has_target)
   end
 
   --- The read-only Range box after Scale: the range the open item uses (K.range_box_text), its tooltip on hover.
@@ -17936,6 +18058,22 @@ do
       box.track_name = track and K.track_label(track) or nil
       local tip = K.range_box_tip(box)
       if tip then Theme.tooltip(ctx, tip) end
+    end
+    -- Right-click: hear the track's range again, or analyse with another Vocal Range (the analysis settings). A
+    -- disabled entry has its reason in its tooltip (EP2)
+    reaper.ImGui_OpenPopupOnItemClick(ctx, "##ctx_range", reaper.ImGui_PopupFlags_MouseButtonRight())
+    if reaper.ImGui_BeginPopup(ctx, "##ctx_range") then
+      -- HC5: Esc closes this menu (innermost)
+      if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
+      if K.menu_entry(ctx, "Find Range and Key Again###range_find_again", K.find_again_reason(hs.has_target)) then
+        K.find_again_request()
+      end
+      local analyze_reason = (state.is_analyzing or K.batch) and K.REASON_ANALYZING
+        or ((not hs.has_target) and HDR_REASON_NO_TARGET) or nil
+      if K.menu_entry(ctx, hs.analyze_label .. "###range_analyze", analyze_reason) then
+        K.request_analyze()
+      end
+      reaper.ImGui_EndPopup(ctx)
     end
   end
 
@@ -18221,16 +18359,14 @@ do
   local BAR_GROUP_TIP = "%s \xC2\xB7 %s"
   -- The pill's menu (see draw_pill)
   local BAR_PILL_MENU = {
-    to_item = "Edits go to: this item",
-    to_note = "Edits go to: the selected note",
-    to_notes = "Edits go to: the %d selected notes",
-    apply = "Apply to other items\xE2\x80\xA6",
-    reset = "Reset this item to defaults",
+    apply = "Apply to Other Items\xE2\x80\xA6",
+    reset = "Reset Item to Defaults",
     reset_none = "Already at the defaults",
   }
-  -- The right-click menu of a value (K.value_menu)
-  local BAR_MENU_RESET_ITEM, BAR_MENU_RESET_NOTES = "Reset to default", "Reset to item value"
-  local BAR_MENU_APPLY = "Apply %s to other items\xE2\x80\xA6"
+  -- The right-click menu of a value (K.value_menu); a disabled entry's reason is in its tooltip
+  local BAR_MENU_RESET_ITEM, BAR_MENU_RESET_NOTES = "Reset to Default", "Reset to Item Value"
+  local BAR_MENU_RESET_SAME_ITEM, BAR_MENU_RESET_SAME_NOTES = "Already at the default", "Already at the item's value"
+  local BAR_MENU_APPLY = "Apply to Other Items\xE2\x80\xA6"
   local BAR_MENU_APPLY_NONE = "No other pitched items"
 
   -- The values of the bar, in the order they are shown. key = the model's key; label = the name on the control;
@@ -18393,20 +18529,49 @@ do
     return apply_envelope_to_take("Reset " .. (PARAM_LABELS[key] or key)) == true
   end
 
-  --- The right-click menu of the value `key` named `label` (call right after its control): reset (to the item's
-  --- value with notes selected, else to its default), apply it to other items (K.apply_open), and save it as the
-  --- System or Track Default (K.default_menu_items).
+  --- Why the value menu's Reset of `key` would change nothing (nil = it would change something): the `sel_n`
+  --- selected notes have no value of their own, or (none selected) this item is at its default already.
+  K.reset_reason = function(key, sel_notes, sel_n)
+    if sel_n > 0 then
+      for i = 1, sel_n do
+        if sel_notes[i].controls[key] ~= nil then return nil end
+      end
+      return BAR_MENU_RESET_SAME_NOTES
+    end
+    local data = state.target_take_guid and state.session_takes[state.target_take_guid]
+    if not data then return BAR_REASON_NOT_ANALYZED end
+    local default, now = K.item_default(key, state.target_take_guid), K.item_value(data, key)
+    if now == nil then now = default end
+    if default ~= nil and K.value_changed(now, default) then return nil end
+    return BAR_MENU_RESET_SAME_ITEM
+  end
+
+  --- The right-click menu of the value `key` (call right after its control): reset (to the item's value with notes
+  --- selected, else to its default; disabled with `reset_reason` in its tooltip when that changes nothing), apply it
+  --- to other items (K.apply_open), and the System / Track Default entries (K.default_menu_items).
   --- Returns true when Reset was chosen: the caller resets (K.reset_target, or Separation's re-split).
-  K.value_menu = function(bctx, key, label, sel_n)
+  K.value_menu = function(bctx, key, sel_n, reset_reason)
     if not reaper.ImGui_BeginPopupContextItem(bctx, "##ctx_" .. key) then return false end
     -- HC5: Esc closes this menu (innermost)
     if reaper.ImGui_Shortcut(bctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(bctx) end
-    local reset = reaper.ImGui_MenuItem(bctx, (sel_n > 0) and BAR_MENU_RESET_NOTES or BAR_MENU_RESET_ITEM)
-    K.apply_menu_item(bctx, string.format(BAR_MENU_APPLY, label), { key })
+    local reset = K.menu_entry(bctx, ((sel_n > 0) and BAR_MENU_RESET_NOTES or BAR_MENU_RESET_ITEM) .. "###menu_reset",
+      reset_reason)
+    K.apply_menu_item(bctx, BAR_MENU_APPLY, { key })
     reaper.ImGui_Separator(bctx)
-    K.default_menu_items(bctx, { key }, label)
+    K.default_menu_items(bctx, { key })
     reaper.ImGui_EndPopup(bctx)
-    return reset == true
+    return reset
+  end
+
+  --- A menu entry, disabled when `reason` is set, with the reason in its tooltip (shown on the disabled entry, EP2).
+  --- Returns true when it was clicked while enabled.
+  K.menu_entry = function(mctx, label, reason)
+    local clicked = reaper.ImGui_MenuItem(mctx, label, nil, false, reason == nil)
+    if reason and reaper.ImGui_IsItemHovered(mctx,
+        reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+      Theme.tooltip(mctx, reason)
+    end
+    return clicked and reason == nil
   end
 
   --- Why Apply to other items cannot be opened now (nil = it can): an analysis or a batch runs, or there is no other
@@ -18417,12 +18582,9 @@ do
     return nil
   end
 
-  --- A menu entry that opens the Apply confirm for `keys` (nil = every value), disabled with its reason beside it.
+  --- A menu entry that opens the Apply confirm for `keys` (nil = every value), disabled with its reason in its tooltip.
   K.apply_menu_item = function(mctx, text, keys)
-    local reason = K.apply_reason()
-    if reaper.ImGui_MenuItem(mctx, text, reason, false, reason == nil) and reason == nil then
-      K.apply_open(keys)
-    end
+    if K.menu_entry(mctx, text, K.apply_reason()) then K.apply_open(keys) end
   end
 
   -- The Apply confirm's copy (docs/design/pitch-correct-value-levels.md, Copy deck)
@@ -18477,9 +18639,7 @@ do
   -- (docs/design/pitch-correct-saved-defaults.md)
   local DEFAULT_COPY = {
     sys_all = "Set as System Default\xE2\x80\xA6",
-    sys_one = "Set %s as System Default\xE2\x80\xA6",
     track_all = "Set as Track Default",
-    track_one = "Set %s as Track Default",
     track_clear = "Clear Track Default",
     sys_same = "Already the system default",
     track_same = "Already the track default",
@@ -18607,29 +18767,16 @@ do
     return true
   end
 
-  --- The default entries of a menu for `keys` (nil: every value; label: the value's name, for one): Set as System
-  --- Default…, Set as Track Default and, for every value (the pill menu), Clear Track Default. Each disabled entry
-  --- says why beside it (EP2).
-  K.default_menu_items = function(mctx, keys, label)
-    local one = keys ~= nil
+  --- The default entries of a menu for `keys` (nil: every value): Set as System Default… and Set as Track Default.
+  --- Clear Track Default lives in Settings only. Each disabled entry has its reason in its tooltip (EP2).
+  K.default_menu_items = function(mctx, keys)
     keys = keys or DEFAULT_ALL_KEYS
-    local sys_reason = K.default_reason(keys, "system")
-    local sys_text = one and string.format(DEFAULT_COPY.sys_one, label) or DEFAULT_COPY.sys_all
-    if reaper.ImGui_MenuItem(mctx, sys_text, sys_reason, false, sys_reason == nil) and sys_reason == nil then
+    if K.menu_entry(mctx, DEFAULT_COPY.sys_all .. "###menu_sys_default", K.default_reason(keys, "system")) then
       local req = K.sys_default_request(keys)
       if req then request_confirm(req) end
     end
-    local track_reason = K.default_reason(keys, "track")
-    local track_text = one and string.format(DEFAULT_COPY.track_one, label) or DEFAULT_COPY.track_all
-    if reaper.ImGui_MenuItem(mctx, track_text, track_reason, false, track_reason == nil) and track_reason == nil then
+    if K.menu_entry(mctx, DEFAULT_COPY.track_all .. "###menu_track_default", K.default_reason(keys, "track")) then
       K.set_track_default(keys)
-    end
-    if not one then
-      local clear_reason = K.clear_track_reason()
-      if reaper.ImGui_MenuItem(mctx, DEFAULT_COPY.track_clear, clear_reason, false, clear_reason == nil)
-          and clear_reason == nil then
-        K.clear_track_default()
-      end
     end
   end
 
@@ -19026,7 +19173,9 @@ do
         K.setting_hint(bctx, key, active, set)
       end
 
-      if K.value_menu(bctx, key, spec.label, sel_n) then K.reset_target(key, sel_notes, sel_n) end
+      if K.value_menu(bctx, key, sel_n, K.reset_reason(key, sel_notes, sel_n)) then
+        K.reset_target(key, sel_notes, sel_n)
+      end
 
       if view.target ~= "notes" then
         if back ~= nil then
@@ -19109,30 +19258,21 @@ do
       end
     end
 
-    --- The pill's menu: where edits go, Apply to other items…, the System / Track Default entries
-    --- (K.default_menu_items) and Reset this item to defaults. A disabled entry says
-    --- why beside it (EP2: readable with tooltips off).
+    --- The pill's menu: Apply to Other Items…, the System / Track Default entries (K.default_menu_items) and Reset
+    --- Item to Defaults. A disabled entry has its reason in its tooltip (EP2).
     local function draw_pill_menu(open_x, open_y)
       -- Under the pill: set right before BeginPopup (a tooltip in between would take the position)
       if open_x then reaper.ImGui_SetNextWindowPos(bctx, open_x, open_y) end
       if not reaper.ImGui_BeginPopup(bctx, "##bar_pill_menu") then return end
       -- HC5: Esc closes this menu (innermost)
       if reaper.ImGui_Shortcut(bctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(bctx) end
-      local to = (sel_n == 0) and BAR_PILL_MENU.to_item or (sel_n == 1) and BAR_PILL_MENU.to_note
-        or string.format(BAR_PILL_MENU.to_notes, sel_n)
-      reaper.ImGui_TextColored(bctx, P.text_dim, to)
-      reaper.ImGui_Separator(bctx)
-
       K.apply_menu_item(bctx, BAR_PILL_MENU.apply, nil)
       reaper.ImGui_Separator(bctx)
       K.default_menu_items(bctx, nil)
       reaper.ImGui_Separator(bctx)
       local reset_reason = inspector_reason or (not take_data and BAR_REASON_NOT_ANALYZED)
         or ((K.item_off_defaults(take_data) == 0) and BAR_PILL_MENU.reset_none) or nil
-      if reaper.ImGui_MenuItem(bctx, BAR_PILL_MENU.reset, reset_reason, false, reset_reason == nil)
-          and reset_reason == nil then
-        K.reset_item_all()
-      end
+      if K.menu_entry(bctx, BAR_PILL_MENU.reset .. "###menu_reset_item", reset_reason) then K.reset_item_all() end
       reaper.ImGui_EndPopup(bctx)
     end
 
@@ -19193,7 +19333,10 @@ do
       K.value_fill(bctx, 0, (state[key] * spec.scale - spec.lo) / span, P.accent)
       local what = (sel_n > 0 and BAR_SEP_NOTES) or (has_data and BAR_SEP_RESPLIT) or BAR_SEP_NEXT
       bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, what .. "\n" .. levels_line(spec, state[key]), BAR_GESTURES))
-      local menu_reset = K.value_menu(bctx, key, spec.label, sel_n)
+      -- Reset with notes selected splits their stretch again; else it gives the item's default
+      local sep_reset_reason = nil
+      if sel_n == 0 and not K.value_changed(state[key], default) then sep_reset_reason = BAR_MENU_RESET_SAME_ITEM end
+      local menu_reset = K.value_menu(bctx, key, sel_n, sep_reset_reason)
 
       --- The edit is done: store the item's value and split again, once, only when it changed. With notes
       --- selected: the bar goes back to the item's value (prev) and only their stretch is split again
@@ -19260,7 +19403,7 @@ do
         tooltip = K.tip(group_tip("mode", BAR_MODE.title), BAR_MODE.tip, inspector_reason or (scope .. "\n" .. levels)),
       })
       if inspector_reason then return end
-      if K.value_menu(bctx, "correct_mode", "Mode", sel_n) then
+      if K.value_menu(bctx, "correct_mode", sel_n, K.reset_reason("correct_mode", sel_notes, sel_n)) then
         if K.reset_target("correct_mode", sel_notes, sel_n) and sel_n == 0 then
           set_status(K.mode_item_status(K.mode_value(nil), K.mode_own_count(state.notes)))
         end

@@ -4,6 +4,19 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.34.0 (`Pitch/Fancy_Pitch Correct.lua`)**: tidier right-click menus.
+  - **Note menu**: shorter. Bypass (B) and Reset to Original Pitch (R) with their keys on the right, then Add Pitch Point Here and Reset Pitch Points, then the note's values, then its name ("C4 +0¢ · In Scale") on the last line. Snap, Quantize, Split, Merge and Cursor stay on the note action bar.
+  - **Bypass for the whole selection**: Bypass in the note menu acts on every selected note, the same as B, and shows a checkmark when they are all bypassed. It closes the menu like the other commands.
+  - **Value rows like Settings**: Mode, Tighten, Tolerance, Strength and Slide In sit in label | value | ↺ rows, in the top bar's order. The ↺ lights up and the value gets an accent edge when the note has its own value; click ↺ to go back to the item's value (double-click still works too). Tolerance is dimmed while Tighten is 0%. The [note] / [item] / [default] tags and "(N notes)" are gone.
+  - **Pitch point menu**: a "Pitch Point" header, the Offset row with its own ↺ (instead of a Reset Point entry), and Remove Point.
+  - **Top bar menus**: a value's menu reads Reset to Item Value (or Reset to Default), Apply to Other Items…, Set as System Default… and Set as Track Default, without repeating the value's name. Reset is greyed when it would change nothing. The selection pill's menu drops its "Edits go to…" line.
+  - **Clear Track Default moves to Settings**: it is no longer in the top bar menus; Settings > Item Value Defaults has a Clear Track Default button beside Restore Factory Defaults….
+  - **Range box menu**: right-click the Range box for Find Range and Key Again and Analyze / Re-Analyze….
+  - **Key / Scale menu**: Find Range and Key Again is now here too, above Apply Key and Scale to Other Items….
+  - **Pitched Items menu**: its spacing and hover highlight now match the other menus. Rename… (Double-click), one **Remove Item…** / **Remove N Items…** entry that follows your selection, and Clear All Items (N)….
+  - **Clicking a Pitched Items row shows its item**: the arrange view scrolls to the item (sideways, keeping the zoom, and up or down to its track) when it is not in view already. Cmd- and Shift-clicks only change the selection.
+  - **Item tooltip**: the pitch algorithm line no longer says "(set by Fancy Pitch Correct)"; it still says "(your own setting)" when you chose the algorithm.
+  - **Greyed entries explain themselves**: the reason a menu entry can't be used is in its tooltip, not beside it. All menus use Title Case.
 - **Fancy Pitch Correct v2.33.0 (`Pitch/Fancy_Pitch Correct.lua`)**: octave nudging.
   - **Shift + ↑ / ↓** moves the selected notes up or down an octave (one undo point per burst, like the semitone nudge).
   - **⌘ + ↑ / ↓** (Ctrl on Windows) is now the ±10 cents fine-tune, which was on Shift. Cmd/Ctrl is the fine-adjust key everywhere else in the script.
