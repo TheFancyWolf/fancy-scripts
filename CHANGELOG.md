@@ -4,6 +4,9 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.33.0 (`Pitch/Fancy_Pitch Correct.lua`)**: octave nudging.
+  - **Shift + ↑ / ↓** moves the selected notes up or down an octave (one undo point per burst, like the semitone nudge).
+  - **⌘ + ↑ / ↓** (Ctrl on Windows) is now the ±10 cents fine-tune, which was on Shift. Cmd/Ctrl is the fine-adjust key everywhere else in the script.
 - **Fancy Pitch Correct v2.32.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a way to forget a track's range and key.
   - **Clear This Track**: Settings > Clear Data has a third button between Clear This Item and Clear All Items. It clears every item on the open item's track (with no item open: the track selected in REAPER) from Pitched Items (analysis and pitch envelope points) and forgets the range and key heard on that track, so the next analysis listens from scratch. It still works when no item on the track is left and only the range and key remain. Your Track Default is not touched.
   - **Clear All Items** now also forgets the range and key of the tracks it clears; its confirm says how many.

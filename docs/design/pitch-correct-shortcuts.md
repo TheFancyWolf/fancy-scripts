@@ -103,7 +103,8 @@ Default floating size, panel at its default width (about 200 px; text column abo
 │ Esc          Deselect    │
 │ EDIT ─────────────────── │
 │ ↑ / ↓        ±1 semitone │
-│ Shift+↑ / ↓  ±10 cents   │
+│ Shift+↑ / ↓  ±1 octave   │
+│ Cmd+↑ / ↓    ±10 cents   │
 │ R            Reset pitch │
 │ Double-click Snap        │
 │ Right-click  Note menu   │
@@ -197,7 +198,7 @@ Implementation notes for the builder (not user-visible):
 |---|---|
 | labels | `Pitched Items (%d)` · `Shortcuts` · group headings `Select`, `Edit`, `View`, `General` |
 | Select rows | `Cmd + A` → `Select all` · `← / →` → `Prev / next note` · `Shift + Click` → `Select range` · `Cmd + Click` → `Add / remove` · `Drag empty` → `Box select` · `Esc` → `Deselect` |
-| Edit rows | `↑ / ↓` → `±1 semitone` · `Shift + ↑ / ↓` → `±10 cents` · `R` → `Reset pitch` · `Double-click` → `Snap to semitone` · `Right-click` → `Note menu` · `Shift + Drag` → `Onset Ramp · Transition · Scoop` · `Drag edge` → `Trim note` |
+| Edit rows | `↑ / ↓` → `±1 semitone` · `Shift + ↑ / ↓` → `±1 octave` · `Cmd + ↑ / ↓` → `±10 cents` · `R` → `Reset pitch` · `Double-click` → `Snap to semitone` · `Right-click` → `Note menu` · `Shift + Drag` → `Onset Ramp · Transition · Scoop` · `Drag edge` → `Trim note` |
 | View rows | `Z` → `Zoom to selection` · `F` → `Fit whole item` · `Cmd + Wheel` → `Zoom time` · `Shift + Wheel` → `Scroll time` · `Alt + Wheel` → `Zoom pitch` |
 | General rows | `Space` → `Play / stop` · `H` → `Hide this list` |
 | tooltips | Hide-panel button: unchanged (`Hide Pitched Items panel`). Headers: none (the arrow and label say it) |

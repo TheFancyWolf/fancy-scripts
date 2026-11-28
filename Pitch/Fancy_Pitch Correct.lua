@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.32.0
+-- @version 2.33.0
 -- @changelog
---   Settings > Clear Data has a new Clear This Track button: it clears every Pitched Items item on the open item's track (or, with no item open, the selected track) and forgets the range and key heard on that track, so the next analysis listens again (it also works when only the range and key are left). Clear All Items now also forgets the range and key of the tracks it clears.
+--   Shift + Up / Down now moves the selected notes by an octave. The 10-cent fine-tune moved to Cmd + Up / Down (Ctrl on Windows), the same fine-adjust key as the rest of the script.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -10186,23 +10186,28 @@ local function draw_graph(draw_ctx, w, h)
 
     -- Esc is routed once, innermost first, by the window-level handler in loop_body (HC5).
 
-    -- Up / Down: Nudge pitch (±1 semitone, or ±10 cents with Shift)
+    -- Up / Down: Nudge pitch (±1 semitone; ±1 octave with Shift; ±10 cents with Ctrl/Cmd, the fine-adjust key, HC2)
     local has_selection = (state.selected_note and state.notes[state.selected_note])
       or (next(state.selected_notes) ~= nil)
     if has_selection then
       local sel = state.selected_note and state.notes[state.selected_note]
+      local fine_mod = reaper.ImGui_Mod_Ctrl()
 
       -- Only the preview moves on each (repeating) press; the envelope write and the undo point
       -- are committed once per burst by service_nudge_burst() when the key is released.
       if reaper.ImGui_Shortcut(draw_ctx, reaper.ImGui_Key_UpArrow(), repeat_flag) then
         nudge_selected_notes(1.0, "up")
       elseif reaper.ImGui_Shortcut(draw_ctx, shift_mod | reaper.ImGui_Key_UpArrow(), repeat_flag) then
+        nudge_selected_notes(12.0, "up")
+      elseif reaper.ImGui_Shortcut(draw_ctx, fine_mod | reaper.ImGui_Key_UpArrow(), repeat_flag) then
         nudge_selected_notes(0.10, "up")
       end
 
       if reaper.ImGui_Shortcut(draw_ctx, reaper.ImGui_Key_DownArrow(), repeat_flag) then
         nudge_selected_notes(-1.0, "down")
       elseif reaper.ImGui_Shortcut(draw_ctx, shift_mod | reaper.ImGui_Key_DownArrow(), repeat_flag) then
+        nudge_selected_notes(-12.0, "down")
+      elseif reaper.ImGui_Shortcut(draw_ctx, fine_mod | reaper.ImGui_Key_DownArrow(), repeat_flag) then
         nudge_selected_notes(-0.10, "down")
       end
 
@@ -12332,7 +12337,8 @@ K.INFO_SECTIONS = {
     { "Drag the overview strip", "Scroll; drag an end to zoom" },
     { "Drag the pitch strip", "Scroll; drag an end to zoom" },
     { "↑ / ↓", "Nudge pitch ±1 semitone", panel = { "Edit", 1, "±1 semitone" } },
-    { "Shift + ↑ / ↓", "Fine-tune pitch ±10 cents", panel = { "Edit", 2, "±10 cents" } },
+    { "Shift + ↑ / ↓", "Move pitch ±1 octave", panel = { "Edit", 1.5, "±1 octave" } },
+    { K.MOD_LABEL .. " + ↑ / ↓", "Fine-tune pitch ±10 cents", panel = { "Edit", 2, "±10 cents" } },
     { "S / Double-Click", "Snap note to nearest semitone", panel = { "Edit", 5, "Snap to semitone", "Double-click" } },
     { "Q", "Quantize selected note(s) to scale", panel = { "Edit", 6, "Quantize to scale" } },
     { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Edit", 4, "Bypass note" } },
