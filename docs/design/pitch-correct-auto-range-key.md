@@ -6,6 +6,8 @@ Status: Approved
 Date: 2026-11-27
 Approver: TheFancyWolf (in chat, 2026-11-27; revision 1 approved 2026-11-25)
 
+> **Superseded in part (2026-11-28):** the Analysis card's layout, close call and copy are now specified in `docs/design/pitch-correct-analysis-card.md` (tiles, keyboard, ⓘ, ‹ › arrows, Done). Everything else here stands.
+
 ## Summary
 
 Analyze first listens through the whole track (the "pre-analysis") to find the singer's range and the song's key, then finds the notes. This revision (2) follows the user's test of revision 1 in real REAPER on 2026-11-27. Three things change: the Key and Scale lists hold **only real keys and scales** (no "Auto", no placeholder) — a new item starts at C / Chromatic and its key is simply found and selected, unless the user changed it first; the range in use is **always shown** in the top bar; and all progress and results appear in **one card in the middle of the note window**, which stays open while the analysis runs, fills in what it finds, and is closed by the user when it is done. The corner status message, the progress line in the settings form and the percentage on the "…" button are no longer used for analysis. The window's primary display (the note canvas) and the empty canvas's primary action (Analyze) do not change.

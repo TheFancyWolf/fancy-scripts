@@ -2428,7 +2428,6 @@ test("dev_dump_off_by_default_and_on", function()
 end)
 
 -- What a batch is made of: the selection, the counts, the copy
-local MOD = S.K.MOD_LABEL
 
 local function with_selection(items, fn)   -- items: { { take = id | nil, midi = bool, name, len, sr, track, pos } }
   reaper.CountSelectedMediaItems = function() return #items end
@@ -2480,29 +2479,6 @@ end)
 
 test("batch_copy", function()
   local K = S.K
-  eq(K.batch_label(1), "Analyze Item"); eq(K.batch_label(0), "Analyze Item")
-  eq(K.batch_label(2), "Analyze All Selected Items"); eq(K.batch_label(12, true), "Analyze All")
-  local a, b = K.batch_lines({ n = 1, skipped = 0, with_notes = 0, target_in = true, names = { "Verse" } }, "Verse")
-  eq(a, "1 item selected: Verse", "one item: its name"); eq(b, nil)
-  a, b = K.batch_lines({ n = 0, skipped = 0, with_notes = 0, target_in = false, names = {} }, nil)
-  eq(a, "Select one or more items and click Analyze."); eq(b, nil)
-  a, b = K.batch_lines({ n = 2, skipped = 0, with_notes = 0, target_in = true, names = { "A", "B" } }, "A")
-  eq(a, "2 items selected: A, B"); eq(b, nil)
-  a, b = K.batch_lines({ n = 3, skipped = 2, with_notes = 3, target_in = false, names = { "A", "B", "C" } }, "X")
-  eq(a, "3 items selected: A, B, C")
-  eq(b, "2 other selected items are skipped. This item is not one of them. 3 already have notes. You will be asked before they are replaced.")
-  a, b = K.batch_lines({ n = 2, skipped = 1, with_notes = 1, target_in = true, names = { "A", "B" } }, "A")
-  eq(a, "2 items selected: A, B"); eq(b, "1 other selected item is skipped. 1 already has notes. You will be asked before it is replaced.")
-  -- Fitted to the width (one unit per character here)
-  local len = function(text) return #text end
-  local names = { "Verse 1", "Verse 2", "Chorus", "Bridge" }
-  eq(K.batch_names_fit({ "Verse 1", "Verse 2" }, 100, len), "2 items selected: Verse 1, Verse 2")
-  eq(K.batch_names_fit({ "Verse 1", "Verse 2", "Chorus" }, 100, len), "3 items selected: Verse 1, Verse 2, …",
-    "3 or more: two names and an ellipsis")
-  eq(K.batch_names_fit(names, 100, len), "4 items selected: Verse 1, Verse 2, …")
-  eq(K.batch_names_fit(names, 30, len), "4 items selected: Verse 1, …", "narrow: fewer names")
-  eq(K.batch_names_fit(names, 20, len), "4 items selected")
-  eq(K.batch_names_tip({ "A", "B" }), "2 selected items\n\nA\nB")
   eq(K.batch_tip(12), "Detect the pitch of the 12 selected audio items, one after another.\n\nOne undo step for all of them.")
   eq(K.batch_undo_label(12), "Analyze Pitch (12 items)"); eq(K.batch_undo_label(1), "Analyze Pitch (1 item)")
 end)
@@ -2519,9 +2495,7 @@ test("batch_confirm_copy", function()
   eq(c.title, "Analyze 12 items?"); eq(c.confirm_label, "Analyze 12 Items")
   eq(c.body_lines[1], "3 of them already have notes. Analyzing replaces their notes and any edits:")
   eq(#c.list, 3); eq(c.list[2].name, "N2"); eq(c.list[2].track, "T"); eq(c.list[2].pos, 2)
-  eq(c.after_lines[1], "Their values go back to the defaults; Key and Scale stay.")
-  eq(c.after_lines[2], MOD .. "+Z restores all 12 items in one step once the batch has finished.")
-  eq(K.batch_confirm(entries(12, 1)).after_lines[1], "Its values go back to the defaults; Key and Scale stay.")
+  eq(#c.after_lines, 0, "no values line and no undo line (the user, 2026-11-28)")
   eq(K.batch_confirm(entries(12, 1)).body_lines[1], "1 of them already has notes. Analyzing replaces its notes and any edits:")
   eq(K.batch_confirm(entries(12, 12)).body_lines[1], "All 12 already have notes. Analyzing replaces their notes and any edits:")
 end)
@@ -2537,15 +2511,15 @@ end)
 
 test("batch_summary_copy", function()
   local sum = S.K.batch_summary
-  eq(sum({ total = 12, written = 12, empty = 0, failed = 0 }), "Analyzed 12 items. " .. MOD .. "+Z to undo.")
-  eq(sum({ total = 1, written = 1, empty = 0, failed = 0 }), "Analyzed 1 item. " .. MOD .. "+Z to undo.")
+  eq(sum({ total = 12, written = 12, empty = 0, failed = 0 }), "Analyzed 12 items. Undo reverts this.")
+  eq(sum({ total = 1, written = 1, empty = 0, failed = 0 }), "Analyzed 1 item. Undo reverts this.")
   eq(sum({ total = 12, written = 11, empty = 1, failed = 1 }),
-    "Analyzed 11 of 12 items (1 has no pitched notes). 1 could not be analyzed. " .. MOD .. "+Z to undo.")
-  eq(sum({ total = 12, written = 12, empty = 2, failed = 0 }), "Analyzed 12 items (2 have no pitched notes). " .. MOD .. "+Z to undo.")
+    "Analyzed 11 of 12 items (1 has no pitched notes). 1 could not be analyzed. Undo reverts this.")
+  eq(sum({ total = 12, written = 12, empty = 2, failed = 0 }), "Analyzed 12 items (2 have no pitched notes). Undo reverts this.")
   eq(sum({ total = 12, written = 2, empty = 0, failed = 0, cancelled = true }),
-    "Batch cancelled. 2 of 12 items were analyzed and kept. " .. MOD .. "+Z to undo.")
+    "Batch cancelled. 2 of 12 items were analyzed and kept. Undo reverts this.")
   eq(sum({ total = 12, written = 1, empty = 0, failed = 0, cancelled = true }),
-    "Batch cancelled. 1 of 12 items was analyzed and kept. " .. MOD .. "+Z to undo.")
+    "Batch cancelled. 1 of 12 items was analyzed and kept. Undo reverts this.")
   eq(sum({ total = 12, written = 0, empty = 0, failed = 0, cancelled = true }), "Batch cancelled. Nothing was changed.")
   eq(sum({ total = 12, written = 0, empty = 0, failed = 12 }), "None of the 12 items could be analyzed. Nothing was changed.")
 end)
@@ -2599,7 +2573,8 @@ test("batch_runs_queue_in_order", function() with_batch(function(rec)
   eq(rec.writes[1][1].guid, "{a}"); eq(rec.writes[1][3].guid, "{c}"); eq(type(rec.writes[1][1].json), "string")
   eq(K.batch, nil); eq(S.state.is_analyzing, false)
   eq(K.card.phase, "done", "the Analysis card waits for OK")
-  eq(K.card.lines[1], "Analyzed 3 items. " .. MOD .. "+Z to undo.", "the summary is in the card")
+  eq(#K.card.lines, 0, "a summary that says no more than the stats is left out")
+  eq(K.card.stats[1].value, "3", "Items: the three written")
   eq(S.state.status.text, "", "not in the status line")
 end) end)
 
@@ -2610,7 +2585,7 @@ test("batch_skips_missing_and_offline", function() with_batch(function(rec)
   K.batch_start(e)
   eq(#rec.begun, 1); eq(rec.begun[1].take, "c", "the deleted and the offline item never start")
   K.batch_item_done(model("{c}"))
-  eq(S.K.card.lines[1], "Analyzed 1 of 3 items. 2 could not be analyzed. " .. MOD .. "+Z to undo.")
+  eq(S.K.card.lines[1], "Analyzed 1 of 3 items. 2 could not be analyzed. Undo reverts this.")
 end) end)
 
 test("batch_uses_rates_from_the_click", function() with_batch(function(rec)
@@ -2627,14 +2602,14 @@ test("batch_item_failure_carries_on", function() with_batch(function(rec)
   eq(rec.begun[#rec.begun].take, "c", "b was refused, c is running")
   K.batch_item_failed(nil)
   eq(#rec.writes, 1); eq(#rec.writes[1], 1)
-  eq(K.card.lines[1], "Analyzed 1 of 3 items. 2 could not be analyzed. " .. MOD .. "+Z to undo.")
+  eq(K.card.lines[1], "Analyzed 1 of 3 items. 2 could not be analyzed. Undo reverts this.")
 end) end)
 
 test("batch_counts_items_without_notes", function() with_batch(function()
   local K = S.K
   K.batch_start(entries3())
   K.batch_item_done(model("{a}", {})); K.batch_item_done(model("{b}")); K.batch_item_done(model("{c}"))
-  eq(K.card.lines[1], "Analyzed 3 items (1 has no pitched notes). " .. MOD .. "+Z to undo.")
+  eq(K.card.lines[1], "Analyzed 3 items (1 has no pitched notes). Undo reverts this.")
 end) end)
 
 test("batch_cancel_keeps_finished", function() with_batch(function(rec)
@@ -2642,7 +2617,7 @@ test("batch_cancel_keeps_finished", function() with_batch(function(rec)
   K.batch_start(entries3()); K.batch_item_done(model("{a}"))
   eq(K.cancel_analysis(), true)
   eq(#rec.writes, 1); eq(#rec.writes[1], 1); eq(K.batch, nil); eq(S.state.is_analyzing, false)
-  eq(S.state.status.text, "Batch cancelled. 1 of 3 items was analyzed and kept. " .. MOD .. "+Z to undo.")
+  eq(S.state.status.text, "Batch cancelled. 1 of 3 items was analyzed and kept. Undo reverts this.")
   eq(K.card, nil, "cancelled: the card closes, the status line says what was kept")
 end) end)
 
@@ -2880,7 +2855,7 @@ test("batch_opens_the_first_written_item", function() with_write_stubs({}, funct
     K.batch_start({ e[1], e[2] })
     K.batch_item_done(a); K.batch_item_done(b)
     eq(K.batch, nil); eq(st.target_take_guid, "{a}", "the first item of the batch is open"); eq(st.results, a.results)
-    eq(K.card.lines[1], "Analyzed 2 items (2 have no pitched notes). " .. MOD .. "+Z to undo.")
+    eq(K.card.lines[1], "Analyzed 2 items (2 have no pitched notes). Undo reverts this.")
   end)
   K.analysis_begin, st.target_take_guid, st.target_take_name, st.results, st.notes = table.unpack(saved, 1, 5)
   K.batch, st.is_analyzing, st.status.text, st.status.hold, K.card = nil, false, "", nil, nil
@@ -3080,18 +3055,23 @@ test("batch_first_analysis_takes_the_defaults_and_the_picked_key", function() wi
   if not ok then error(err, 0) end
 end) end)
 
-test("batch_request_asks_about_notes_the_list_does_not_know", function()
-  local st = S.state
+test("form_card_lists_notes_the_list_does_not_know", function()
+  local K = S.K
   with_selection({ { take = "a", name = "A" }, { take = "b", name = "B", track = "Dbl" } }, function()
     -- b holds a stored analysis the script has not loaded (pasted after the script started)
     reaper.GetSetMediaItemTakeInfo_String = function(tk, key)
       if key == "GUID" then return true, "{" .. tk .. "}" end
       return true, tk == "b" and "{stored}" or ""
     end
-    S.K.batch_request()
-    local c = st.confirm
-    st.confirm = nil
-    eq(type(c), "table", "asked first"); eq(c.id, "batch"); eq(#c.list, 1); eq(c.list[1].name, "B")
+    local peek = K.form_card_peek(0)
+    eq(#peek.rows, 2, "every target is listed"); eq(peek.rows[1].name, "A"); eq(peek.rows[2].name, "B")
+    eq(peek.rows[1].where:find(K.FORM_CARD_COPY.has_notes, 1, true), nil, "A holds nothing")
+    eq(peek.rows[2].where:find(K.FORM_CARD_COPY.has_notes .. " · Dbl", 1, true), 1, "B is marked, then its track")
+    eq(peek.with_notes, 1)
+    local m = K.form_card_model({ peek = peek, has_target = false, edited = 0 })
+    eq(m.batch, true); eq(m.safe, false, "B's notes would be replaced: the red primary")
+    eq(m.notes[1], "1 of them already has notes. Analyzing replaces its notes and any edits.")
+    eq(m.list, peek.rows)
   end)
 end)
 
@@ -3133,8 +3113,7 @@ test("confirm_carries_the_list", function()
   req.id, req.on_confirm = "batch", function() end
   S.request_confirm(req)
   eq(st.confirm.id, "batch"); eq(#st.confirm.list, 1); eq(st.confirm.list[1].name, "A")
-  eq(st.confirm.after_lines[1], "Its values go back to the defaults; Key and Scale stay.")
-  eq(st.confirm.after_lines[2], MOD .. "+Z restores all 2 items in one step once the batch has finished.")
+  eq(#st.confirm.after_lines, 0)
   st.confirm = nil
 end)
 
@@ -3433,6 +3412,66 @@ test("sys_default_request_saves_on_confirm", function()
       eq(ext.pitch_def_tolerance, "deleted"); eq(K.sys_defaults_changed(), 0)
     end)
   end)
+end)
+
+-- Settings > Item Value Defaults: one value at a time into the System Default (docs/design/pitch-correct-modals.md)
+test("sys_default_write_one_value", function()
+  local K, D = S.K, S.DEFAULTS
+  with_track(nil, nil, function(ext)
+    eq(K.sys_default_value("tolerance"), D.tolerance, "no System Default: the factory value")
+    eq(K.sys_default_differs("tolerance"), false)
+    eq(K.sys_default_write("tolerance", D.tolerance), false, "the value in effect: nothing written")
+    eq(next(ext), nil)
+    eq(K.sys_default_write("tolerance", 20), true)
+    eq(ext.pitch_def_tolerance, "20"); eq(K.sys_defaults.tolerance, 20); eq(K.sys_default_value("tolerance"), 20)
+    eq(K.sys_default_differs("tolerance"), true); eq(K.sys_defaults_changed(), 1)
+    eq(ext.pitch_def_tighten, nil, "only the value edited is written")
+    eq(K.sys_default_write("tolerance", 20), false, "the same again: no write")
+    eq(K.sys_default_write("tolerance", 999), true, "clamped to its limits")
+    eq(K.sys_defaults.tolerance, K.LIMITS.tolerance[2])
+    eq(K.sys_default_write("tighten", 1.7), true); eq(K.sys_defaults.tighten, 1, "a share is held to 0..1")
+    eq(K.sys_default_write("correct_mode", 3), false, "Mode is 0, 1 or 2")
+    eq(K.sys_default_write("correct_mode", 2), true); eq(ext.pitch_def_correct_mode, "2")
+    eq(K.sys_default_write("tolerance", 0 / 0), false, "NaN refused")
+    eq(K.sys_default_write("tolerance", "abc"), false, "not a number")
+    eq(K.sys_default_write("threshold", 0.2), false, "not an item value")
+    eq(ext.pitch_def_threshold, nil)
+    eq(K.sys_default_write("tolerance", D.tolerance), true, "back to the factory value (a reset)")
+    eq(K.sys_default_differs("tolerance"), false); eq(K.sys_defaults_changed(), 2, "tighten and mode still differ")
+    K.sys_defaults_clear()
+  end)
+end)
+
+test("card_batch_stats_counts", function()
+  local K = S.K
+  local written = {
+    { guid = "{a}", data = { notes = { {}, {}, {} } } },
+    { guid = "{b}", data = { notes = {} } },
+    { guid = "{c}", data = { notes = { {} } } },
+    { guid = "{d}", data = {} },
+  }
+  local stats = K.card_batch_stats({ tracks = { { name = "A" }, { name = "B" } } }, written)
+  eq(#stats, 3)
+  eq(stats[1].label, "Items"); eq(stats[1].value, "4", "every written entry")
+  eq(stats[2].label, "Tracks"); eq(stats[2].value, "2", "the tracks with an item in the batch")
+  eq(stats[3].label, "Notes"); eq(stats[3].value, "4", "the notes of the written entries")
+  eq(K.card_batch_stats({}, nil)[1].value, "0", "nothing written")
+  local row = K.card_batch_row("Lead Vox", nil, { auto_range = false, range = "Tenor",
+    item_key = { source = "picked", text = "D Major" } })
+  eq(row.range, "Tenor (your choice)"); eq(row.key, "D Major (your choice)", "the BY TRACK columns")
+end)
+
+test("card_batch_summary_only_when_it_says_more", function()
+  local K = S.K
+  local saved = K.card
+  K.card = { kind = "batch", tracks = { { name = "A" } }, rows = {}, lines = {} }
+  K.card_done({ summary = "Analyzed 1 of 2 items. 1 could not be analyzed.", written = {}, failed = 1, empty = 0 })
+  eq(K.card.lines[1], "Analyzed 1 of 2 items. 1 could not be analyzed.", "a failure: the summary stays")
+  eq(K.card.stats[2].value, "1")
+  K.card = { kind = "batch", tracks = {}, rows = {}, lines = {} }
+  K.card_done({ summary = "Analyzed 1 item.", written = {}, failed = 0, empty = 0 })
+  eq(#K.card.lines, 0, "the counts say it all")
+  K.card = saved
 end)
 
 test("unanalysed_take_takes_the_defaults", function()
@@ -4220,7 +4259,7 @@ test("apply_run_one_undo_and_cancel", function() with_write_stubs({}, function(r
     eq(rec.begin, 1, "one undo block"); eq(#rec.labels, 1, "one undo point")
     eq(rec.labels[1], "Apply Tolerance to 2 items")
     eq(st.session_takes["{a}"].overrides.tolerance, 40, "a written"); eq(a.data.overrides.tolerance, 12, "old model untouched")
-    eq(st.status.text, "Applied to 2 items (" .. MOD .. "+Z undoes them).")
+    eq(st.status.text, "Applied to 2 items (Undo reverts them).")
     eq(ext, 0, "Apply writes no ExtState: one undo restores everything"); eq(saves, 0, "no setting saved")
     -- Cancel before the first item: nothing written
     plan = K.apply_plan({ tolerance = 50 }, { a, b }, { "tolerance" }, false)
@@ -4577,21 +4616,27 @@ local function reanalyse_stubs(K)
   end
 end
 
-test("reanalyze_confirm_says_the_values_go_back", function() with_write_stubs({}, function()
+test("reanalyze_card_drops_the_values_line", function() with_write_stubs({}, function()
   local K, st = S.K, S.state
   local saved = { st.target_take_guid, st.target_take_name, st.notes, st.confirm }
   local ok, err = pcall(function()
     st.session_takes["{a}"] = analysed_before("{a}")
     st.target_take_guid, st.target_take_name = "{a}", "A"
-    st.notes = { { avg_note = 60, controls = { bypassed = true } } }   -- one edited note: the confirm
-    st.confirm = nil
+    st.notes = { { avg_note = 60, controls = { bypassed = true } } }   -- one edited note: the red primary
+    st.confirm, K.form_card_menu = nil, nil
     K.request_analyze()
-    local c = st.confirm
-    st.confirm = nil
-    eq(c.id, "reanalyze")
-    eq(c.body_lines[2], "Its values go back to the defaults; Key and Scale stay.")
-    eq(c.body_lines[3], MOD .. "+Z restores them once the analysis has finished.")
+    eq(st.confirm, nil, "no modal: the card on the canvas")
+    local shows, menu = K.form_card_shows()
+    eq(shows, true); eq(menu, true, "asked from the menu: Cancel and Esc")
+    local m = K.form_card_model({ peek = { n = 1, skipped = 0 }, menu = menu, has_target = true, name = "A",
+      has_notes = true, edited = 1 })
+    eq(m.title, "Re-analyze A"); eq(m.label, "Re-Analyze"); eq(m.cancel, true); eq(m.safe, false)
+    eq(#m.notes, 2, "revision 2: no \"values go back to the defaults\" line")
+    eq(m.notes[1], "This replaces the detected notes and discards your edits to 1 note.")
+    eq(m.notes[2], "Undo restores them once the analysis has finished.")
+    for _, line in ipairs(m.notes) do eq(line:find("go back to the defaults", 1, true), nil) end
   end)
+  K.form_card_menu = nil
   st.target_take_guid, st.target_take_name, st.notes, st.confirm = table.unpack(saved, 1, 4)
   if not ok then error(err, 0) end
 end) end)
@@ -4614,11 +4659,15 @@ test("reanalyze_without_confirm_says_the_values_went_back", function() with_writ
       K.analysis_tick()
       eq(st.is_analyzing, false, "the analysis ended")
       eq(st.status.text, "", "nothing in the status line: it is in the Analysis card")
-      local lines = table.concat(K.card and K.card.lines or {}, "|")
+      local lines = {}
+      for _, line in ipairs(K.card and K.card.lines or {}) do
+        if line ~= K.CARD_NO_NOTES then lines[#lines + 1] = line end   -- the fixture's item has no pitched notes
+      end
+      lines = table.concat(lines, "|")
       K.card = nil
       return lines
     end
-    eq(reanalyse(analysed_before("{a}")), "Re-analyzed: values back to the defaults (" .. MOD .. "+Z undoes).",
+    eq(reanalyse(analysed_before("{a}")), "Re-analyzed: values back to the defaults (Undo reverts this).",
       "values that differed from the defaults: said")
     local at_defaults = analysed_before("{a}")
     at_defaults.overrides, at_defaults.separation = {}, S.DEFAULTS.separation
@@ -4718,7 +4767,8 @@ test("confirm_sized_to_its_content_resizes_once_before_it_begins", function()
     eq(opened, 0, "nothing resized before it was measured")
     S.draw_confirm_modal()   -- resized before it begins
     eq(#sizes, opened + 1, "one resize asked")
-    local body_h = 400 - (4 + L.lg + 4 + 20) - (14 + 4)   -- K.confirm_body_h with the reason's line kept
+    -- K.confirm_body_h with the reason's line kept: the footer's gap is exact (K.MODAL_SPACE.footer_gap)
+    local body_h = 400 - (K.MODAL_SPACE.footer_gap + 20) - (14 + 4)
     eq(sizes[#sizes].w, 560, "the same width (a narrow docker's fit is kept)")
     eq(sizes[#sizes].h, K.confirm_fit_h(480, body_h, 100, 480 - L.xl * 2), "the footer right under the content")
     S.draw_confirm_modal(); S.draw_confirm_modal(); S.draw_confirm_modal()
@@ -4935,14 +4985,6 @@ test("form_binding_shape", function()
   eq(form.values.threshold, S.state.threshold)
 end)
 
-test("form_layout_picks_by_space", function()
-  local K = S.K
-  local need = { row_w = 400, stacked_w = 200, full_h = 120, stacked_h = 200, button_h = 40 }
-  eq(K.form_layout(600, 300, need), "full")
-  eq(K.form_layout(250, 300, need), "stacked")
-  eq(K.form_layout(1200, 110, need), "summary")
-end)
-
 test("batch_start_snapshots_given_values", function()
   local real_begin = S.K.analysis_begin
   with_batch(function()
@@ -4979,51 +5021,68 @@ end)
 
 local TENOR = { name = "Tenor", min = 130, max = 500 }
 
-test("reanalyze_request_carries_form_copy", function()
-  local f = S.K.form_new("{a}", { notes = { {} }, analysis = SOPRANO_ANALYSIS })
-  local req = S.K.reanalyze_request(4, "Lead Vox", f)
-  eq(req.title, "Re-analyze Lead Vox?"); eq(req.confirm_label, "Re-Analyze")
-  eq(req.fit, true)
-  eq(req.form ~= f, true, "a copy"); eq(req.form.values ~= f.values, true, "its own values")
-  eq(req.form.values.min_freq, 250); eq(req.form.source, "item")
-  eq(S.K.form_header(req.form), "ANALYSIS SETTINGS · as analyzed before")
-  eq(#req.body_lines, 3)
-  eq(req.body_lines[1], "This replaces the detected notes and discards your edits to 4 notes.")
-  eq(req.body_lines[2], S.K.REANALYZE_VALUES_LINE)
-  S.K.form_set(req.form, "range", TENOR)
-  eq(f.values.min_freq, 250, "edits in the modal never touch the canvas form")
-  eq(f.edited.min_freq, nil)
-  local r0 = S.K.reanalyze_request(0, "Lead Vox", f)
-  eq(#r0.body_lines, 1); eq(r0.body_lines[1], S.K.REANALYZE_VALUES_LINE)
+test("form_card_menu_form_is_a_copy", function()
+  local K, st = S.K, S.state
+  local saved = { st.target_take_guid, st.analysis_form }
+  local ok, err = pcall(function()
+    st.target_take_guid = "{a}"
+    st.analysis_form = K.form_new("{a}", { notes = { {} }, analysis = SOPRANO_ANALYSIS })
+    K.form_card_menu = {}
+    local m = { cancel = true, batch = false }
+    local f = K.form_card_form(m, true)
+    eq(f ~= st.analysis_form, true, "a copy"); eq(f.values ~= st.analysis_form.values, true, "its own values")
+    eq(f.values.min_freq, 250); eq(f.source, "item")
+    K.form_set(f, "range", TENOR)
+    eq(st.analysis_form.values.min_freq, 250, "edits in the card never touch the item's form")
+    eq(st.analysis_form.edited.min_freq, nil)
+    eq(K.form_card_form(m, true), f, "the same open item: the same copy")
+    st.target_take_guid = "{other}"
+    eq(K.form_card_form(m, true) ~= f, true, "another open item: a copy of its form")
+    local m4 = K.form_card_model({ peek = { n = 1 }, menu = true, has_target = true, name = "Lead Vox",
+      has_notes = true, edited = 4 })
+    eq(m4.title, "Re-analyze Lead Vox"); eq(m4.label, "Re-Analyze")
+    eq(#m4.notes, 2)
+    eq(m4.notes[1], "This replaces the detected notes and discards your edits to 4 notes.")
+    eq(m4.notes[2], "Undo restores them once the analysis has finished.")
+    local m0 = K.form_card_model({ peek = { n = 1 }, menu = true, has_target = true, name = "Lead Vox",
+      has_notes = true, edited = 0 })
+    eq(#m0.notes, 0, "nothing edited: no line (revision 2)"); eq(m0.safe, true)
+  end)
+  K.form_card_menu = nil
+  st.target_take_guid, st.analysis_form = saved[1], saved[2]
+  if not ok then error(err, 0) end
 end)
 
-test("batch_modal_request_titles_and_seeds_defaults", function()
+test("form_card_batch_titles_seeds_defaults_and_starts", function()
   local K, st = S.K, S.state
   local entries = { { guid = "{a}", name = "A", has_notes = false }, { guid = "{b}", name = "B", has_notes = false } }
-  local saved_min = st.min_freq
+  local saved = { st.min_freq, K.batch_selection, K.batch_start }
   st.min_freq = 130   -- the Settings say Tenor's low end
   local ok, err = pcall(function()
-    local req = K.batch_modal_request(entries)
-    eq(req.title, "Analyze 2 items"); eq(req.confirm_label, "Analyze 2 Items")
-    eq(req.form.source, "defaults"); eq(req.form.guid, "batch"); eq(req.form.values.min_freq, 130)
-    eq(#req.body_lines, 0, "no item holds notes: nothing to warn about"); eq(req.list, nil)
-    eq(req.fit, true)
-    eq(st.analysis_form == req.form, false, "never the canvas form")
+    K.form_card_menu = {}
+    local rows = { { name = "A", where = "" }, { name = "B", where = "" } }
+    local peek = { n = 2, skipped = 0, target_in = false, takes = entries, rows = rows }
+    local m = K.form_card_model({ peek = peek, menu = true, has_target = false, edited = 0 })
+    eq(m.title, "Analyze 2 items"); eq(m.label, "Analyze 2 Items"); eq(m.batch, true)
+    eq(#m.notes, 0, "no item holds notes: nothing to warn about"); eq(m.safe, true); eq(m.list, rows)
+    local form = K.form_card_form(m, false)
+    eq(form.source, "defaults"); eq(form.guid, "batch"); eq(form.values.min_freq, 130)
+    eq(st.analysis_form == form, false, "never the item's form")
     entries[2].has_notes = true
-    local warn = K.batch_modal_request(entries)
-    eq(warn.title, "Analyze 2 items", "the modal's title, not the old confirm's question")
-    eq(warn.body_lines[1], "1 of them already has notes. Analyzing replaces its notes and any edits:")
-    eq(#warn.list, 1); eq(warn.list[1].name, "B")
-    eq(#warn.after_lines, 2)
+    local warn = K.form_card_model({ peek = peek, menu = true, has_target = false, edited = 0 })
+    eq(warn.title, "Analyze 2 items", "the card's title, not the old confirm's question")
+    eq(warn.notes[1], "1 of them already has notes. Analyzing replaces its notes and any edits.")
+    eq(warn.notes[2], nil, "no undo line on a batch (the user)")
+    eq(#warn.notes, 1, "the notes line only"); eq(warn.safe, false)
     local started
-    local real = K.batch_start
+    K.batch_selection = function() return { takes = entries, skipped = 0 } end
     K.batch_start = function(e, v) started = { e = e, v = v } end
-    local ok2, err2 = pcall(function() warn.on_confirm(warn.form.values) end)
-    K.batch_start = real
-    if not ok2 then error(err2, 0) end
-    eq(started.e, entries); eq(started.v, warn.form.values)
+    K.form_card_start(warn, form.values)
+    eq(started.e, entries, "the selection read when it starts"); eq(started.v, form.values)
+    eq(K.form_card_menu, nil, "the ask from the menu is done with")
   end)
-  st.min_freq = saved_min
+  st.min_freq, K.batch_selection, K.batch_start = saved[1], saved[2], saved[3]
+  K.form_card_menu = nil
   if not ok then error(err, 0) end
 end)
 
@@ -5032,7 +5091,8 @@ test("batch_uses_and_stores_modal_values", function()
   with_batch(function()
     local K, st = S.K, S.state
     local names = { "GetTakeName", "GetMediaItemInfo_Value", "new_array", "GetSetMediaItemTakeInfo_String" }
-    local old, saved_acc, saved_min, saved_form = {}, K.open_accessor, st.min_freq, st.analysis_form
+    local old, saved_acc, saved_min, saved_form, saved_sel = {}, K.open_accessor, st.min_freq, st.analysis_form,
+      K.batch_selection
     for _, n in ipairs(names) do old[n] = reaper[n] end
     K.analysis_begin = real_begin
     K.open_accessor = function() return "acc" end
@@ -5041,12 +5101,15 @@ test("batch_uses_and_stores_modal_values", function()
     reaper.new_array = function() return {} end
     reaper.GetSetMediaItemTakeInfo_String = function(_, key) if key == "GUID" then return true, "{a}" end return true, "" end
     local ok, err = pcall(function()
-      st.min_freq = 80   -- the Settings hold Bass; the modal picks Soprano
-      local req = K.batch_modal_request(entries3())
-      K.form_set(req.form, "range", { name = "Soprano", min = 250, max = 1200 })
-      req.on_confirm(req.form.values)
+      st.min_freq = 80   -- the Settings hold Bass; the card picks Soprano
+      K.form_card_menu = {}
+      local m = { batch = true, cancel = true }
+      local form = K.form_card_form(m, false)
+      K.form_set(form, "range", { name = "Soprano", min = 250, max = 1200 })
+      K.batch_selection = function() return { takes = entries3(), skipped = 0 } end
+      K.form_card_start(m, form.values)
       eq(K.batch ~= nil, true, "the batch runs")
-      eq(K.batch.values.min_freq, 250, "the batch keeps the modal's values")
+      eq(K.batch.values.min_freq, 250, "the batch keeps the card's values")
       eq(st.analysis_params.min_freq, 250, "the first item is analysed with them")
       eq(st.analysis_params.max_freq, 1200)
       eq(st.min_freq, 80, "state.min_freq unchanged")
@@ -5054,7 +5117,7 @@ test("batch_uses_and_stores_modal_values", function()
       K.cancel_analysis()
       eq(K.batch, nil, "cancelled")
     end)
-    K.open_accessor = saved_acc
+    K.open_accessor, K.batch_selection, K.form_card_menu = saved_acc, saved_sel, nil
     for _, n in ipairs(names) do reaper[n] = old[n] end
     st.analysis_params, st.accessor, st.buffer = nil, nil, nil
     st.min_freq = saved_min
@@ -5062,30 +5125,22 @@ test("batch_uses_and_stores_modal_values", function()
   end)
 end)
 
-test("confirm_enter_runs_primary_only_with_form", function()
-  local K, st = S.K, S.state
-  eq(K.confirm_enter({}), false, "existing confirms: Enter is not theirs")
-  eq(K.confirm_enter({ form = { values = {} } }), true)
-  local saved = st.confirm
-  S.request_confirm({ title = "T", on_confirm = function() end })
-  eq(K.confirm_enter(st.confirm), false)
-  local f = K.form_new("batch", nil)
-  S.request_confirm({ title = "T", form = f, on_confirm = function() end })
-  eq(st.confirm.form, f); eq(K.confirm_enter(st.confirm), true)
-  st.confirm = saved
+test("form_card_enter_only_when_safe", function()
+  local K = S.K
+  eq(K.form_card_enter_ok({ safe = true }), true)
+  eq(K.form_card_enter_ok({ safe = false }), false, "edits would be lost: a click, not Enter")
+  eq(K.form_card_enter_ok({ safe = true, reason = "Analysis in progress" }), false, "nothing to start now")
 end)
 
 -- Draws the confirm modal with Enter pressed (Shortcut true for Enter only) and returns what on_confirm received.
-local function confirm_with_enter(req, active)
+local function confirm_with_enter(req)
   local K, st = S.K, S.state
   local got = { called = false }
   req.on_confirm = function(...) got.called = true; got.args = { ... } end
-  local enter, kp_enter = 1001, 1002
+  local enter = 1001
   local stubs = {
     ImGui_Key_Enter = function() return enter end,
-    ImGui_Key_KeypadEnter = function() return kp_enter end,
     ImGui_Shortcut = function(_, key) return key == enter end,
-    ImGui_IsAnyItemActive = function() return active == true end,
     ImGui_IsPopupOpen = function(_, name) return name ~= "" end,   -- the modal is open, nothing over it
     ImGui_BeginPopupModal = function() return true, true end,
     ImGui_BeginChild = function() return true end,
@@ -5097,7 +5152,6 @@ local function confirm_with_enter(req, active)
     ImGui_GetContentRegionAvail = function() return 520, 400 end,
     ImGui_GetStyleVar = function() return 4, 4 end,
     ImGui_GetFrameHeight = function() return 20 end,
-    ImGui_GetFrameHeightWithSpacing = function() return 24 end,
     ImGui_GetTextLineHeight = function() return 14 end,
     ImGui_GetFontSize = function() return 13 end,
     ImGui_CalcTextSize = function() return 40, 14 end,
@@ -5105,14 +5159,11 @@ local function confirm_with_enter(req, active)
     ImGui_GetCursorPosY = function() return 0 end,
   }
   for k, v in pairs(stubs) do reaper[k] = v end
-  local saved, real_form_draw = st.confirm, K.confirm_form_draw
-  -- The form's widgets are checked in real REAPER; here only what Enter does
-  K.confirm_form_draw = function() end
+  local saved = st.confirm
   local ok, err = pcall(function()
     S.request_confirm(req)
     S.draw_confirm_modal()
   end)
-  K.confirm_form_draw = real_form_draw
   for k in pairs(stubs) do reaper[k] = nil end
   st.confirm = saved
   K.form_metrics_cache = nil
@@ -5120,17 +5171,77 @@ local function confirm_with_enter(req, active)
   return got
 end
 
-test("confirm_enter_confirms_the_form_with_its_values", function()
-  local f = S.K.form_new("batch", nil)
-  local got = confirm_with_enter({ title = "Analyze 2 items", form = f, confirm_label = "Analyze 2 Items", fit = true })
-  eq(got.called, true, "Enter runs the primary")
-  eq(got.args[1], f.values, "on_confirm receives form.values")
-  eq(confirm_with_enter({ title = "Delete?", body_lines = { "x" } }).called, false, "no form: Enter does nothing")
-  eq(confirm_with_enter({ title = "T", form = S.K.form_new("batch", nil) }, true).called, false,
-    "not while an item (a field) is active")
+test("confirms_leave_enter_alone", function()
+  eq(confirm_with_enter({ title = "Delete?", body_lines = { "x" } }).called, false, "Enter is not a confirm's")
 end)
 
-test("request_analyze_modal_only_on_analysed_items", function()
+-- Draws the analysis card once with Enter pressed and returns what K.form_card_start received (nil: not called).
+local function card_with_enter(setup, active)
+  local K, st = S.K, S.state
+  local enter, kp_enter = 1001, 1002
+  local stubs = {
+    ImGui_Key_Enter = function() return enter end,
+    ImGui_Key_KeypadEnter = function() return kp_enter end,
+    ImGui_Shortcut = function(_, key) return key == enter end,
+    ImGui_IsAnyItemActive = function() return active == true end,
+    ImGui_IsPopupOpen = function() return false end,
+    ImGui_BeginChild = function() return true end,
+    ImGui_BeginTable = function() return false end,
+    ImGui_GetWindowSize = function() return 560, 480 end,
+    ImGui_GetWindowPos = function() return 100, 50 end,
+    ImGui_GetContentRegionAvail = function() return 520, 400 end,
+    ImGui_GetStyleVar = function() return 4, 4 end,
+    ImGui_GetFrameHeight = function() return 20 end,
+    ImGui_GetTextLineHeight = function() return 14 end,
+    ImGui_GetFontSize = function() return 13 end,
+    ImGui_CalcTextSize = function() return 40, 14 end,
+    ImGui_GetCursorPosX = function() return 0 end,
+    ImGui_GetCursorPosY = function() return 0 end,
+    ImGui_WindowFlags_None = function() return 0 end,
+    ImGui_WindowFlags_NoScrollbar = function() return 1 end,
+    ImGui_WindowFlags_NoScrollWithMouse = function() return 2 end,
+    ImGui_HoveredFlags_ForTooltip = function() return 4 end,
+    ImGui_HoveredFlags_AllowWhenDisabled = function() return 8 end,
+    ImGui_PopupFlags_AnyPopupId = function() return 16 end,
+    ImGui_TableFlags_SizingFixedFit = function() return 32 end,
+    ImGui_TableFlags_PadOuterX = function() return 64 end,
+    time_precise = function() return 0 end,
+  }
+  for k, v in pairs(stubs) do reaper[k] = v end
+  local saved = { K.frame_target, K.form_card_start, st.target_take_guid, st.target_take_name, st.analysis_form,
+    st.notes, K.form_card_ui, K.window_modal_now }
+  local got = nil
+  local ok, err = pcall(function()
+    K.frame_target = function() return "take", "item" end
+    K.form_card_start = function(m, values) got = { m = m, values = values } end
+    st.target_take_guid, st.target_take_name = "{z}", "Lead Vox"
+    st.analysis_form = K.form_new("{z}", nil)
+    st.notes = nil
+    K.window_modal_now = false
+    K.form_card_ui = { content_h = 100, extra = 80 }   -- measured: drawn in full
+    if setup then setup(st) end
+    K.form_card_draw(nil, { x = 0, y = 0, w = 800, h = 600 }, false)
+  end)
+  local form = st.analysis_form
+  for k in pairs(stubs) do reaper[k] = nil end
+  K.frame_target, K.form_card_start, st.target_take_guid, st.target_take_name, st.analysis_form, st.notes,
+    K.form_card_ui, K.window_modal_now = table.unpack(saved, 1, 8)
+  K.form_metrics_cache, K.batch_peek_cache = nil, nil
+  if not ok then error(err, 0) end
+  return got, form
+end
+
+test("form_card_enter_starts_the_analysis", function()
+  local got, form = card_with_enter()
+  eq(got ~= nil, true, "Enter runs the primary")
+  eq(got.m.label, "Analyze Item"); eq(got.values, form.values, "with the card's form values")
+  eq(card_with_enter(nil, true), nil, "not while an item (a field) is active")
+  eq(card_with_enter(function(st) st.notes = { { avg_note = 60, controls = { bypassed = true } } } end), nil,
+    "not when edits would be lost")
+  eq(card_with_enter(function() S.K.form_card_ui = nil end), nil, "not on the frame it is not measured yet")
+end)
+
+test("request_analyze_card_only_on_analysed_items", function()
   local K, st = S.K, S.state
   local saved = { st.target_take_guid, st.target_take_name, st.notes, st.confirm, st.analysis_form }
   local ok, err = pcall(function()
@@ -5138,43 +5249,104 @@ test("request_analyze_modal_only_on_analysed_items", function()
     st.target_take_guid, st.target_take_name = "{a}", "Lead Vox"
     st.notes = { { avg_note = 60 } }   -- analysed, nothing edited (no controls: not modified)
     st.analysis_form = K.form_new("{a}", st.session_takes["{a}"])
-    st.confirm = nil
+    st.confirm, K.form_card_menu = nil, nil
     K.request_analyze()
-    local c = st.confirm
-    eq(c ~= nil, true, "an analysed item always gets the modal")
-    eq(c.title, "Re-analyze Lead Vox?"); eq(c.id, "reanalyze")
-    eq(#c.body_lines, 1); eq(c.body_lines[1], K.REANALYZE_VALUES_LINE)
-    eq(c.form.values.min_freq, 250, "seeded from the item")
-    eq(c.form ~= st.analysis_form, true)
+    eq(st.confirm, nil, "no modal")
+    eq(K.form_card_menu ~= nil, true, "an analysed item always gets the card")
+    local m = K.form_card_model({ peek = { n = 1 }, menu = true, has_target = true, name = "Lead Vox",
+      has_notes = true, edited = 0 })
+    eq(m.title, "Re-analyze Lead Vox"); eq(#m.notes, 0, "nothing edited: the form alone")
+    local form = K.form_card_form(m, true)
+    eq(form.values.min_freq, 250, "seeded from the item")
+    eq(form ~= st.analysis_form, true)
   end)
+  K.form_card_menu = nil
   st.target_take_guid, st.target_take_name, st.notes, st.confirm, st.analysis_form = table.unpack(saved, 1, 5)
   st.session_takes["{a}"] = nil
   if not ok then error(err, 0) end
 end)
 
-test("analyze_change_request_copies_values_back", function()
+test("form_card_start_single_analyses_the_open_item", function()
   local K, st = S.K, S.state
   local saved = { st.target_take_guid, st.target_take_name, st.analysis_form, st.status.text }
   local ok, err = pcall(function()
     st.target_take_guid, st.target_take_name = "{z}", "Lead Vox"
     st.analysis_form = K.form_new("{z}", nil)
-    local req = K.analyze_change_request(st.analysis_form)
-    eq(req.title, "Analyze Lead Vox"); eq(req.confirm_label, "Analyze"); eq(req.fit, true)
-    eq(req.form ~= st.analysis_form, true, "a copy")
-    K.form_set(req.form, "range", TENOR)
-    eq(st.analysis_form.values.min_freq, st.min_freq, "the canvas form is untouched")
+    K.form_card_menu = nil
+    local m = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "Lead Vox", edited = 0 })
+    eq(m.title, "Analyze Lead Vox"); eq(m.label, "Analyze Item"); eq(m.safe, true); eq(m.cancel, false)
+    local form = K.form_card_form(m, true)
+    eq(form, st.analysis_form, "not analysed: the card edits the item's own form")
     reaper.CountMediaItems = function() return 0 end
     reaper.CountSelectedMediaItems = function() return 0 end
     reaper.time_precise = function() return 0 end
-    req.on_confirm(req.form.values)   -- no take in the stub: start_analysis says so
+    K.form_card_menu = {}
+    K.form_card_start(m, form.values)   -- no take in the stub: start_analysis says so
     reaper.CountMediaItems, reaper.CountSelectedMediaItems, reaper.time_precise = nil, nil, nil
     eq(st.status.text, "Select an audio item first", "start_analysis ran")
-    eq(st.analysis_form.values.min_freq, 130, "the values come back to the canvas form")
-    eq(st.analysis_form.values.max_freq, 500)
-    eq(st.analysis_form.edited.min_freq, true, "marked edited")
-    eq(st.analysis_form.edited.threshold, nil, "unchanged keys are not")
+    eq(K.form_card_menu, nil, "the ask from the menu is done with")
   end)
+  K.form_card_menu = nil
   st.target_take_guid, st.target_take_name, st.analysis_form, st.status.text = table.unpack(saved, 1, 4)
+  if not ok then error(err, 0) end
+end)
+
+test("form_card_model_follows_the_selection", function()
+  local K = S.K
+  local C = K.FORM_CARD_COPY
+  local single = K.form_card_model({ peek = { n = 1, skipped = 0, target_in = true }, has_target = true,
+    name = "Lead Vox", edited = 0 })
+  eq(single.batch, false); eq(single.title, "Analyze Lead Vox"); eq(single.label, "Analyze Item")
+  eq(single.tip, C.tip_single); eq(single.list, nil, "one item: no ITEMS tile"); eq(single.reason, nil)
+  local three = K.form_card_model({ peek = { n = 3, skipped = 2, target_in = false, takes = {}, rows = { {}, {}, {} } },
+    has_target = true, name = "Lead Vox", edited = 5 })
+  eq(three.batch, true); eq(three.n, 3); eq(three.title, "Analyze 3 items"); eq(three.label, "Analyze 3 Items")
+  eq(three.tip, K.batch_tip(3)); eq(#three.list, 3)
+  eq(three.info_lines[1], "2 other selected items are skipped."); eq(three.info_lines[2], "This item is not one of them.")
+  eq(three.safe, true, "the open item's edits are not the batch's")
+  local one_skipped = K.form_card_model({ peek = { n = 2, skipped = 1, target_in = true, takes = {} }, has_target = true })
+  eq(one_skipped.info_lines[1], "1 other selected item is skipped."); eq(#one_skipped.info_lines, 1)
+  local none = K.form_card_model({ peek = { n = 0, skipped = 0 }, has_target = false })
+  eq(none.title, C.no_target_title); eq(none.reason, K.FORM_COPY.no_target); eq(none.info_lines[1], K.FORM_COPY.no_target)
+  local empty = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "V", no_notes = true })
+  eq(empty.title, "Re-analyze V"); eq(empty.label, "Re-Analyze"); eq(empty.info_lines[1], C.no_notes); eq(empty.safe, true)
+  local busy = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "V", busy = true })
+  eq(busy.reason, C.busy, "disabled with its reason while analysing")
+  eq(K.form_card_model({ peek = { n = 1 }, has_target = true, name = "", edited = 0 }).title, "Analyze this item")
+end)
+
+test("form_card_opens_and_closes", function()
+  local K, st = S.K, S.state
+  local saved = { st.notes, st.results, st.is_analyzing, st.analysis_empty }
+  local ok, err = pcall(function()
+    st.notes, st.results, st.is_analyzing, st.analysis_empty = { { avg_note = 60 } }, { { time = 0 } }, false, false
+    K.form_card_menu = nil
+    local shows, menu = K.form_card_shows()
+    eq(shows, false, "an analysed item: its notes, no card"); eq(menu, false)
+    eq(K.form_card_close(), false, "Esc: not the card's")
+    K.form_card_open()
+    shows, menu = K.form_card_shows()
+    eq(shows, true); eq(menu, true, "asked from the menu")
+    eq(K.form_card_close(), true, "Esc closes it first"); eq(K.form_card_menu, nil)
+    st.is_analyzing = true
+    K.form_card_open()
+    eq(K.form_card_menu, nil, "nothing opens while analysing")
+    st.is_analyzing = false
+    K.form_card_open()
+    st.is_analyzing = true
+    shows, menu = K.form_card_shows()
+    eq(shows, false, "analysing with frames in: the pitch line")
+    eq(menu, false, "the analysis started: the Analysis card takes over"); eq(K.form_card_menu, nil, "the ask is dropped")
+    st.is_analyzing = false
+    K.form_card_open()
+    st.notes, st.results = nil, {}
+    shows, menu = K.form_card_shows()
+    eq(shows, true, "an item with nothing to edit: the card on its own"); eq(menu, false, "no Cancel there")
+    eq(K.form_card_menu, nil)
+    eq(K.form_card_close(), false, "Esc goes on to the next layer")
+  end)
+  K.form_card_menu = nil
+  st.notes, st.results, st.is_analyzing, st.analysis_empty = table.unpack(saved, 1, 4)
   if not ok then error(err, 0) end
 end)
 
@@ -5393,10 +5565,20 @@ test("pre_key_minor", function()   -- A natural minor
   eq(k, 10); eq(s, 2)
 end)
 
-test("pre_key_close_call_names_runner_up", function()   -- flat use of the seven notes of C major / A minor
-  local k, s, ak, as = S.K.pre_key(tally_of({ [60]=100, [62]=100, [64]=100, [65]=100, [67]=100, [69]=100, [71]=100 }))
-  eq(type(ak), "number"); eq(type(as), "number")
-  eq((k == 1 and s == 1 and ak == 10 and as == 2) or (k == 10 and s == 2 and ak == 1 and as == 1), true)
+test("pre_key_relative_is_not_a_close_call", function()   -- flat use of the seven notes of C major / A minor
+  local k, s, ak = S.K.pre_key(tally_of({ [60]=100, [62]=100, [64]=100, [65]=100, [67]=100, [69]=100, [71]=100 }))
+  eq((k == 1 and s == 1) or (k == 10 and s == 2), true, "C Major or A Minor")
+  eq(ak, nil, "the relative uses the same notes: no runner-up")
+end)
+
+test("pre_key_close_call_needs_other_notes", function()
+  local K = S.K
+  eq(K.same_notes(1, 1, 10, 2), true, "C Major / A Minor")
+  eq(K.same_notes(1, 1, 8, 1), false, "C Major / G Major")
+  eq(K.same_notes(1, 1, 1, 2), false, "C Major / C Minor")
+  -- C D E G A with nothing else: C Major and G Major (and their relatives) fit alike
+  local k, s, ak, as = K.pre_key(tally_of({ [60]=100, [62]=100, [64]=100, [67]=100, [69]=100 }))
+  if ak then eq(K.same_notes(k, s, ak, as), false, "a runner-up always uses other notes") end
 end)
 
 test("pre_key_needs_frames", function()
@@ -5891,30 +6073,6 @@ test("range_tip_names_found_hz", function()
     "Auto: E2\xE2\x80\x93A4\n\n82\xE2\x80\x93440 Hz, with a little room either side")
   eq(K.range_tip({ auto_range = true }), K.ROW_TIPS.range, "nothing found yet: the row's own tooltip")
   eq(K.range_tip({ auto_range = false, auto_lo_st = 40, auto_hi_st = 69 }), K.ROW_TIPS.range)
-end)
-
-test("dsp_section_reset_ends_at_auto", function()
-  local K, st = S.K, S.state
-  local saved = { st.auto_range, st.min_freq, st.max_freq, st.confirm, K.save_settings, reaper.time_precise,
-    st.status.text, st.status.until_time, st.target_take_guid }
-  local ok, err = pcall(function()
-    K.save_settings = function() end
-    reaper.time_precise = function() return 0 end
-    st.target_take_guid = nil
-    K.settings_binding().set("range", vocal_range("Tenor"))
-    eq(st.auto_range, false)
-    local dsp
-    for _, section in ipairs(K.SETTINGS_SECTIONS) do if section.id == "dsp" then dsp = section end end
-    K.request_settings_reset(dsp)
-    eq(st.auto_range, false, "the confirm alone changes nothing")
-    st.confirm.on_confirm()
-    local d = K.analysis_defaults()
-    eq(d.auto_range, true); eq(d.min_freq, S.DEFAULTS.min_freq); eq(d.max_freq, S.DEFAULTS.max_freq)
-    eq(K.range_name(d), "Auto")
-  end)
-  st.auto_range, st.min_freq, st.max_freq, st.confirm, K.save_settings, reaper.time_precise = table.unpack(saved, 1, 6)
-  st.status.text, st.status.until_time, st.target_take_guid = saved[7], saved[8], saved[9]
-  if not ok then error(err, 0) end
 end)
 
 test("hz_rows_at_default_while_auto", function()
@@ -6499,8 +6657,9 @@ test("analyze_auto_reuses_record", function()
     local lo, hi = K.pre_range_hz(rec.lo_st, rec.hi_st)
     eq(data.analysis.min_freq, lo); eq(data.analysis.max_freq, hi)
     eq(data.key_idx, rec.key_idx); eq(data.key_source, "track"); eq(data.key_from_track, true)
-    -- the range and the key were the track's already: the Analysis card says where they came from
-    eq(K.card.rows[1].value, K.card_range_text(rec.lo_st, rec.hi_st) .. " (from track \"V _ Main\")")
+    -- the range and the key were the track's already: the Analysis card says where they came from, once
+    eq(K.card.rows[1].value, K.card_range_text(rec.lo_st, rec.hi_st))
+    eq(K.card.info[1], "Vocal range and key: from track \"V _ Main\", heard earlier.", "the \xE2\x93\x98 names the track once")
     eq(st.status.text, "")
   end)
 end)
@@ -6668,8 +6827,8 @@ test("batch_two_tracks_each_own_range", function()
     eq(w.log[ends], "end:Analyze Pitch (2 items)")
     eq(at1 ~= nil and at1 > starts and at1 < ends, true, "tr1 written inside it")
     eq(at2 ~= nil and at2 > starts and at2 < ends, true, "tr2 too")
-    eq(K.card.lines[1], "Analyzed 2 items. " .. MOD .. "+Z to undo.", "the batch's own summary, nothing added")
-    eq(#K.card.lines, 1); eq(st.status.text, "")
+    eq(#K.card.lines, 0, "the summary says no more than the stats: left out, nothing added"); eq(st.status.text, "")
+    eq(K.card.stats[2].value, "2", "Tracks: both")
     eq(next(K.track_records_pending), nil)
   end)
 end)
@@ -7006,7 +7165,8 @@ test("find_again_replaces_record", function() t7_ext(function(ext)
     eq(rec.st["40"], nil, "the old tally is gone"); eq(rec.lo_st, 57); eq(rec.hi_st, 57)
     eq(data.key_idx, 7, "the item keeps its key"); eq(data.key_from_track, true); eq(st.key_idx, 7)
     eq(K.card.rows[1].value, "A3 \xE2\x80\x93 A3"); eq(K.card.rows[2].value, K.key_text(rec.key_idx, rec.scale_idx))
-    eq(K.card.lines[1], "Items already analyzed keep theirs."); eq(st.status.text, "")
+    eq(#K.card.lines, 0, "revision 2: not a line of the card")
+    eq(K.card.info[#K.card.info], "Items already analyzed keep theirs.", "the \xE2\x93\x98's last line"); eq(st.status.text, "")
     eq(next(K.track_records_pending), nil); eq(K.auto_run, nil); eq(st.is_analyzing, false)
     eq(next(ext), nil, "no ExtState")
   end)
@@ -7135,7 +7295,8 @@ test("find_again_range_only_keeps_the_key", function()
       eq(rec.lo_st, 57); eq(rec.key_idx, 7, "the previous key is carried"); eq(rec.scale_idx, 2)
       eq(rec.alt_key_idx, 10); eq(rec.alt_scale_idx, 1)
       eq(K.card.rows[1].value, "A3 \xE2\x80\x93 A3")
-      eq(K.card.rows[2].value, "Not enough singing to tell: kept F# Minor", "the previous key, carried")
+      eq(K.card.rows[2].value, "F# Minor", "the previous key, carried")
+      eq(K.card.lines[1], "Not enough singing to tell the key: kept F# Minor.")
       eq(st.status.text, "")
     end)
   S.K.PRE.KEY_MIN_FRAMES = min_frames
@@ -7150,8 +7311,9 @@ test("find_again_unreadable_media_says_so", function()
     auto_run_out()
     eq(table.concat(w.log, ","), "begin,track:tr,end:Find Range and Key: V _ Main")
     eq(t7_stored(w).skipped, 1)
-    eq(K.card.lines[1], "Couldn't read 1 of 2 items on \"V _ Main\" (media offline). Used the rest.")
-    eq(K.card.lines[2], "Items already analyzed keep theirs."); eq(st.status.text, "")
+    local n = #K.card.lines
+    eq(K.card.lines[n], "Couldn't read 1 of 2 items on \"V _ Main\" (media offline). Used the rest.")
+    eq(K.card.info[#K.card.info], K.CARD_AGAIN_KEEP); eq(st.status.text, "")
   end)
 end)
 
@@ -7183,20 +7345,11 @@ end)
 
 test("info_explains_auto_and_find_again", function()
   local K = S.K
-  -- prose beside the Terms line, not rows of the shortcut tables
-  eq(#K.INFO_NOTES, 3, "three sentences")
-  local text = {}
-  for _, note in ipairs(K.INFO_NOTES) do text[#text + 1] = note[1] .. " " .. note[2] end
-  eq(text[1]:find("Auto", 1, true) ~= nil and text[1]:find("whole track", 1, true) ~= nil, true, "Auto")
-  eq(text[2]:find("Key", 1, true) ~= nil and text[2]:find("found from the whole track", 1, true) ~= nil, true, "Key")
-  eq(text[2]:find("C Chromatic", 1, true) ~= nil and text[2]:find("change first is kept", 1, true) ~= nil, true,
-    "Key: a new item starts at C Chromatic; a key changed first is kept")
-  local header = io.open(SCRIPT):read(2000)
-  local changelog = header:match("%-%- @changelog\n%-%-   ([^\n]*)")
-  eq(changelog:find("C Chromatic", 1, true) ~= nil and changelog:find("change first is kept", 1, true) ~= nil, true,
-    "the @changelog line says it too")
-  eq(text[3]:find("Find Range and Key Again", 1, true) ~= nil and text[3]:find("keep theirs", 1, true) ~= nil, true,
-    "Find Range and Key Again")
+  -- Help's How it works tab (docs/design/pitch-correct-modals.md) replaced the Auto / Key / Find Again sentences:
+  -- it says in plain words that the range and key come from the whole track
+  eq(K.INFO_NOTES, nil, "the old notes are gone")
+  eq(K.HELP_GUIDE[2].paragraphs[1]:find("singer's range and the song's key from the whole track", 1, true) ~= nil,
+    true, "What it does: range and key from the whole track")
   for _, section in ipairs(K.INFO_SECTIONS) do
     for _, row in ipairs(section.rows) do
       eq(row[1]:find("Auto", 1, true), nil, "no row for Auto: " .. row[1])
@@ -7207,6 +7360,164 @@ test("info_explains_auto_and_find_again", function()
       end
     end
   end
+end)
+
+-- Help modal (docs/design/pitch-correct-modals.md, Keyboard Shortcuts & Help) ------------------------------------
+
+local function caps_text(parts)
+  local out = {}
+  for _, alts in ipairs(parts) do out[#out + 1] = "[" .. table.concat(alts, "|") .. "]" end
+  return table.concat(out)
+end
+
+test("help_keycap_parts_split_on_plus_and_slash", function()
+  local K = S.K
+  local MODK = K.MOD_LABEL
+  eq(caps_text(K.keycap_parts(MODK .. " + A")), "[" .. MODK .. "][A]", "a chord: one cap per key")
+  eq(caps_text(K.keycap_parts("← / →")), "[←|→]", "alternatives")
+  eq(caps_text(K.keycap_parts("Shift + ↑ / ↓")), "[Shift][↑|↓]", "a modifier and alternatives")
+  eq(caps_text(K.keycap_parts("Shift / " .. MODK .. " / Alt + Space")), "[Shift|" .. MODK .. "|Alt][Space]")
+  eq(caps_text(K.keycap_parts("R / Backspace / Delete")), "[R|Backspace|Delete]")
+  eq(caps_text(K.keycap_parts("S / Double-Click")), "[S|Double-Click]")
+  eq(caps_text(K.keycap_parts("H")), "[H]")
+end)
+
+test("help_keycap_parts_keep_long_verbal_keys_whole", function()
+  local K = S.K
+  eq(caps_text(K.keycap_parts("Drag Center Zone")), "[Drag Center Zone]", "no separator: one cap")
+  eq(caps_text(K.keycap_parts("Click empty canvas")), "[Click empty canvas]")
+  eq(caps_text(K.keycap_parts("Analysis card: ‹ › or ← / →")), "[Analysis card: ‹ › or ← / →]",
+    "an alternative of many words: the part stays whole")
+  eq(caps_text(K.keycap_parts("▾ / ▸ (section header)")), "[▾ / ▸ (section header)]")
+  eq(caps_text(K.keycap_parts("Shift + Wheel or horizontal scroll")), "[Shift][Wheel or horizontal scroll]",
+    "the chord still splits")
+  eq(caps_text(K.keycap_parts(K.MOD_LABEL .. " + Click a row")), "[" .. K.MOD_LABEL .. "][Click a row]")
+  eq(caps_text(K.keycap_parts("Shift + ")), "[Shift + ]", "an empty part: the whole string is one cap")
+end)
+
+test("help_keycap_items_join_a_chord_with_plus_and_alternatives_with_slash", function()
+  local items = S.K.keycap_items("Shift + ↑ / ↓")
+  eq(#items, 5)
+  eq(items[1].text, "Shift"); eq(items[1].sep, nil)
+  eq(items[2].text, "+"); eq(items[2].sep, true, "a dim + between the keys of a chord")
+  eq(items[3].text, "↑")
+  eq(items[4].text, "/"); eq(items[4].sep, true)
+  eq(items[5].text, "↓")
+  eq(#S.K.keycap_items("Escape"), 1, "one key: no separator")
+end)
+
+test("help_keycap_items_mark_mouse_gestures", function()
+  local K = S.K
+  local items = K.keycap_items("Cmd + Click a row")
+  eq(items[1].text, "Cmd"); eq(items[1].gesture, nil, "a key is a cap")
+  eq(items[2].sep, true)
+  eq(items[3].text, "Click a row"); eq(items[3].gesture, true, "three words: a gesture, drawn as text")
+  eq(K.keycap_items("Shift + Click")[3].gesture, nil, "two words or fewer stay a cap")
+  -- a gesture too wide for the column wraps: the layout asks for its wrapped height
+  local m = { pad = 6, gap = 2, cap_h = 18, wrap_h = function() return 40 end }
+  local placed, _, h = K.keycaps_layout(K.keycap_items("Select an audio item in REAPER"), function(t) return #t * 7 end, 100, m)
+  eq(placed[1].over, true); eq(placed[1].h, 40); eq(h, 40)
+end)
+
+test("help_keycaps_layout_places_and_wraps", function()
+  local K = S.K
+  local function w(text) return #text * 10 end   -- 10 px a byte
+  local m = { pad = 4, gap = 2, cap_h = 15 }
+  local placed, used, h = K.keycaps_layout(K.keycap_items("Shift + A"), w, math.huge, m)
+  eq(#placed, 3)
+  eq(placed[1].x, 0); eq(placed[1].w, 58, "Shift: 50 + padding")
+  eq(placed[2].x, 60, "after the gap"); eq(placed[2].w, 10, "the + has no padding")
+  eq(placed[3].x, 72, "after the + and the gap"); eq(placed[3].w, 18)
+  eq(used, 90); eq(h, 15)
+  placed = K.keycaps_layout(K.keycap_items("← / →"), w, math.huge, m)
+  eq(placed[2].item.sep, true); eq(placed[2].w, 10, "the slash has no padding")
+  placed, used, h = K.keycaps_layout(K.keycap_items("Shift + A"), w, 75, m)
+  eq(placed[2].x, 60, "the + still fits the row"); eq(placed[3].x, 0, "no room: next row")
+  eq(placed[3].y, 17, "a cap and the gap down")
+  eq(used, 70); eq(h, 32)
+  placed = K.keycaps_layout(K.keycap_items("Drag Center Zone"), w, 50, m)
+  eq(placed[1].over, true, "wider than the column: flagged"); eq(placed[1].w, 50, "held to the column")
+  local _, u0, h0 = K.keycaps_layout({}, w, 100, m)
+  eq(u0, 0); eq(h0, 0)
+end)
+
+test("help_tiles_are_the_sections_then_words_used", function()
+  local K = S.K
+  local tiles = K.help_tiles()
+  eq(#tiles, #K.INFO_SECTIONS + 1)
+  local labels = {}
+  for _, t in ipairs(tiles) do labels[#labels + 1] = t.label:upper() end
+  eq(table.concat(labels, ","), "SELECTION & NAVIGATION,PITCH & NOTE EDITING,NOTE TOPOLOGY & TRANSPORT,"
+    .. "BUTTONS & ICONS,WORDS USED", "the copy deck's tile labels")
+  eq(tiles[4].rows, K.INFO_SECTIONS[4].rows, "Buttons & Icons are the old Icons rows, not a copy")
+  eq(tiles[5].plain, true, "words are no keys")
+  local words = {}
+  for _, row in ipairs(tiles[5].rows) do words[#words + 1] = row[1] .. " — " .. row[2] end
+  eq(table.concat(words, "; "), "Reset — Undo your edits to the notes; "
+    .. "Clear — Throw away an item's analysis and pitch correction; "
+    .. "Clear All — Clear every item and empty Pitched Items; Remove — Take an item off Pitched Items")
+  local ids = {}
+  for _, t in ipairs(tiles) do
+    eq(ids[t.id], nil, "unique tile id " .. t.id)
+    ids[t.id] = true
+  end
+end)
+
+test("help_filter_matches_key_or_description_case_insensitively", function()
+  local K = S.K
+  local tiles = {
+    { id = "a", label = "A", rows = { { "Z", "Zoom to the selected notes" }, { "F", "Show the whole item" },
+      { "Wheel", "Scroll the pitch axis" } } },
+    { id = "b", label = "B", rows = { { "X", "Split note" } } },
+  }
+  local all = K.help_filter(tiles, "")
+  eq(#all, 2, "empty: every tile"); eq(all[1].n, 3); eq(all[1].m, 3)
+  local zoom = K.help_filter(tiles, "ZOOM")
+  eq(#zoom, 1, "the tile without a match is hidden"); eq(zoom[1].tile.id, "a")
+  eq(zoom[1].n, 1); eq(zoom[1].m, 3, "n of m"); eq(zoom[1].rows[1][1], "Z")
+  local key = K.help_filter(tiles, "wh")
+  eq(key[1].n, 2, "the key Wheel and the description 'whole'")
+  local x = K.help_filter(tiles, "x")
+  eq(#x, 2, "an 'x' in 'axis' and the key X"); eq(x[1].n, 1); eq(x[2].n, 1)
+  eq(#K.help_filter(tiles, "qqq"), 0, "no match: nothing")
+  eq(K.help_row_matches({ "Shift + Click", "Range select notes" }, "shift"), true)
+  eq(K.help_row_matches({ "Shift + Click", "Range select notes" }, "drag"), false)
+end)
+
+test("help_filter_over_the_real_tiles", function()
+  local K = S.K
+  local shown = K.help_filter(K.help_tiles(), "zoom")
+  local total = 0
+  for _, entry in ipairs(shown) do
+    total = total + entry.n
+    eq(entry.n <= entry.m, true)
+    for _, row in ipairs(entry.rows) do eq(K.help_row_matches(row, "zoom"), true, row[1]) end
+  end
+  eq(total > 0, true, "zoom rows are listed")
+end)
+
+test("help_match_span_finds_the_first_match_and_its_word_end", function()
+  local K = S.K
+  local s, e, w = K.help_match_span("Zoom the timeline", "time")
+  eq(s, 10); eq(e, 13); eq(w, 17, "the word runs to the end")
+  s, e, w = K.help_match_span("Zoom the timeline now", ("ZOOM"):lower())
+  eq(s, 1); eq(e, 4); eq(w, 4, "ends at the word end")
+  s, e, w = K.help_match_span("Nudge pitch", "pit")
+  eq(s, 7); eq(e, 9); eq(w, 11)
+  eq(K.help_match_span("Nudge pitch", "xyz"), nil)
+  eq(K.help_match_span("Nudge pitch", ""), nil)
+end)
+
+test("help_session_state_and_copy", function()
+  local K = S.K
+  eq(K.help_tab, K.HELP_TAB_SHORTCUTS, "Shortcuts by default")
+  eq(K.HELP_TAB_SHORTCUTS, "Shortcuts"); eq(K.HELP_TAB_GUIDE, "How it works")
+  eq(K.HELP_FILTER_HINT, "Filter shortcuts…")
+  eq(string.format(K.HELP_NO_MATCH, "qq"), 'No shortcuts match "qq".')
+  eq(K.HELP_GUIDE[1].label:upper(), "GETTING STARTED"); eq(K.HELP_GUIDE[2].label:upper(), "WHAT IT DOES")
+  eq(K.HELP_GUIDE[2].paragraphs[2]:find("undo any step.", 1, true) ~= nil, true, "undo, in words")
+  eq(K.HELP_GUIDE[2].paragraphs[2]:find("+Z", 1, true), nil, "no shortcut in the copy (the user)")
+  eq(K.HELP_GUIDE[1].paragraphs[1]:find("**", 1, true), nil, "no markdown in the copy")
 end)
 
 -- Final review fixes (Auto Vocal Range and Key) -------------------------------------------------------------------
@@ -8008,8 +8319,8 @@ test("card_text_builders", function()
   eq(K.card_title("batch", "listen", nil, 0, 12), "Analyzing 12 items", "the batch's listening pass, before item 1")
   eq(K.card_title("batch", "listen", nil, 0, 2), "Analyzing 2 items")
   eq(K.card_title("again", "listen"), "Finding range and key")
-  eq(K.card_title("single", "done", "x"), "Analysis done")
-  eq(K.card_title("batch", "done", "x", 12, 12), "Analysis done")
+  eq(K.card_title("single", "done", "x"), "Analysis Complete")
+  eq(K.card_title("batch", "done", "x", 12, 12), "Analysis Complete")
   eq(K.card_step("listen", "Test"), "Listening to track \"Test\"\xE2\x80\xA6")
   eq(K.card_step("notes", "Test"), "Finding notes\xE2\x80\xA6")
   eq(K.card_range_value({ pending = true }), "listening\xE2\x80\xA6")
@@ -8025,17 +8336,42 @@ test("card_text_builders", function()
   eq(K.card_key_value({ source = "picked", text = "D Major" }), "D Major (your choice)")
   eq(K.card_key_value({ source = "none", text = "E Major" }), "Not enough singing to tell: kept E Major")
   eq(K.card_key_value({ source = "own", text = "E Major" }), "E Major", "a re-analysed item keeps its own key")
+  -- the tiles: values alone
+  eq(K.card_range_tile({ pending = true }), "listening\xE2\x80\xA6")
+  eq(K.card_range_tile({ source = "track", lo_st = 57, hi_st = 65, track = "Test" }), "A3 \xE2\x80\x93 F4")
+  eq(K.card_range_tile({ source = "picked", name = "Tenor" }), "Tenor")
+  eq(K.card_range_tile({ source = "none" }), "Generic Vocal")
+  eq(K.card_key_tile({ source = "none", text = "E Major" }), "E Major")
+  -- the \xE2\x93\x98 lines: where they came from
+  local T = { source = "track", track = "Test" }
+  eq(table.concat(K.card_info_lines(T, { source = "track", track = "Test" }), "|"),
+    "Vocal range and key: from track \"Test\", heard earlier.|" .. K.CARD_AGAIN_TIP, "one line for both")
+  eq(table.concat(K.card_info_lines({ source = "found", track = "V" }, { source = "picked" }), "|"),
+    "Vocal range: heard on track \"V\" for this analysis.|Key: your choice.|" .. K.CARD_AGAIN_TIP)
+  eq(table.concat(K.card_info_lines({ source = "picked", name = "Tenor" }, { source = "own" }), "|"),
+    "Vocal range: Tenor, your choice.|Key: this item's own, kept from its earlier analysis.", "nothing heard: no tip")
+  eq(#K.card_info_lines(nil, nil), 0, "nothing to say: no \xE2\x93\x98")
+  -- the warnings (ST7)
+  eq(table.concat(K.card_warnings({ source = "none", track = "V" }, { source = "none", text = "C Chromatic" }, 0), "|"),
+    "No singing found on track \"V\": used the Generic Vocal range.|Not enough singing to tell the key: kept C Chromatic."
+      .. "|" .. K.CARD_NO_NOTES)
+  eq(#K.card_warnings({ source = "found" }, { source = "found" }, 31), 0)
+  -- the keyboard: from the C at or below the range, at least two octaves
+  local lo, hi = K.card_keyboard_span({ rows = { { span = { lo = 58, hi = 62 } } } })
+  eq(lo, 48); eq(hi, 72)
+  lo, hi = K.card_keyboard_span({ rows = { { span = { lo = 40, hi = 77 } } } })
+  eq(lo, 36); eq(hi, 84, "a wide range widens it")
+  eq(K.card_keyboard_span({ rows = {} }), nil)
+  eq(K.hz_to_st(440), 69); eq(K.hz_to_st(0), nil)
   eq(K.card_notes_value({ phase = "listen" }), "waiting")
   eq(K.card_notes_value({ phase = "notes" }), "finding\xE2\x80\xA6")
   eq(K.card_notes_value({ phase = "done", count = 31 }), "31")
-  eq(K.card_notes_value({ phase = "done", count = 0 }), "none found. Try another Vocal Range or Detection Mode.")
+  eq(K.card_notes_value({ phase = "done", count = 0 }), "None")
   local lines = K.card_lines({ skipped = 2, total = 12, track = "Test" })
   eq(#lines, 1); eq(lines[1], "Couldn't read 2 of 12 items on \"Test\" (media offline). Used the rest.")
-  lines = K.card_lines({ again = true })
-  eq(#lines, 1); eq(lines[1], "Items already analyzed keep theirs.")
-  lines = K.card_lines({ summary = { "Analyzed 3 items." }, skipped = 1, total = 3, track = "T", again = true })
-  eq(table.concat(lines, "|"), "Analyzed 3 items.|Couldn't read 1 of 3 items on \"T\" (media offline). Used the rest."
-    .. "|Items already analyzed keep theirs.", "the summary first, the problem, then the note")
+  lines = K.card_lines({ summary = { "Analyzed 3 items." }, skipped = 1, total = 3, track = "T" })
+  eq(table.concat(lines, "|"), "Analyzed 3 items.|Couldn't read 1 of 3 items on \"T\" (media offline). Used the rest.",
+    "the summary first, then the problem")
   eq(#K.card_lines({ skipped = 0, total = 3, track = "T" }), 0, "nothing skipped: no line")
   local row = K.card_batch_row("Lead Vox", { lo_st = 47, hi_st = 69, key_idx = 5, scale_idx = 1 },
     { auto_range = true, want_key = true })
@@ -8068,7 +8404,7 @@ test("card_follows_a_single_analysis", function()
     eq(card_row("Notes").value, "finding\xE2\x80\xA6")
     near(c.progress, K.analysis_progress(), 1e-12)
     card_run_out()
-    eq(K.card, c, "still open at the end"); eq(c.phase, "done"); eq(c.title, "Analysis done"); eq(c.step, "tk_a")
+    eq(K.card, c, "still open at the end"); eq(c.phase, "done"); eq(c.title, "Analysis Complete"); eq(c.step, "tk_a")
     eq(st.is_analyzing, false)
     local data = st.session_takes["{a}"]
     eq(card_row("Notes").value, K.card_notes_value({ phase = "done", count = #data.notes }))
@@ -8080,7 +8416,7 @@ test("card_follows_a_single_analysis", function()
 end)
 
 test("card_close_call_offers_both", function() t7_ext(function(_, ext_sync)
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     ext_sync()
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
@@ -8090,20 +8426,24 @@ test("card_close_call_offers_both", function() t7_ext(function(_, ext_sync)
     eq(c.phase, "done")
     local key = card_row("Key")
     eq(#key.choices, 2, "two candidates"); eq(key.choices[1].text, "E Major", "the best first")
-    eq(key.choices[1].key_idx, 5); eq(key.choices[2].text, "C# Minor")
-    eq(key.choices[2].key_idx, 2); eq(key.choices[2].scale_idx, 2)
-    eq(key.note, "These two fit equally well."); eq(c.picked, 1)
+    eq(key.choices[1].key_idx, 5); eq(key.choices[2].text, "A Major")
+    eq(key.choices[2].key_idx, 10); eq(key.choices[2].scale_idx, 1)
+    eq(c.picked, 1)
+    eq(K.card_shown_key(c).key_idx, 5, "the keyboard shows the key in use")
+    c.picked = 2
+    eq(K.card_shown_key(c).key_idx, 10, "and follows the arrows")
+    c.picked = 1
     w.log = {}
     c.picked = 2
     K.card_close(true)
     eq(K.card, nil)
     eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Set Key", "one block, item and track")
     local data = st.session_takes["{a}"]
-    eq(data.key_idx, 2); eq(data.scale_idx, 2)
+    eq(data.key_idx, 10); eq(data.scale_idx, 1)
     local rec = t7_stored(w)
-    eq(rec.key_idx, 2); eq(rec.scale_idx, 2); eq(rec.alt_key_idx, nil); eq(rec.alt_scale_idx, nil)
+    eq(rec.key_idx, 10); eq(rec.scale_idx, 1); eq(rec.alt_key_idx, nil); eq(rec.alt_scale_idx, nil)
   end)
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8115,18 +8455,19 @@ test("card_close_call_offers_both", function() t7_ext(function(_, ext_sync)
 end) end)
 
 test("card_no_candidates_for_a_picked_key", function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function()
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function()
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", 3, 1
     K.pending_key["{a}"] = { key_idx = 3, scale_idx = 1 }
     S.start_analysis(auto_values(true))
     card_run_out()
-    eq(card_row("Key").value, "D Major (your choice)"); eq(card_row("Key").choices, nil)
+    eq(card_row("Key").value, "D Major"); eq(card_row("Key").choices, nil)
+    eq(table.concat(K.card.info, "|"):find("Key: your choice.", 1, true) ~= nil, true, "the \xE2\x93\x98 says whose key it is")
   end)
 end)
 
 test("card_esc_on_done_applies_nothing", function() t7_ext(function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8135,7 +8476,7 @@ test("card_esc_on_done_applies_nothing", function() t7_ext(function()
     K.card.picked = 2
     K.card_close(false)   -- Esc
     eq(K.card, nil); eq(#w.log, 0, "nothing written"); eq(st.session_takes["{a}"].key_idx, 5)
-    eq(t7_stored(w).alt_key_idx, 2, "the record keeps its runner-up")
+    eq(t7_stored(w).alt_key_idx, 10, "the record keeps its runner-up")
   end)
 end) end)
 
@@ -8201,11 +8542,14 @@ test("card_reused_track_and_hand_range", function()
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
     eq(K.card.phase, "notes", "the record covers every take: no listening")
-    eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3 (from track \"V _ Main\")")
-    eq(card_row("Key").value, "E Major (from track \"V _ Main\")")
+    -- both came from the track: their rows show them bare, and the card names the track once
+    eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3")
+    eq(card_row("Key").value, "E Major")
     card_run_out()
-    eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3 (from track \"V _ Main\")")
-    eq(card_row("Key").value, "E Major (from track \"V _ Main\")"); eq(card_row("Key").choices, nil)
+    eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3")
+    eq(card_row("Key").value, "E Major"); eq(card_row("Key").choices, nil)
+    eq(K.card.info[1], "Vocal range and key: from track \"V _ Main\", heard earlier.")
+    eq(card_row("Vocal Range").span.lo, 57, "the keyboard lights the range"); eq(card_row("Key").key.key_idx, 5)
     eq(st.status.text, "")
   end)
   auto_world({ tracks = ONE_TRACK }, function()
@@ -8214,9 +8558,12 @@ test("card_reused_track_and_hand_range", function()
     K.pending_key["{a}"] = { key_idx = 3, scale_idx = 1 }
     S.start_analysis(auto_values(false))   -- Tenor and a picked key: nothing to listen for
     eq(K.card.phase, "notes")
-    eq(card_row("Vocal Range").value, "Tenor (your choice)"); eq(card_row("Key").value, "D Major (your choice)")
+    eq(card_row("Vocal Range").value, "Tenor"); eq(card_row("Key").value, "D Major")
     card_run_out()
-    eq(card_row("Vocal Range").value, "Tenor (your choice)"); eq(card_row("Key").value, "D Major (your choice)")
+    eq(card_row("Vocal Range").value, "Tenor"); eq(card_row("Key").value, "D Major")
+    eq(table.concat(K.card.info, "|"), "Vocal range: Tenor, your choice.|Key: your choice.", "whose they are: in the \xE2\x93\x98")
+    local span = card_row("Vocal Range").span
+    eq(span ~= nil and span.lo <= span.hi, true, "a hand-picked range lights its Hz on the keyboard")
   end)
   auto_world({ tracks = ONE_TRACK }, function()
     local K, st = S.K, S.state
@@ -8226,7 +8573,7 @@ test("card_reused_track_and_hand_range", function()
     v.min_freq, v.max_freq = 100, 400
     S.start_analysis(v)
     card_run_out()
-    eq(card_row("Vocal Range").value, "Custom (your choice)")
+    eq(card_row("Vocal Range").value, "Custom")
   end)
   auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1)) } }, function()
     local st = S.state
@@ -8251,10 +8598,10 @@ test("card_batch_lists_tracks", function()
     while st.pre do K.analysis_tick(); K.card_update() end
     eq(c.phase, "notes"); eq(c.title, "Analyzing 1 of 2: A")
     card_run_out()
-    eq(K.card, c); eq(c.phase, "done"); eq(c.title, "Analysis done")
+    eq(K.card, c); eq(c.phase, "done"); eq(c.title, "Analysis Complete")
     eq(c.rows[1].value:sub(1, #"A2 \xE2\x80\x93 A2 \xC2\xB7 "), "A2 \xE2\x80\x93 A2 \xC2\xB7 ", "the range heard on Low")
     eq(c.rows[2].value, "No singing found: used Generic Vocal \xC2\xB7 Not enough singing to tell: kept C Chromatic")
-    eq(c.lines[1], "Analyzed 2 items (1 has no pitched notes). " .. MOD .. "+Z to undo.", "the batch's summary")
+    eq(c.lines[1], "Analyzed 2 items (1 has no pitched notes). Undo reverts this.", "the batch's summary")
     for _, row in ipairs(c.rows) do eq(row.choices, nil, "no key candidates in a batch") end
     eq(st.status.text, "", "the summary is not posted"); eq(c.tracks, nil)
   end)
@@ -8272,11 +8619,12 @@ test("card_find_again", function()
     eq(#c.rows, 2); eq(card_row("Vocal Range").value, "listening\xE2\x80\xA6")
     eq(card_row("Key").value, "listening\xE2\x80\xA6"); eq(card_row("Notes"), nil)
     card_run_out()
-    eq(c.phase, "done"); eq(c.title, "Analysis done")
+    eq(c.phase, "done"); eq(c.title, "Analysis Complete")
     local rec = K.track_record("tr")
     eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3")
     eq(card_row("Key").value, K.key_text(rec.key_idx, rec.scale_idx))
-    eq(c.lines[#c.lines], "Items already analyzed keep theirs.")
+    for _, line in ipairs(c.lines) do eq(line ~= K.CARD_AGAIN_KEEP, true, "not a line of the card") end
+    eq(c.info[#c.info], K.CARD_AGAIN_KEEP, "the \xE2\x93\x98 says it")
     eq(st.status.text, "")
   end)
   auto_world({ tracks = SILENT_TRACK, ext = { tr = JSON.encode(t7_record(7, 1)) } }, function()
@@ -8300,7 +8648,7 @@ test("card_find_again", function()
 end)
 
 test("card_survives_a_vanished_item", function() t7_ext(function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8460,12 +8808,12 @@ test("card_reanalysis_keeps_the_picked_source", function()
   local function key_value(source)
     local data = { guid = "{zz}", key_idx = 3, scale_idx = 1, key_source = source, notes = {},
       analysis = auto_values(false) }
-    return K.card_single_rows(c, "done", { data = data })[2].value
+    return K.card_single_rows(c, "done", { data = data })[2].info.source
   end
-  eq(key_value("picked"), "D Major (your choice)", "a key the user chose says so on a re-analysis")
-  eq(key_value("track"), "D Major", "the track's: bare on a re-analysis")
-  eq(key_value("found"), "D Major")
-  eq(key_value(nil), "D Major", "no source: bare")
+  eq(key_value("picked"), "picked", "a key the user chose says so on a re-analysis (in the \xE2\x93\x98)")
+  eq(key_value("track"), "own", "the track's: the item's own on a re-analysis")
+  eq(key_value("found"), "own")
+  eq(key_value(nil), "own", "no source: its own")
 end)
 
 test("card_real_reanalysis_shows_your_choice", function()
@@ -8478,13 +8826,13 @@ test("card_real_reanalysis_shows_your_choice", function()
     eq(K.card ~= nil and K.card.before, true, "a re-analysis")
     card_run_out()
     eq(K.card.phase, "done")
-    eq(card_row("Key").value, "D Major (your choice)")
+    eq(card_row("Key").value, "D Major"); eq(card_row("Key").info.source, "picked")
     eq(st.session_takes["{a}"].key_source, "picked", "carried")
   end)
 end)
 
 test("card_other_key_with_another_item_open_writes_nothing", function() t7_ext(function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8500,7 +8848,7 @@ test("card_other_key_with_another_item_open_writes_nothing", function() t7_ext(f
 end) end)
 
 test("card_other_key_after_the_analysis_was_undone_writes_nothing", function() t7_ext(function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function(w)
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function(w)
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8518,15 +8866,15 @@ end) end)
 -- Fix round 1 of the Analysis card ----------------------------------------------------------------------------------
 
 test("card_closes_when_the_write_fails", function()
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function()
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function()
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     K.write_take_envelope = function() return false end   -- the item's envelope cannot be written
     S.start_analysis(auto_values(true))
     card_run_out()
-    eq(K.card, nil, "no 'Analysis done' for an item whose analysis was not saved")
+    eq(K.card, nil, "no 'Analysis Complete' for an item whose analysis was not saved")
   end)
-  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 2, 2 })) } }, function()
+  auto_world({ tracks = ONE_TRACK, ext = { tr = JSON.encode(t7_record(5, 1, { 10, 1 })) } }, function()
     local K, st = S.K, S.state
     st.target_take_guid, st.target_take_name, st.key_idx, st.scale_idx = "{a}", "tk_a", C_KEY, CHROMATIC
     S.start_analysis(auto_values(true))
@@ -8732,7 +9080,8 @@ test("no_key_found_keeps_the_default", function() with_pending(function()
     local data = st.session_takes["{a}"]
     eq(data.key_idx, key_named("C"), "the default stays"); eq(data.scale_idx, scale_named("Chromatic"))
     eq(data.key_source, nil)
-    eq(card_row("Key").value, "Not enough singing to tell: kept C Chromatic")
+    eq(card_row("Key").value, "C Chromatic")
+    eq(K.card.lines[1], "Not enough singing to tell the key: kept C Chromatic.", "said in the card (ST7)")
     eq(K.card_key_value({ source = "none", text = K.key_text(key_named("C"), scale_named("Chromatic")) }),
       "Not enough singing to tell: kept C Chromatic")
     eq(next(K.track_records_pending), nil); eq(K.auto_run, nil)
@@ -9103,14 +9452,14 @@ test("toggle_out_writes_item_and_track_once", function() t7_ext(function(ext, ex
     eq(steps_text(rec.scale_user), "0,2,4,5,7,9,10,11"); eq(rec.key_idx, 1); eq(rec.scale_idx, major)
     eq(rec.alt_key_idx, nil); eq(rec.alt_scale_idx, nil, "no runner-up")
     eq(rec.lo_st, 57, "the rest of the record is kept"); eq(rec.takes["{a}"], true)
-    eq(st.status.text, "User scale: A# is in. " .. MOD .. "+Z to undo.")
+    eq(st.status.text, "User scale: A# is in. Undo reverts this.")
     eq(next(K.track_records_pending), nil); eq(next(ext), nil, "no ExtState")
     w.log = {}
     eq(K.user_scale_toggle(4), true, "E goes out")
     eq(steps_text(data.scale_user), "0,2,5,7,9,10,11")
     eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Set Scale Notes")
     eq(steps_text(t7_stored(w).scale_user), "0,2,5,7,9,10,11")
-    eq(st.status.text, "User scale: E is out. " .. MOD .. "+Z to undo.")
+    eq(st.status.text, "User scale: E is out. Undo reverts this.")
     -- with Classic / Hard notes the envelope is rewritten in the same block
     local mode_count = K.mode_note_count
     local ok, err = pcall(function()
@@ -9118,10 +9467,10 @@ test("toggle_out_writes_item_and_track_once", function() t7_ext(function(ext, ex
       w.log = {}
       eq(K.user_scale_toggle(64), true, "E (any octave) goes in again")
       eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Set Scale Notes")
-      eq(st.status.text, "User scale: E is in. 3 Classic / Hard notes follow. " .. MOD .. "+Z to undo.")
+      eq(st.status.text, "User scale: E is in. 3 Classic / Hard notes follow. Undo reverts this.")
       K.mode_note_count = function() return 1 end
       eq(K.user_scale_toggle(10), true, "A# goes out")
-      eq(st.status.text, "User scale: A# is out. 1 Classic / Hard note follows. " .. MOD .. "+Z to undo.")
+      eq(st.status.text, "User scale: A# is out. 1 Classic / Hard note follows. Undo reverts this.")
       eq(steps_text(t7_stored(w).scale_user), "0,2,4,5,7,9,11")
     end)
     K.mode_note_count = mode_count
@@ -9386,7 +9735,8 @@ test("find_again_range_only_keeps_it", function()
     local rec = t7_stored(w)
     eq(rec.lo_st, 57); eq(rec.key_idx, 7, "the previous key is carried"); eq(rec.scale_idx, 2)
     eq(steps_text(rec.scale_user), "0,3,7", "and its user set")
-    eq(K.card.rows[2].value, "Not enough singing to tell: kept F# User")
+    eq(K.card.rows[2].value, "F# User")
+    eq(K.card.lines[1], "Not enough singing to tell the key: kept F# User.")
   end)
   S.K.PRE.KEY_MIN_FRAMES = min_frames
   if not ok then error(err, 0) end
@@ -9641,6 +9991,59 @@ test("failed_write_leaves_the_canvas_correction_as_before", function()
     K.scale_pick(K.scale_display_pos(lydian))
     return S.state.session_takes["{a}"].scale_idx == lydian
   end)
+end)
+
+test("text_wrap_split_breaks_at_spaces_newlines_and_long_words", function()
+  local K = S.K
+  local function w(text) return #text * 10 end   -- 10 px a byte
+  local function texts(lines)
+    local out = {}
+    for _, l in ipairs(lines) do out[#out + 1] = l.text end
+    return table.concat(out, "|")
+  end
+  local lines = K.wrap_split("one two three four", 100, w)
+  eq(texts(lines), "one two|three four", "as many words as fit, broken at a space")
+  eq(lines[1].s, 1); eq(lines[2].s, 9, "each line knows its first byte in the text")
+  eq(texts(K.wrap_split("one two", 1000, w)), "one two", "fits: one line")
+  eq(texts(K.wrap_split("one two", 70, w)), "one two", "exactly the width: still one line")
+  eq(texts(K.wrap_split("first\n\nthird", 1000, w)), "first||third", "a newline breaks, an empty line stays")
+  eq(K.wrap_split("first\nsecond", 1000, w)[2].s, 7)
+  lines = K.wrap_split("a abcdefghij b", 40, w)
+  eq(texts(lines), "a|abcd|efgh|ij b", "a word wider than a line is broken between its characters")
+  eq(lines[3].s, 7); eq(lines[4].s, 11)
+  eq(texts(K.wrap_split("\xC3\xA9\xC3\xA9\xC3\xA9", 40, w)), "\xC3\xA9\xC3\xA9|\xC3\xA9", "never inside a UTF-8 character")
+  eq(texts(K.wrap_split("abc", 5, w)), "a|b|c", "at least one character a line")
+  lines = K.wrap_split("", 100, w)
+  eq(#lines, 1); eq(lines[1].text, "", "empty text: one empty line")
+end)
+
+test("modal_space_is_the_spec_s_rules", function()
+  local M = S.K.MODAL_SPACE
+  -- docs/design/pitch-correct-modals.md, "Spacing rules": the mockups' px as Theme.layout sums; tiles roomier after
+  -- the user's second review (12 px padding, 8 px under the label)
+  eq(M.body_pad, 12); eq(M.tile_pad_x, 12); eq(M.tile_pad_y, 12); eq(M.tile_gap, 6); eq(M.label_gap, 8)
+  eq(M.row_gap, 4); eq(M.control_gap, 10); eq(M.line_gap, 4); eq(M.para_line_gap, 6); eq(M.para_gap, 10)
+  eq(M.key_row_gap, 4); eq(M.key_desc_gap, 14); eq(M.cap_pad_x, 6); eq(M.cap_pad_y, 2); eq(M.cap_gap, 2)
+  eq(M.tabs_gap, 8); eq(M.footer_gap, 12); eq(M.btn_pad_x, 12); eq(M.btn_gap, 6)
+end)
+
+test("form_fit_fills_the_tile_or_stacks", function()
+  local K = S.K
+  local M = K.MODAL_SPACE
+  local stacked, w = K.form_fit(400, 100, 20, 150)
+  eq(stacked, false); eq(w, 400 - 100 - M.control_gap - 20 - M.control_gap, "the control fills the room")
+  stacked, w = K.form_fit(200, 100, 20, 150)
+  eq(stacked, true, "no room for the control: stacked"); eq(w, 200, "stacked: the whole width")
+  stacked, w = K.form_fit(200, 100, 20, 150, 50)
+  eq(stacked, false, "shrinks down to min_w first"); eq(w, 200 - 100 - M.control_gap * 2 - 20)
+  stacked, w = K.form_fit(300, 100, 0, 150)
+  eq(stacked, false); eq(w, 300 - 100 - M.control_gap, "no \xE2\x86\xBA column")
+end)
+
+test("again_card_keeps_its_note_in_the_info", function()
+  local K = S.K
+  eq(K.CARD_AGAIN_KEEP, "Items already analyzed keep theirs.")
+  eq(#K.card_lines({ again = true }), 0, "never a line of the card")
 end)
 
 -- Tests appended by later tasks go above this line.

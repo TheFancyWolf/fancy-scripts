@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.29.0
+-- @version 2.30.0
 -- @changelog
---   Auto Vocal Range and Key: Vocal Range has a new first choice, Auto, that hears the whole track once for the singer's range; a new item starts at C Chromatic (or its track's key), the key is found from the track when you leave it, and a key you change first is kept; every analysis shows one card with its progress and results in the note window; range and key are remembered per track, a corrected key follows the track, and Find Range and Key Again is in the ... menu; the Scale list adds Phrygian, Lydian, Mixolydian and Locrian, and the Key and Scale tooltips name a scale's relatives; click a note name to switch it in or out of the scale (the Scale box reads "User" and the track follows).
+--   Analysis card redesigned: Vocal Range, Key and Notes in three tiles, a keyboard that lights the sung range and marks the notes of the key (its root in green), and an ⓘ in the title bar that says where the range and key came from; when two keys with different notes fit about equally well, the Key tile shows both behind ‹ › arrows and an amber "2 fit" badge, and Done keeps the one shown; a relative major / minor (the same notes) is no longer offered as a close call; every popup takes the same look: a darker body with lighter tiles for each group, one accent main button, red-tinted actions that can't be undone, and a ↺ on each setting that lights up when it differs from its default; Settings lays its groups out in two columns and lets you edit the Item Value Defaults directly; Help has a Shortcuts tab with a filter and a plain-language How it works tab.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -264,11 +264,9 @@ local K = {
   REASON_BATCH_FEW = "Select 2 or more audio items",
   REASON_NO_TARGET = "Select an audio item",   -- why "..." entries that need the open item are disabled
   CANCELLED_TEXT = "Analysis cancelled.",
-  -- A new analysis puts the item's values back to the defaults (only its Key and Scale stay): the Re-Analyze and
-  -- batch confirms say so, and with no confirm the Analysis card says it once the analysis is written (HC4)
-  REANALYZE_VALUES_LINE = "Its values go back to the defaults; Key and Scale stay.",
-  REANALYZE_VALUES_LINE_N = "Their values go back to the defaults; Key and Scale stay.",
-  REANALYZED_DEFAULTS_TEXT = "Re-analyzed: values back to the defaults (%s+Z undoes).",
+  -- A new analysis puts the item's values back to the defaults (only its Key and Scale stay): the batch confirm says
+  -- so, and with no edits to lose the Analysis card says it once the analysis is written (HC4)
+  REANALYZED_DEFAULTS_TEXT = "Re-analyzed: values back to the defaults (Undo reverts this).",
 
   -- Error recovery (see loop): the window shows this, with Retry and Close, instead of disappearing
   FATAL_TEXT = "Something went wrong. Your corrections on the items are unchanged.",
@@ -448,7 +446,6 @@ local state = {
   show_note_blocks = true,
   show_raw_pitch = true,
   show_smart_spots = true,
-  show_split_points = false,
   show_preview = true,
   note_bar_size = DEFAULTS.note_bar_size,   -- Settings > Appearance: Small / Medium / Large (K.NOTE_BAR_SIZES)
   note_bar_dx = 0,      -- the note action bar's offset from its place under the note, pixels (its grip; saved)
@@ -1070,13 +1067,12 @@ end
 ---             the ticked rows or the check change (HI5) and its answer is kept in state.confirm.cons; its
 ---             confirm_label replaces the request's, and a `reason` disables the confirm button and is shown above it.
 --- on_confirm(checked, ticked) receives the state of the check and the ticked rows.
---- size = a Theme.layout modal size (default L.modal_sm). fit = true: size.h is only where it opens; the modal then
---- takes its content's height (up to the most the window it opens from allows) with the footer right under it.
---- Optional analysis form (the analysis modal: Re-Analyze…, Analyze Selected Items (N)…, Change…):
----   form = an analysis form (K.form_new), the modal's own copy: drawn above body_lines (K.confirm_form_draw: the
----          header, the detection rows, the Advanced fold, Save as Default). Enter / KeypadEnter run the primary
----          (K.confirm_enter) and on_confirm(values) receives form.values.
+--- size = a Theme.layout modal size (default L.modal_sm): its width, and only where it opens in height: every
+--- confirm takes its content's height (up to the most the window it opens from allows, the body scrolling past it)
+--- with the footer right under it. fit = false keeps size.h throughout.
 ---   safe = true: the primary is not danger-styled (nothing the user made is lost).
+---   undoable = false: Cmd/Ctrl+Z cannot bring back what it does (outside the undo history, or a list the window does
+---             not re-adopt after an undo): a destructive confirm then opens with the red ! warning line.
 --- K.confirm_new builds the modal's state from a request; request_confirm makes it the one confirm (state.confirm).
 K.confirm_new = function(req)
   local ticked = {}
@@ -1103,10 +1099,9 @@ K.confirm_new = function(req)
     cons = nil,       -- the consequence's answer for cons_key (see K.confirm_consequence)
     cons_key = nil,
     size = req.size,
-    fit = req.fit == true,  -- sized to its content (K.confirm_fit_h), else req.size throughout
-    form = req.form,
+    fit = req.fit ~= false,  -- sized to its content (K.confirm_fit_h) unless asked not to, else req.size throughout
     safe = req.safe == true,
-    nested = nil,         -- the Save as Default confirm opened from the form, drawn over this one
+    undoable = req.undoable ~= false,   -- false: Cmd/Ctrl+Z cannot bring back what it does (the red ! warning)
     open_pending = true,  -- OpenPopup once, on the next draw_confirm_modal() call
     opened = false,
   }
@@ -1115,12 +1110,6 @@ end
 local function request_confirm(req)
   if not req or not req.on_confirm then return end
   state.confirm = K.confirm_new(req)
-end
-
---- True when Enter / KeypadEnter run the primary of the confirm `c`: only the analysis modal (it has a form); every
---- other confirm keeps Enter for ImGui's own keyboard use.
-K.confirm_enter = function(c)
-  return c ~= nil and c.form ~= nil
 end
 
 --- The consequence of the confirm `c` for its ticked rows and check: computed again only when one of them
@@ -1242,7 +1231,6 @@ K.PERSIST = (function()
   flag("layers", "pitch_show_raw_pitch", state, "show_raw_pitch")
   flag("layers", "pitch_show_preview", state, "show_preview")
   flag("layers", "pitch_show_smart_spots", state, "show_smart_spots")
-  flag("layers", "pitch_show_split_points", state, "show_split_points")
 
   -- Appearance: the note action bar's size, saved when the Settings combo changes
   choice("appearance", "pitch_note_bar_size", state, "note_bar_size", { 1, 2, 3 })
@@ -1465,6 +1453,36 @@ K.sys_defaults_changed = function()
     if v ~= nil and math.abs(v - DEFAULTS[key]) > 1e-9 then n = n + 1 end
   end
   return n
+end
+
+--- The System Default of `key` in effect: the saved one, else the factory DEFAULTS value.
+K.sys_default_value = function(key)
+  local v = K.sys_defaults[key]
+  if v == nil then return DEFAULTS[key] end
+  return v
+end
+
+--- Whether the System Default of `key` differs from the factory value (Settings > Item Value Defaults: its accent edge).
+K.sys_default_differs = function(key)
+  local v = K.sys_defaults[key]
+  return v ~= nil and DEFAULTS[key] ~= nil and math.abs(v - DEFAULTS[key]) > 1e-9
+end
+
+--- Settings > Item Value Defaults: write one value `v` (stored units: 0..1, Tolerance in cents, Mode 0..2) as the
+--- System Default of `key`, checked by K.item_value_valid and saved by K.sys_default_set (outside the undo history).
+--- Called once an edit is done (a drag released, a typed value, a reset, a combo pick), never while it moves.
+--- Returns true when something was written: false for a key that is not an item value, an invalid value, or one
+--- equal to the System Default in effect.
+K.sys_default_write = function(key, v)
+  if DEFAULTS[key] == nil then return false end
+  local known = false
+  for _, k in ipairs(K.ITEM_KEYS) do if k == key then known = true end end
+  if not known then return false end
+  local valid = K.item_value_valid(key, v)
+  if valid == nil then return false end
+  if math.abs(valid - K.sys_default_value(key)) <= 1e-9 then return false end
+  K.sys_default_set({ [key] = valid })
+  return true
 end
 
 --- The track a take (by GUID) is on, cached per project state; nil when the take or its track is gone.
@@ -2169,8 +2187,9 @@ K.pre_range_hz = function(lo_st, hi_st)
 end
 
 --- The key heard: Pearson correlation of the 12 pitch classes with the Krumhansl-Kessler profiles at every root.
---- Returns key_idx, scale_idx (1 = Major, 2 = Natural Minor) and, when the runner-up is within KEY_CLOSE of the best,
---- its alt_key_idx, alt_scale_idx. nil under KEY_MIN_FRAMES.
+--- Returns key_idx, scale_idx (1 = Major, 2 = Natural Minor) and, when a runner-up that uses other notes is within
+--- KEY_CLOSE of the best, its alt_key_idx, alt_scale_idx. A runner-up with the same notes (the relative major or
+--- minor) is passed over: it would correct nothing differently. nil under KEY_MIN_FRAMES.
 K.pre_key = function(tally)
   if tally.n < K.PRE.KEY_MIN_FRAMES then return nil end
   local pc = {}
@@ -2195,9 +2214,13 @@ K.pre_key = function(tally)
     cands[#cands + 1] = { key = root + 1, scale = 2, score = pearson(K.PRE.MINOR, root) }
   end
   table.sort(cands, function(a, b) return a.score > b.score end)
-  local best, second = cands[1], cands[2]
-  if best.score - second.score <= K.PRE.KEY_CLOSE then
-    return best.key, best.scale, second.key, second.scale
+  local best = cands[1]
+  for i = 2, #cands do
+    local cand = cands[i]
+    if best.score - cand.score > K.PRE.KEY_CLOSE then break end
+    if not K.same_notes(best.key, best.scale, cand.key, cand.scale) then
+      return best.key, best.scale, cand.key, cand.scale
+    end
   end
   return best.key, best.scale
 end
@@ -2999,8 +3022,8 @@ K.form_defaults_request = function(values)
     on_confirm = function()
       for _, key in ipairs(K.ANALYSIS_KEYS) do state[key] = copy[key] end
       K.save_settings("engine")
-      -- The canvas form's untouched rows follow the new defaults (Save as Default in the analysis modal never
-      -- touches the canvas form itself), as after a Settings change
+      -- The open item's untouched form rows follow the new defaults (Save as Default from the analysis card's copy
+      -- never touches the item's form itself), as after a Settings change
       local guid = state.target_take_guid
       if guid then K.form_sync(guid, state.session_takes[guid]) end
       set_status("Defaults saved.")
@@ -3141,11 +3164,17 @@ end
 -- 2: the other candidate) }. While it runs it also keeps what it reads the live state with (name, values, before, n,
 -- tracks, track_name); a done card holds text and GUIDs only. Every decision is made by the builders below;
 -- K.card_draw only lays out what they give.
-K.card = nil
+K.card = nil   -- a done batch card also holds stats (K.card_batch_stats)
 K.CARD_POPUP = "###analysis_card"   -- the card's popup ID (its visible title changes as it runs)
 K.CARD_ROWS_MAX = 6                 -- a batch's track list scrolls past this many rows
 K.CARD_PENDING = "listening\xE2\x80\xA6"
-K.CARD_KEY_NOTE = "These two fit equally well."
+K.CARD_FIT_BADGE = "2 fit"           -- the Key tile's badge on a close call (docs/design/pitch-correct-analysis-card.md)
+K.CARD_FIT_TIP = "These two keys fit about equally well. Use \xE2\x80\xB9 \xE2\x80\xBA or the arrow keys to switch; "
+  .. "Done keeps the one shown."
+K.CARD_FALLBACK_RANGE = "Generic Vocal"   -- the range used when no singing was found
+K.CARD_NO_NOTES = "No pitched notes found. Try another Vocal Range or Detection Mode."
+K.CARD_AGAIN_TIP = "Find Range and Key Again (in the \xE2\x80\xA6 menu) listens to the track afresh."
+K.CARD_AGAIN_KEEP = "Items already analyzed keep theirs."   -- the again card's last \xE2\x93\x98 line
 
 --- A range in the card: "A3 – F4" (the script's note names, an en dash with spaces).
 K.card_range_text = function(lo_st, hi_st)
@@ -3153,9 +3182,9 @@ K.card_range_text = function(lo_st, hi_st)
 end
 
 --- The card's title: "Analyzing <item>", "Analyzing 3 of 12: <item>" (a batch's item i of n; before its first item,
---- while its tracks are heard, "Analyzing 12 items"), "Finding range and key", and "Analysis done" once done.
+--- while its tracks are heard, "Analyzing 12 items"), "Finding range and key", and "Analysis Complete" once done.
 K.card_title = function(kind, phase, name, i, n)
-  if phase == "done" then return "Analysis done" end
+  if phase == "done" then return "Analysis Complete" end
   if kind == "again" then return "Finding range and key" end
   if kind == "batch" then
     n = n or 0
@@ -3174,7 +3203,8 @@ end
 
 --- The Vocal Range row's value. info = { pending (still to be heard), source = "found" (by this run's listening
 --- pass) | "track" (a track heard earlier) | "picked" (a range chosen by hand) | "none" (nothing sung found), lo_st,
---- hi_st, track (its name), name (the hand-picked range's) }.
+--- hi_st, track (its name), name (the hand-picked range's) }. The batch card's long form; a tile shows
+--- K.card_range_tile.
 K.card_range_value = function(info)
   if info.pending then return K.CARD_PENDING end
   if info.source == "picked" then return (info.name or K.CUSTOM_PRESET) .. " (your choice)" end
@@ -3185,7 +3215,8 @@ K.card_range_value = function(info)
 end
 
 --- The Key row's value. info = { pending, source = "found" | "track" | "picked" | "none" (no key could be told:
---- `text` is the key kept) | "own" (an item analysed again keeps its key), text (the key's name), track }.
+--- `text` is the key kept) | "own" (an item analysed again keeps its key), text (the key's name), track }. The batch
+--- card's long form; a tile shows K.card_key_tile.
 K.card_key_value = function(info)
   if info.pending then return K.CARD_PENDING end
   local text = info.text or ""
@@ -3195,30 +3226,111 @@ K.card_key_value = function(info)
   return text
 end
 
---- The Notes row's value: waiting while the track is heard, then finding, then the count (or none found).
+--- The Vocal Range tile's value (K.card_range_value's info): the range, the hand-picked range's name, or the
+--- fallback's; where it came from is said by K.card_info_lines, a fallback by K.card_warnings.
+K.card_range_tile = function(info)
+  if info.pending then return K.CARD_PENDING end
+  if info.source == "picked" then return info.name or K.CUSTOM_PRESET end
+  if info.source == "none" or not (info.lo_st and info.hi_st) then return K.CARD_FALLBACK_RANGE end
+  return K.card_range_text(info.lo_st, info.hi_st)
+end
+
+--- The Key tile's value (K.card_key_value's info): the key's name alone.
+K.card_key_tile = function(info)
+  if info.pending then return K.CARD_PENDING end
+  return info.text or ""
+end
+
+--- The title bar's \xE2\x93\x98 tooltip: where the range and the key came from, one sentence each (one for both when they
+--- came from the same track heard earlier), then how to hear the track again when it was heard. range / key are
+--- K.card_range_value / K.card_key_value infos (nil: the card has none). An empty list: no \xE2\x93\x98.
+K.card_info_lines = function(range, key)
+  local out = {}
+  local function track(info) return info.track or "" end
+  range, key = range or {}, key or {}
+  if range.source == "track" and key.source == "track" and track(range) == track(key) then
+    out[#out + 1] = string.format("Vocal range and key: from track \"%s\", heard earlier.", track(range))
+  else
+    if range.source == "found" then
+      out[#out + 1] = string.format("Vocal range: heard on track \"%s\" for this analysis.", track(range))
+    elseif range.source == "track" then
+      out[#out + 1] = string.format("Vocal range: from track \"%s\", heard earlier.", track(range))
+    elseif range.source == "picked" then
+      out[#out + 1] = string.format("Vocal range: %s, your choice.", range.name or K.CUSTOM_PRESET)
+    end
+    if key.source == "found" then
+      out[#out + 1] = string.format("Key: found from track \"%s\".", track(key))
+    elseif key.source == "track" then
+      out[#out + 1] = string.format("Key: from track \"%s\", heard earlier.", track(key))
+    elseif key.source == "picked" then
+      out[#out + 1] = "Key: your choice."
+    elseif key.source == "own" then
+      out[#out + 1] = "Key: this item's own, kept from its earlier analysis."
+    end
+  end
+  local heard = { found = true, track = true, none = true }
+  if #out > 0 and (heard[range.source] or heard[key.source]) then out[#out + 1] = K.CARD_AGAIN_TIP end
+  return out
+end
+
+--- The done card's warning lines (ST7: a fallback is said in the card, not only in a tooltip): no singing found, no
+--- key told, no pitched notes. range / key as K.card_info_lines; notes = the count (nil: the card counts none).
+K.card_warnings = function(range, key, notes)
+  local out = {}
+  range, key = range or {}, key or {}
+  if range.source == "none" then
+    out[#out + 1] = string.format("No singing found on track \"%s\": used the %s range.", range.track or "",
+      K.CARD_FALLBACK_RANGE)
+  end
+  if key.source == "none" then
+    out[#out + 1] = string.format("Not enough singing to tell the key: kept %s.", key.text or "")
+  end
+  if notes == 0 then out[#out + 1] = K.CARD_NO_NOTES end
+  return out
+end
+
+--- True when the two keys (key_idx, scale_idx) use the same notes (a relative major and minor): offering one for the
+--- other would change only the name, never a correction.
+K.same_notes = function(k1, s1, k2, s2)
+  local a, b = K.scale_pcs(k1, s1), K.scale_pcs(k2, s2)
+  if not (a and b) then return false end
+  for pc = 0, 11 do
+    if (a[pc] == true) ~= (b[pc] == true) then return false end
+  end
+  return true
+end
+
+--- The keyboard's lit range in semitones from Hz (a hand-picked range, or the fallback's): rounded to the nearest note.
+K.hz_to_st = function(hz)
+  if type(hz) ~= "number" or hz <= 0 then return nil end
+  return math.floor(69 + 12 * math.log(hz / 440, 2) + 0.5)
+end
+
+--- The Notes tile's value: waiting while the track is heard, then finding, then the count ("None": K.card_warnings
+--- says what to try).
 K.card_notes_value = function(info)
   if info.phase == "listen" then return "waiting" end
   if info.phase ~= "done" then return "finding\xE2\x80\xA6" end
   if (info.count or 0) > 0 then return tostring(info.count) end
-  return "none found. Try another Vocal Range or Detection Mode."
+  return "None"
 end
 
 --- The lines of a done card, in order: a batch's closing summary, the items of the track that could not be read,
---- after a re-analysis that its values went back to the defaults (HC4), and, after Find Range and Key Again, that
---- analysed items keep their values. info = { summary = { text, ... }, skipped, total, track (its name), reanalyzed,
---- again }.
+--- and after a re-analysis that its values went back to the defaults (HC4). info = { summary = { text, ... }, skipped,
+--- total, track (its name), reanalyzed }. (Find Range and Key Again's "analysed items keep theirs" is a line of its
+--- \xE2\x93\x98, K.CARD_AGAIN_KEEP.)
 K.card_lines = function(info)
   local out = {}
   for _, line in ipairs(info.summary or {}) do out[#out + 1] = line end
   if (info.skipped or 0) > 0 then
     out[#out + 1] = string.format(K.SKIPPED_FMT, info.skipped, math.max(info.total or 0, info.skipped), info.track or "")
   end
-  if info.reanalyzed then out[#out + 1] = string.format(K.REANALYZED_DEFAULTS_TEXT, K.MOD_LABEL) end
-  if info.again then out[#out + 1] = "Items already analyzed keep theirs." end
+  if info.reanalyzed then out[#out + 1] = K.REANALYZED_DEFAULTS_TEXT end
   return out
 end
 
---- A batch's row for the track named `track_name`: "<range> · <key>" from its `record` (nil: not heard yet, "–").
+--- A batch's row for the track named `track_name`: "<range> · <key>" from its `record` (nil: not heard yet, "–"),
+--- and the two parts on their own (range, key: the done card's BY TRACK columns).
 --- opts = { auto_range (the batch's Vocal Range is Auto), range (the hand-picked range's name), want_key (an item of
 --- the track had no key: one was to be found), kept (the key an item keeps when none could be told), item_key (the
 --- first written item's key, K.card_key_value info: shown when the record holds no key) }.
@@ -3243,12 +3355,14 @@ K.card_batch_row = function(track_name, record, opts)
     key = K.DASH_TEXT
     if opts.want_key and not record then pending = true end
   end
-  return { label = track_name, value = range .. " \xC2\xB7 " .. key, dim = pending or nil }
+  return { label = track_name, value = range .. " \xC2\xB7 " .. key, range = range, key = key, dim = pending or nil }
 end
 
 --- The rows of a "single" card in `phase`; with `result` ({ data = the item's new model, run = its K.auto_run }) the
 --- done rows, with the two key candidates when the key came from the track (found now or before) and its record
---- holds a runner-up.
+--- holds a runner-up that uses other notes. Each row: { label, value (the tile's), dim, info (the range or key info
+--- the value came from) }; the Vocal Range row also has span = { lo, hi } (semitones, the keyboard's lit range) and
+--- the Key row key = { key_idx, scale_idx, scale_user } (the keyboard's dots) once done.
 K.card_single_rows = function(c, phase, result)
   local data = result and result.data
   -- Vocal Range: what the analysis runs with (its frozen values once it reads the item)
@@ -3292,23 +3406,35 @@ K.card_single_rows = function(c, phase, result)
       key = { source = "none", text = K.key_text(K.DEFAULT_KEY_IDX, K.DEFAULT_SCALE_IDX) }
     end
   end
-  local key_row = { label = "Key", value = K.card_key_value(key), dim = key.pending or nil }
+  local key_row = { label = "Key", value = K.card_key_tile(key), dim = key.pending or nil, info = key }
+  local shown = before or data
+  if shown then key_row.key = { key_idx = shown.key_idx, scale_idx = shown.scale_idx, scale_user = shown.scale_user } end
   if data and (source == "found" or source == "track") then
     local rec = K.track_record(K.take_track(c.guid))
-    if rec and rec.alt_key_idx and rec.key_idx == data.key_idx and rec.scale_idx == data.scale_idx then
+    if rec and rec.alt_key_idx and rec.key_idx == data.key_idx and rec.scale_idx == data.scale_idx
+        and not K.same_notes(rec.key_idx, rec.scale_idx, rec.alt_key_idx, rec.alt_scale_idx) then
       key_row.choices = {
         { text = K.key_text(rec.key_idx, rec.scale_idx), key_idx = rec.key_idx, scale_idx = rec.scale_idx },
         { text = K.key_text(rec.alt_key_idx, rec.alt_scale_idx), key_idx = rec.alt_key_idx,
           scale_idx = rec.alt_scale_idx },
       }
-      key_row.note = K.CARD_KEY_NOTE
     end
   end
+  local range_row = { label = "Vocal Range", value = K.card_range_tile(range), dim = range.pending or nil, info = range }
+  if data then
+    if range.lo_st and range.hi_st then
+      range_row.span = { lo = range.lo_st, hi = range.hi_st }
+    else
+      local lo, hi = K.hz_to_st(params and params.min_freq), K.hz_to_st(params and params.max_freq)
+      if lo and hi and lo <= hi then range_row.span = { lo = lo, hi = hi } end
+    end
+  end
+  local count = data and #(data.notes or {}) or 0
   return {
-    { label = "Vocal Range", value = K.card_range_value(range), dim = range.pending or nil },
+    range_row,
     key_row,
-    { label = "Notes", value = K.card_notes_value({ phase = phase, count = data and #(data.notes or {}) or 0 }),
-      dim = (phase ~= "done") or nil },
+    { label = "Notes", value = K.card_notes_value({ phase = phase, count = count }), dim = (phase ~= "done") or nil,
+      count = data and count or nil },
   }
 end
 
@@ -3320,16 +3446,19 @@ K.card_again_rows = function(result)
       { label = "Key", value = K.CARD_PENDING, dim = true } }
   end
   local rec = result.rec
-  local key
+  local key, key_struct
   if result.found_key then
-    key = { source = "found", text = K.key_text(rec.key_idx, rec.scale_idx, rec.scale_user) }
+    key = { source = "found", text = K.key_text(rec.key_idx, rec.scale_idx, rec.scale_user), track = result.track_name }
+    key_struct = { key_idx = rec.key_idx, scale_idx = rec.scale_idx, scale_user = rec.scale_user }
   else
     key = { source = "none", text = result.kept }
   end
+  local range = { source = rec.lo_st and "found" or "none", lo_st = rec.lo_st, hi_st = rec.hi_st,
+    track = result.track_name }
   return {
-    { label = "Vocal Range", value = K.card_range_value({ source = rec.lo_st and "found" or "none", lo_st = rec.lo_st,
-      hi_st = rec.hi_st }) },
-    { label = "Key", value = K.card_key_value(key) },
+    { label = "Vocal Range", value = K.card_range_tile(range), info = range,
+      span = (rec.lo_st and rec.hi_st) and { lo = rec.lo_st, hi = rec.hi_st } or nil },
+    { label = "Key", value = K.card_key_tile(key), info = key, key = key_struct },
   }
 end
 
@@ -3411,8 +3540,26 @@ K.card_update = function()
   end
 end
 
+--- The stat tiles of a done "batch" card, worked out once (K.card_done): Items (the entries written), Tracks (the
+--- tracks with an item in the batch, c.tracks) and Notes (the notes of the written entries), each { label, value,
+--- share } as K.card_draw_tiles draws them.
+K.card_batch_stats = function(c, written)
+  local notes = 0
+  for _, entry in ipairs(written or {}) do
+    local data = entry.data
+    if data and type(data.notes) == "table" then notes = notes + #data.notes end
+  end
+  return {
+    { label = "Items", value = tostring(#(written or {})), share = 1 },
+    { label = "Tracks", value = tostring(#(c.tracks or {})), share = 1 },
+    { label = "Notes", value = tostring(notes), share = 1 },
+  }
+end
+
 --- The run of the open card finished with something to show: its done rows and lines from `result` (a "single"
---- card: { data, run, reanalyzed }; "batch": { summary = the closing message, written = its written entries };
+--- card: { data, run, reanalyzed }; "batch": { summary = the closing message, written = its written entries,
+--- failed and empty = how many items could not be analyzed and how many hold no notes (the summary is shown only
+--- when one is not 0), stats = K.card_batch_stats };
 --- "again": { rec, found_key, kept, total, track_name }). It stays open until the user closes it, and holds no pointer from here on.
 K.card_done = function(result)
   local c = K.card
@@ -3421,18 +3568,23 @@ K.card_done = function(result)
   c.title = K.card_title(c.kind, "done")
   if c.kind == "batch" then
     c.rows = K.card_batch_rows(c, result.written)
-    c.lines = K.card_lines({ summary = { result.summary } })
+    c.stats = K.card_batch_stats(c, result.written)
+    -- The summary only when it says more than the stats: items without notes, or items that failed
+    local more = (result.failed or 0) > 0 or (result.empty or 0) > 0
+    c.lines = K.card_lines({ summary = more and { result.summary } or nil })
     c.step = nil
   elseif c.kind == "again" then
     c.rows = K.card_again_rows(result)
-    c.lines = K.card_lines({ skipped = result.rec.skipped, total = result.total, track = result.track_name,
-      again = true })
+    c.lines = K.card_lines({ skipped = result.rec.skipped, total = result.total, track = result.track_name })
     c.step = nil
+    K.card_add_notes(c)
+    c.info[#c.info + 1] = K.CARD_AGAIN_KEEP   -- the title bar's \xE2\x93\x98 says it (revision 2: not a line of the card)
   else
     c.rows = K.card_single_rows(c, "done", result)
     local run, rec = result.run, result.run and result.run.rec
     c.lines = K.card_lines({ skipped = (run and run.fresh and rec) and rec.skipped or 0, total = run and run.total,
       track = c.track_name, reanalyzed = result.reanalyzed })
+    K.card_add_notes(c)
     c.step = result.data and result.data.name or c.name
     local take = c.guid and resolve_take_by_guid(c.guid, true)
     local track = take and reaper.GetMediaItemTake_Track(take)
@@ -3466,7 +3618,41 @@ K.card_choices = function(c)
   return nil
 end
 
---- Close the card. confirm (OK / Enter on a done card): the other key candidate, when picked, becomes the item's key
+--- A done single or again card's notes from its rows: the title bar's \xE2\x93\x98 lines (c.info) and the warning lines
+--- put before its other lines.
+K.card_add_notes = function(c)
+  local by = {}
+  for _, row in ipairs(c.rows) do by[row.label] = row end
+  local range, key = by["Vocal Range"] and by["Vocal Range"].info, by["Key"] and by["Key"].info
+  c.info = K.card_info_lines(range, key)
+  local warn = K.card_warnings(range, key, by["Notes"] and by["Notes"].count)
+  for i = #warn, 1, -1 do table.insert(c.lines, 1, warn[i]) end
+end
+
+--- The key the done card `c` shows on its keyboard: the picked candidate on a close call, else its Key row's key.
+K.card_shown_key = function(c)
+  local choice = (K.card_choices(c) or {})[c and c.picked or 1]
+  if choice then return { key_idx = choice.key_idx, scale_idx = choice.scale_idx } end
+  for _, row in ipairs(c and c.rows or {}) do
+    if row.key then return row.key end
+  end
+  return nil
+end
+
+--- The done card's keyboard range (semitones): from the C at or below the lit range's bottom to the C at or above its
+--- top, at least two octaves. nil when the card has no range.
+K.card_keyboard_span = function(c)
+  for _, row in ipairs(c and c.rows or {}) do
+    if row.span then
+      local lo = math.floor(row.span.lo / 12) * 12
+      local hi = math.max(lo + 24, math.ceil(row.span.hi / 12) * 12)
+      return lo, hi, row.span.lo, row.span.hi
+    end
+  end
+  return nil
+end
+
+--- Close the card. confirm (Done / Enter on a done card): the other key candidate, when picked, becomes the item's key
 --- through the ordinary key change (K.scale_changed: one undo point "Set Key"; the track's key follows when the item
 --- follows its track). The item and its track are found again by GUID: when either is gone, or another item is open
 --- now, nothing is written. Esc, or OK with the key in use, writes nothing.
@@ -4600,7 +4786,8 @@ K.BATCH_PEEK_S = 0.25
 --- with_notes = how many of the n hold notes, target_in = the open item is one of them, names = their take names }. The selection is not
 --- walked every frame: the answer is kept until the number of selected items, the project state or the open item
 --- changes, and for K.BATCH_PEEK_S at most (a selection change need not move the project's change count).
---- A batch never uses this: it reads the selection afresh when it starts (K.batch_request).
+--- takes = the selected audio items (K.batch_selection's entries), listed by the analysis card (K.form_card_peek).
+--- A batch never uses this: it reads the selection afresh when it starts (K.form_card_start).
 K.batch_peek = function(now)
   local sel_n = reaper.CountSelectedMediaItems(0) or 0
   local count = reaper.GetProjectStateChangeCount(0)
@@ -4610,7 +4797,7 @@ K.batch_peek = function(now)
     return cache.peek
   end
   local sel = K.batch_selection()
-  local peek = { n = #sel.takes, skipped = sel.skipped, with_notes = 0, target_in = false, names = {} }
+  local peek = { n = #sel.takes, skipped = sel.skipped, with_notes = 0, target_in = false, names = {}, takes = sel.takes }
   for _, entry in ipairs(sel.takes) do
     peek.names[#peek.names + 1] = entry.name
     if entry.has_notes then peek.with_notes = peek.with_notes + 1 end
@@ -4620,71 +4807,14 @@ K.batch_peek = function(now)
   return peek
 end
 
---- The canvas button's label for n selected audio items. narrow: the canvas has no room for the full batch label.
-K.batch_label = function(n, narrow)
-  if n < 2 then return "Analyze Item" end
-  return narrow and "Analyze All" or "Analyze All Selected Items"
-end
-
---- The canvas button's tooltip for a batch of n items.
+--- The analysis card's primary tooltip for a batch of n items.
 K.batch_tip = function(n)
   return string.format("Detect the pitch of the %d selected audio items, one after another.\n\nOne undo step for all of them.", n)
 end
 
---- The lines above the canvas form for what K.batch_peek returned: the first, and the second or nil. The first
---- names what Analyze will analyse: the open item (target_name, nil when there is none) unless two or more audio
---- items are selected, then "N items selected: a, b, …" (the full list here; the canvas fits it to its width, K.batch_names_fit). With nothing to
---- analyse it is the instruction. Both read "N item(s) selected: …".
-K.batch_lines = function(peek, target_name)
-  if peek.n < 2 then
-    if target_name and target_name ~= "" then return "1 item selected: " .. target_name, nil end
-    return "Select one or more items and click Analyze.", nil
-  end
-  local first = string.format("%d items selected: %s", peek.n, table.concat(peek.names or {}, ", "))
-  local parts = {}
-  if peek.skipped == 1 then
-    parts[#parts + 1] = "1 other selected item is skipped."
-  elseif peek.skipped > 1 then
-    parts[#parts + 1] = string.format("%d other selected items are skipped.", peek.skipped)
-  end
-  if not peek.target_in then parts[#parts + 1] = "This item is not one of them." end
-  if peek.with_notes == 1 then
-    parts[#parts + 1] = "1 already has notes. You will be asked before it is replaced."
-  elseif peek.with_notes > 1 then
-    parts[#parts + 1] = string.format("%d already have notes. You will be asked before they are replaced.", peek.with_notes)
-  end
-  return first, (#parts > 0 and table.concat(parts, " ") or nil)
-end
-
--- At most this many names are listed in the batch line's tooltip
-K.BATCH_NAMES_MAX = 20
--- The batch line names this many items at most: with more selected it ends in "…" (the count leads the line)
-K.BATCH_NAMES_SHOWN = 2
-
---- "N items selected: a, b, …": the first K.BATCH_NAMES_SHOWN of `names` (fewer when they do not fit max_w by
---- measure(text) -> width), "…" when some are left out. When not even the first name fits: "N items selected".
-K.batch_names_fit = function(names, max_w, measure)
-  local n = #names
-  for k = math.min(n, K.BATCH_NAMES_SHOWN), 1, -1 do
-    local text = string.format("%d items selected: %s", n, table.concat(names, ", ", 1, k))
-    if k < n then text = text .. ", …" end
-    if measure(text) <= max_w then return text end
-  end
-  return string.format("%d items selected", n)
-end
-
---- The batch line's tooltip: every name, one per line (K.BATCH_NAMES_MAX at most, the rest counted).
-K.batch_names_tip = function(names)
-  local n = #names
-  local lines = { string.format("%d selected items", n), "" }
-  for i = 1, math.min(n, K.BATCH_NAMES_MAX) do lines[#lines + 1] = names[i] end
-  if n > K.BATCH_NAMES_MAX then lines[#lines + 1] = string.format("+%d more", n - K.BATCH_NAMES_MAX) end
-  return table.concat(lines, "\n")
-end
-
---- What to ask before a batch over `entries` (K.batch_selection's takes) replaces existing notes: the fields of a
---- request_confirm request ({ title, body_lines, list, after_lines, confirm_label }; list = the items that hold
---- notes, in order, as { name, track, pos }), or nil when no item holds notes: then nothing is asked.
+--- What the analysis card says before a batch over `entries` (K.batch_selection's takes) replaces existing notes
+--- (K.form_card_model): { title, body_lines, list, after_lines, confirm_label }; list = the items that hold notes,
+--- in order, as { name, track, pos }), or nil when no item holds notes: then there is nothing to say.
 K.batch_confirm = function(entries)
   local total, list = #entries, {}
   for _, entry in ipairs(entries) do
@@ -4701,12 +4831,10 @@ K.batch_confirm = function(entries)
   else
     body = string.format("%d of them already have notes. Analyzing replaces their notes and any edits:", #list)
   end
-  local after = total == 1 and string.format("%s+Z restores it once the batch has finished.", K.MOD_LABEL)
-    or string.format("%s+Z restores all %d items in one step once the batch has finished.", K.MOD_LABEL, total)
   return {
     title = total == 1 and "Analyze 1 item?" or string.format("Analyze %d items?", total),
     body_lines = { body }, list = list,
-    after_lines = { #list == 1 and K.REANALYZE_VALUES_LINE or K.REANALYZE_VALUES_LINE_N, after },
+    after_lines = {},   -- no values line and no undo line (the user, 2026-11-28)
     confirm_label = total == 1 and "Analyze 1 Item" or string.format("Analyze %d Items", total),
   }
 end
@@ -4741,7 +4869,7 @@ end
 --- cancelled = it was stopped before its end }.
 K.batch_summary = function(r)
   local function items(n) return n == 1 and "1 item" or string.format("%d items", n) end
-  local undo = string.format(" %s+Z to undo.", K.MOD_LABEL)
+  local undo = " Undo reverts this."
   if r.cancelled then
     if r.written == 0 then return "Batch cancelled. Nothing was changed." end
     return string.format("Batch cancelled. %d of %s %s analyzed and kept.", r.written, items(r.total),
@@ -4907,7 +5035,7 @@ K.batch_finish = function(cancelled)
     K.card = nil
     K.status_hold(summary)
   else
-    K.card_done({ summary = summary, written = written })
+    K.card_done({ summary = summary, written = written, failed = #batch.queue - #written, empty = empty })
   end
 end
 
@@ -6137,7 +6265,7 @@ K.user_scale_status = function(name, is_in, count)
   elseif count > 1 then
     follow = string.format(" %d Classic / Hard notes follow.", count)
   end
-  return string.format("User scale: %s is %s.%s %s+Z to undo.", name, is_in and "in" or "out", follow, K.MOD_LABEL)
+  return string.format("User scale: %s is %s.%s Undo reverts this.", name, is_in and "in" or "out", follow)
 end
 
 --- A click on the note-name row of pitch class `pitch_class` (any MIDI note: its class counts): that note, in every
@@ -8978,18 +9106,52 @@ K.draw_note_bar = function(dctx, draw_list, ruler_h, has_target, target_item)
   return true
 end
 
--- The empty canvas's Analyze Item / Analyze All Selected Items button: the one thing to do there, so it is drawn
--- well above the large preset (header font, the 2x side and large top/bottom padding: about twice as tall)
--- accent: drawn as a solid accent face (Theme.toggle_button's "on" look: P.btn_on with P.on_text, fitted to 4.5:1 in
--- both theme modes, with its own hover and pressed shades) to draw the eye to it
-K.ANALYZE_BTN = { pad_x = Theme.layout.xxl, pad_y = Theme.layout.lg, font = "header", accent = true }
+-- The note rows a canvas with nothing to show yet draws under the analysis card (MIDI notes: C3 .. C5)
+K.EMPTY_LANES = { lo = 48, hi = 72 }
 
---- The height of the Analyze button (its font's line plus its padding), measured in the context it is drawn in.
-K.analyze_btn_h = function(draw_ctx)
-  local var_count, pushed_font = Theme.push_button_preset(draw_ctx, fonts, K.ANALYZE_BTN)
-  local frame_h = reaper.ImGui_GetFrameHeight(draw_ctx)
-  Theme.pop_button_preset(draw_ctx, var_count, pushed_font)
-  return frame_h
+--- The canvas of an item with no pitch frames yet: its note rows (in-key / out-of-key greys, a hairline between
+--- them) over the note area (px, py, w, h) and the note-name column left of it (full_px .. px), for K.EMPTY_LANES in
+--- the open item's key and scale, so the analysis card sits on the editor it opens. Drawing only: no row is a
+--- button here. C = the canvas colours, line_h = a text line's height.
+K.canvas_lanes_draw = function(draw_list, full_px, px, py, w, h, C, line_h)
+  local L = Theme.layout
+  local lo, hi = K.EMPTY_LANES.lo, K.EMPTY_LANES.hi
+  local note_range = math.max(1, hi - lo)
+  local px_per_st = h / note_range
+  local root_pc = (state.key_idx - 1) % 12
+  local is_chromatic = K.scale_is_chromatic(state.scale_idx, state.scale_user)
+  reaper.ImGui_DrawList_PushClipRect(draw_list, px, py, px + w, py + h, true)
+  for n = lo, hi do
+    local key_top = py + h - ((n + 0.5 - lo) / note_range) * h
+    local key_bot = py + h - ((n - 0.5 - lo) / note_range) * h
+    local in_key = is_chromatic or is_pitch_in_scale((n % 12 + 12) % 12)
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, px, key_top, px + w, key_bot, in_key and C.row or C.row_dim)
+    reaper.ImGui_DrawList_AddLine(draw_list, px, key_bot, px + w, key_bot, C.grid_plain)
+  end
+  reaper.ImGui_DrawList_PopClipRect(draw_list)
+  reaper.ImGui_DrawList_AddRectFilled(draw_list, full_px, py, px, py + h, C.gutter_bg)
+  reaper.ImGui_DrawList_PushClipRect(draw_list, full_px, py, px, py + h, true)
+  for n = lo, hi do
+    local key_top = py + h - ((n + 0.5 - lo) / note_range) * h
+    local key_bot = py + h - ((n - 0.5 - lo) / note_range) * h
+    local pc = (n % 12 + 12) % 12
+    local in_scale = is_chromatic or is_pitch_in_scale(pc)
+    local is_root = (not is_chromatic) and pc == root_pc and in_scale
+    if not in_scale then
+      reaper.ImGui_DrawList_AddRectFilled(draw_list, full_px, key_top, px, key_bot, C.gutter_bg_dim)
+    end
+    reaper.ImGui_DrawList_AddLine(draw_list, full_px, key_bot, px, key_bot, C.grid)
+    if is_root then
+      reaper.ImGui_DrawList_AddRectFilled(draw_list, px - L.xs - L.border, key_top, px, key_bot, C.gutter_strip)
+    end
+    if px_per_st >= line_h or pc == 0 then
+      local text_col = is_root and C.gutter_text_tonic or (in_scale and C.gutter_text or C.gutter_text_dim)
+      reaper.ImGui_DrawList_AddText(draw_list, full_px + L.sm, (key_top + key_bot) * 0.5 - line_h * 0.5, text_col,
+        midi_to_name(n))
+    end
+  end
+  reaper.ImGui_DrawList_PopClipRect(draw_list)
+  reaper.ImGui_DrawList_AddLine(draw_list, px, py, px, py + h, Theme.get_palette().border)
 end
 
 local function draw_graph(draw_ctx, w, h)
@@ -9019,6 +9181,10 @@ local function draw_graph(draw_ctx, w, h)
       end
     end
   end
+  -- The analysis card over the canvas (K.form_card_draw): the canvas under its dim layer takes no gesture, key or
+  -- hover, as under a modal; only the card's own widgets work
+  local card_shows, card_menu = K.form_card_shows()
+  if card_shows then is_canvas_hovered, canvas_tip_ready = false, false end
 
   -- Draw background
   reaper.ImGui_DrawList_AddRectFilled(draw_list, px, py, px + w, py + h, P.bg)
@@ -9041,33 +9207,19 @@ local function draw_graph(draw_ctx, w, h)
   local target_take, target_item = K.frame_target()
   local is_bypassed = is_take_pitch_bypassed(target_take)
 
-  -- The one button the canvas draws (Analyze Item / Analyze All Selected Items, Open Settings, Enable): a real Button
-  -- on the large preset, centred on cx with its top edge at y (its height is Theme.layout.btn_lg.h), hand cursor and tooltip.
-  -- Returns true when it was clicked (never while it is disabled). It moves the layout cursor into the canvas:
-  -- whoever used it calls restore_canvas_layout() before leaving draw_graph.
-  -- preset: a Theme button preset table (default the large one); the Analyze button uses K.ANALYZE_BTN, the canvas's
-  -- one call to action, and its height is K.analyze_btn_h(draw_ctx). min_w (optional): the width it takes at least
+  -- The one button the canvas draws (Enable, on a bypassed item): a real Button on the large preset, centred on cx
+  -- with its top edge at y (its height is Theme.layout.btn_lg.h), hand cursor and tooltip. Returns true when it was
+  -- clicked (never while it is disabled). It moves the layout cursor into the canvas: whoever used it calls
+  -- restore_canvas_layout() before leaving draw_graph (the analysis card does too).
   local buttons_used = false
-  local function canvas_button(label, id, cx, y, enabled, tip, narrow_label, preset, min_w)
+  local function canvas_button(label, id, cx, y, enabled, tip)
     buttons_used = true
-    preset = preset or L.btn_lg
+    local preset = L.btn_lg
     local var_count, pushed_font = Theme.push_button_preset(draw_ctx, fonts, preset)
     local btn_w = (reaper.ImGui_CalcTextSize(draw_ctx, label) or 0) + preset.pad_x * 2
-    -- narrow_label: what the button reads when the canvas is narrower than its label (a narrow docker)
-    if narrow_label and btn_w > full_w - L.sm * 2 then
-      label = narrow_label
-      btn_w = (reaper.ImGui_CalcTextSize(draw_ctx, label) or 0) + preset.pad_x * 2
-    end
-    if min_w and btn_w < min_w then btn_w = min_w end   -- as wide as what it sits under (the Analysis Settings form)
     reaper.ImGui_SetCursorScreenPos(draw_ctx, cx - btn_w * 0.5, y)
     if not enabled then reaper.ImGui_BeginDisabled(draw_ctx) end
-    local clicked
-    if preset.accent then
-      -- The preset's padding and font are pushed above: only the colours come from the toggle's "on" look
-      clicked = Theme.toggle_button(draw_ctx, id, label, true, { w = btn_w })
-    else
-      clicked = reaper.ImGui_Button(draw_ctx, label .. "###" .. id, btn_w, 0)
-    end
+    local clicked = reaper.ImGui_Button(draw_ctx, label .. "###" .. id, btn_w, 0)
     if not enabled then reaper.ImGui_EndDisabled(draw_ctx) end
     local hovered = reaper.ImGui_IsItemHovered(draw_ctx)
     local tip_ready = reaper.ImGui_IsItemHovered(draw_ctx,   -- a disabled button explains itself too
@@ -9089,136 +9241,15 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
 
-  -- Nothing to edit yet: not analysed (the instruction line, the "Analysis Settings" form, then Analyze Item as wide
-  -- as the form), or analysed without finding a pitched note (title and hint, the form, Re-Analyze). The form takes
-  -- one of three layouts by the room there is (K.form_layout): rows, stacked rows in a narrow canvas, or one summary
-  -- line beside the button in a short one. The hint lines drop first when the height runs out, the last one first. While an
-  -- analysis runs and has no frames yet the form stays in place, locked, showing the values it runs with
-  -- (K.canvas_form), and the button is disabled; its first slice in state.results draws the pitch line instead.
-  local form_canvas, no_notes = K.empty_canvas()
-  if form_canvas then
-    local cx = full_px + full_w * 0.5
-    local cy = py + h * 0.5
-    local gap = L.lg
-    local avail_w = full_w - L.sm * 2
-    local analyze_h = K.analyze_btn_h(draw_ctx)
-    local _, text_h = reaper.ImGui_CalcTextSize(draw_ctx, "Ag")
-
-    -- Above the form: the no-notes title and hint. Under the button: the hint lines (with two or more audio items
-    -- selected in REAPER the button analyses them all, a batch, and the lines say what it will take)
-    local peek, is_batch = nil, false
-    local title, title_w, title_h, hint_rows, above_h = nil, 0, 0, {}, 0
-    local shown = {}
-    if no_notes then
-      title = "No pitched notes found"
-      local pushed_font = Theme.push_font(draw_ctx, fonts.large_bold or fonts.medium_bold)   -- measured in its font
-      title_w, title_h = reaper.ImGui_CalcTextSize(draw_ctx, title)
-      Theme.pop_font(draw_ctx, pushed_font)
-      hint_rows = K.wrap_lines(draw_ctx, "Try another Vocal Range or Detection Mode.", avail_w)
-      above_h = title_h + L.xs + #hint_rows * text_h + gap
-    else
-      peek = K.batch_peek(reaper.time_precise())
-      is_batch = peek.n >= 2
-      local first, second = K.batch_lines(peek, target_take ~= nil and state.target_take_name or nil)
-      if is_batch then
-        -- One line, fitted: the full list is its tooltip
-        first = K.batch_names_fit(peek.names, avail_w,
-          function(t) return (reaper.ImGui_CalcTextSize(draw_ctx, t)) or 0 end)
-        shown[1] = { { text = first, w = (reaper.ImGui_CalcTextSize(draw_ctx, first)) or 0 } }
-      else
-        shown[1] = K.wrap_lines(draw_ctx, first, avail_w)
-      end
-      if second then shown[2] = K.wrap_lines(draw_ctx, second, avail_w) end
+  -- The analysis card (K.form_card_draw): its dim layer over the whole canvas and the card centred on it, drawn
+  -- over whatever the canvas shows (the note rows of an empty canvas, or an analysed item's notes)
+  local function card_draw()
+    if not card_shows then
+      K.form_card_ui = nil   -- measured afresh the next time it shows
+      return
     end
-
-    local form, reason = K.canvas_form(target_take ~= nil, is_batch)
-    local layout, form_w, form_h, form_max_h = K.form_canvas_plan(avail_w, h - above_h, analyze_h + gap)
-    if layout == "summary" and above_h + analyze_h > h then
-      title, hint_rows, above_h = nil, {}, 0   -- a strip too short for the title: the button row only
-    end
-    local function block_h()
-      local total = above_h + analyze_h + (layout == "summary" and 0 or form_h + gap)
-      for i, rows in ipairs(shown) do
-        total = total + (i == 1 and gap or L.xs) + #rows * text_h
-      end
-      return total
-    end
-    while #shown > 0 and block_h() > h do shown[#shown] = nil end
-    local y = cy - block_h() * 0.5
-
-    if title then
-      local pushed_font = Theme.push_font(draw_ctx, fonts.large_bold or fonts.medium_bold)
-      reaper.ImGui_DrawList_AddText(draw_list, cx - title_w * 0.5, y, P.text, title)
-      Theme.pop_font(draw_ctx, pushed_font)
-      local hy = y + title_h + L.xs
-      for _, row in ipairs(hint_rows) do
-        reaper.ImGui_DrawList_AddText(draw_list, cx - row.w * 0.5, hy, P.text_dim, row.text)
-        hy = hy + text_h
-      end
-      y = y + above_h
-    end
-
-    local label, narrow_label, btn_id = "Re-Analyze", nil, "cv_reanalyze"
-    if not no_notes then
-      label, narrow_label, btn_id = K.batch_label(peek.n, false), K.batch_label(peek.n, true), "cv_analyze"
-    end
-    local can_analyze = (is_batch or target_take ~= nil) and not state.is_analyzing
-    local tip = state.is_analyzing and "Analysis in progress"
-      or (is_batch and K.batch_tip(peek.n))
-      or (target_take ~= nil and "Detect the pitch of the selected audio item"
-        or "Select an audio item in REAPER to analyze it.")
-
-    -- The instruction (or what a batch will do) first, then the form, then the button as wide as the form: one
-    -- column. The summary layout keeps its one row (summary, Change…, button) under the lines.
-    for i, rows in ipairs(shown) do
-      if i > 1 then y = y + L.xs end
-      for _, row in ipairs(rows) do
-        local x = cx - row.w * 0.5
-        reaper.ImGui_DrawList_AddText(draw_list, x, y, P.text_dim, row.text)
-        -- The batch line lists every selected item in its tooltip
-        if i == 1 and is_batch and not K.window_modal_now and reaper.ImGui_IsWindowHovered(draw_ctx)
-          and reaper.ImGui_IsMouseHoveringRect(draw_ctx, x, y, x + row.w, y + text_h) then
-          Theme.tooltip(draw_ctx, K.batch_names_tip(peek.names))
-        end
-        y = y + text_h
-      end
-    end
-    if #shown > 0 then y = y + gap end
-
-    local btn_cx, btn_min_w = cx, nil
-    if layout == "summary" then
-      -- One row, centred: the summary line (shortened to the room left), Change…, the button
-      local m = K.form_canvas_metrics()
-      local btn_w = K.analyze_btn_w(draw_ctx, label)
-      if narrow_label and btn_w > avail_w then
-        label = narrow_label
-        btn_w = K.analyze_btn_w(draw_ctx, label)
-      end
-      narrow_label = nil
-      local sum_w = (reaper.ImGui_CalcTextSize(draw_ctx, K.FORM_COPY.summary .. K.form_summary(form.values))) or 0
-      local text_w = math.min(sum_w, avail_w - btn_w - m.change_w - L.md * 2)
-      if text_w < L.xxxl then text_w = 0 end   -- no room for a readable part of it: Change… still says where it is
-      local row_w = (text_w > 0 and text_w + L.md or 0) + m.change_w + L.md + btn_w
-      local x0 = cx - row_w * 0.5
-      local used = K.form_summary_draw(form, x0, y, text_w, analyze_h, state.is_analyzing and K.LOCKED_REASON or reason,
-        is_batch)
-      btn_cx = x0 + used + L.md + btn_w * 0.5
-    else
-      local drawn_h = K.form_canvas_draw(form, cx - form_w * 0.5, y, form_w, layout, reason, form_max_h)
-      K.form_canvas_last = { layout = layout, adv = K.form_adv_open, h = drawn_h, scroll = form_max_h ~= nil }
-      y = y + drawn_h + gap
-      btn_min_w = form_w
-    end
-
-    if canvas_button(label, btn_id, btn_cx, y, can_analyze, tip, narrow_label, K.ANALYZE_BTN, btn_min_w) then
-      if is_batch then K.batch_request(form.values) else start_analysis(form.values) end
-    end
-
-    -- The empty canvases carry their own centred message: the pill adds only a status message or the selection issue
-    K.canvas_status(draw_list, full_px + L.sm, py + full_h - L.sm, full_w - L.sm * 2, false)
-    restore_canvas_layout()
-    reaper.ImGui_DrawList_PopClipRect(draw_list)
-    return
+    buttons_used = true
+    K.form_card_draw(draw_list, K.canvas_rect, card_menu)
   end
 
   -- PITCH RANGE. The fit follows the notes (their centre and their original pitch), not every analysis frame: a
@@ -9227,7 +9258,12 @@ local function draw_graph(draw_ctx, w, h)
   -- see (the fit widened to the raw curve): the track of the pitch strip and the limit of a range the user chose.
   local has_frames, raw_min, raw_max = K.results_range(state.results)   -- cached, see K.results_range
   if not has_frames then
+    -- Nothing heard yet (not analysed, or an analysis without its first slice): the note rows of K.EMPTY_LANES
+    -- under the analysis card. The pill adds only a status message or the selection issue
+    K.canvas_lanes_draw(draw_list, full_px, px, py, w, h, C, line_h)
+    card_draw()
     K.canvas_status(draw_list, full_px + L.sm, py + full_h - L.sm, full_w - L.sm * 2, false)
+    restore_canvas_layout()
     reaper.ImGui_DrawList_PopClipRect(draw_list)
     return
   end
@@ -10001,8 +10037,8 @@ local function draw_graph(draw_ctx, w, h)
         end
         local dropped = trim_note_edge(ed.note_idx, ed.edge, target_time)
         if dropped and dropped > 0 then
-          set_status(string.format("Trimmed the note. %d pitch %s removed. %s+Z to undo",
-            dropped, plural(dropped, "point outside it was", "points outside it were"), K.MOD_LABEL))
+          set_status(string.format("Trimmed the note. %d pitch %s removed. Undo reverts this.",
+            dropped, plural(dropped, "point outside it was", "points outside it were")))
         end
       else
         -- No movement beyond dead zone — restore boundary in case of micro-drift
@@ -10116,7 +10152,8 @@ local function draw_graph(draw_ctx, w, h)
     and reaper.ImGui_IsWindowFocused(draw_ctx, reaper.ImGui_FocusedFlags_RootAndChildWindows())
 
   -- A bypassed take is not edited at all: neither by the mouse (gated above) nor by the keys
-  if not state.drag and not state.edge_drag and not state.point_drag and shortcuts_live and not is_bypassed and state.notes and #state.notes > 0 then
+  if not state.drag and not state.edge_drag and not state.point_drag and shortcuts_live and not is_bypassed
+     and not card_shows and state.notes and #state.notes > 0 then
     local shift_mod = reaper.ImGui_Mod_Shift()
     local repeat_flag = reaper.ImGui_InputFlags_Repeat()
 
@@ -10555,20 +10592,6 @@ local function draw_graph(draw_ctx, w, h)
   end
 
   ---------------------------------------------------------------------------
-  -- DRAW SPLIT POINTS
-  ---------------------------------------------------------------------------
-  if state.show_split_points and state.split_points then
-    for _, sp in ipairs(state.split_points) do
-      if sp.time >= vt0 and sp.time <= vt1 then
-        local x = t_to_x(sp.time)
-        reaper.ImGui_DrawList_AddLine(draw_list, x, py, x, py + h, C.marker_split, 1.0)   -- blue: red is for clip / destructive only
-        -- The label sits below the time ruler, which covers the top of the note area
-        reaper.ImGui_DrawList_AddText(draw_list, x + 2, py + ruler_h + L.xs, C.marker_split_text, sp.reason)
-      end
-    end
-  end
-
-  ---------------------------------------------------------------------------
   -- SETTING HIGHLIGHTS: where the hovered / dragged setting acts (over the blocks, under the curves). They
   -- belong to the Preview Curve layer and show from the frame the setting reports itself to the next one.
   ---------------------------------------------------------------------------
@@ -10942,7 +10965,7 @@ local function draw_graph(draw_ctx, w, h)
   -- area's height, its id from the MIDI note): a click puts that note, in every octave, in or out of the scale
   -- (K.user_scale_toggle, after the column is drawn). Hovered: an outline in the canvas's hover colour, a hand cursor
   -- and a tooltip that says what a click does. Not under the bypass scrim, and not while an analysis runs
-  local names_live = not is_bypassed and not K.user_scale_busy() and state.target_take_guid ~= nil
+  local names_live = not is_bypassed and not card_shows and not K.user_scale_busy() and state.target_take_guid ~= nil
     and state.session_takes[state.target_take_guid] ~= nil
   local name_steps = names_live and K.scale_steps(state.scale_idx, state.scale_user) or nil
   local names_hot, name_click = false, nil
@@ -11049,8 +11072,9 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
 
-  -- Bypassed Overlay: yellow (a state to get out of, not an error), with the way out as a button
-  if is_bypassed then
+  -- Bypassed Overlay: yellow (a state to get out of, not an error), with the way out as a button (the analysis card,
+  -- when it shows, takes its place)
+  if is_bypassed and not card_shows then
     reaper.ImGui_DrawList_AddRectFilled(draw_list, full_px, py, full_px + full_w, py + full_h, C.scrim)
 
     local txt_main = "BYPASSED"
@@ -11090,6 +11114,8 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
 
+  card_draw()
+
   -- Status pill, bottom-left of the note area (over the scrim too): a status message while it lasts, else the hint
   -- for the state the editor is in (K.status_line)
   K.canvas_status(draw_list, px + L.sm, py + h - L.sm, w - L.sm * 2, not is_bypassed, function(x1, y1, x2, y2)
@@ -11098,7 +11124,7 @@ local function draw_graph(draw_ctx, w, h)
 
   -- Note action bar (Snap, Quantize, Cursor, Split, Merge) under the selected note, over everything on the canvas but the
   -- menus; real Buttons, so they take the hover from the canvas (see the overlap above)
-  if not is_bypassed and K.draw_note_bar(draw_ctx, draw_list, ruler_h, target_take ~= nil, target_item) then
+  if not is_bypassed and not card_shows and K.draw_note_bar(draw_ctx, draw_list, ruler_h, target_take ~= nil, target_item) then
     buttons_used = true
   end
 
@@ -11338,8 +11364,8 @@ local function draw_graph(draw_ctx, w, h)
       if reset_points then
         local n_done = K.points_reset(note)
         if n_done > 0 and apply_envelope_to_take("Reset Pitch Points") then
-          set_status(string.format("Reset %d pitch %s on %s. %s+Z to undo", n_done, plural(n_done, "point", "points"),
-            note_name, K.MOD_LABEL))
+          set_status(string.format("Reset %d pitch %s on %s. Undo reverts this.", n_done,
+            plural(n_done, "point", "points"), note_name))
         end
       end
     end
@@ -11376,7 +11402,7 @@ local function draw_graph(draw_ctx, w, h)
       reaper.ImGui_CloseCurrentPopup(draw_ctx)
       point_menu_open = false
     else
-      local pt_hint = string.format(" %s+Z to undo", K.MOD_LABEL)
+      local pt_hint = " Undo reverts this."
       reaper.ImGui_PushItemWidth(draw_ctx, 120)
       local _, inner_y = reaper.ImGui_GetStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing())
       reaper.ImGui_PushStyleVar(draw_ctx, reaper.ImGui_StyleVar_ItemInnerSpacing(), Theme.layout.md, inner_y)
@@ -11686,7 +11712,7 @@ local function wipe_entire_session()
   state.raw_cache = {}
   state.missing_takes = {}
   state.stale_takes = {}
-  reaper.Undo_EndBlock(string.format("Wipe Pitched Items (%d)", n), -1)
+  reaper.Undo_EndBlock(string.format("Clear All Pitched Items (%d)", n), -1)
   note_own_write()
   return n
 end
@@ -11768,6 +11794,7 @@ local function request_remove_confirm(guid)
   end
   request_confirm({
     id = "remove_take",
+    undoable = false,   -- the list does not re-adopt the item after Cmd/Ctrl+Z
     title = string.format("Remove %s?", name),
     body_lines = lines,
     confirm_label = "Remove",
@@ -11799,13 +11826,14 @@ local function request_wipe_confirm()
   end
   request_confirm({
     id = "wipe_session",
-    title = string.format("Wipe %d %s?", n, plural(n, "item", "items")),
+    undoable = false,   -- the list does not re-adopt the items after Cmd/Ctrl+Z
+    title = string.format("Clear all %d %s?", n, plural(n, "item", "items")),
     body_lines = lines,
-    confirm_label = string.format("Wipe %d %s", n, plural(n, "Item", "Items")),
+    confirm_label = string.format("Clear %d %s", n, plural(n, "Item", "Items")),
     on_confirm = function()
       local wiped = wipe_entire_session()
       -- The list does not re-adopt items after Cmd/Ctrl+Z, so no undo promise
-      set_status(string.format("Wiped %d %s.", wiped, plural(wiped, "item", "items")))
+      set_status(string.format("Cleared %d %s.", wiped, plural(wiped, "item", "items")))
     end,
   })
 end
@@ -11878,6 +11906,7 @@ K.request_remove_selected_confirm = function()
   end
   request_confirm({
     id = "remove_selected",
+    undoable = false,   -- the list does not re-adopt the items after Cmd/Ctrl+Z
     fit = true,   -- as tall as its text: a few lines, no empty block above the buttons
     title = string.format("Remove %d items?", n),
     body_lines = lines,
@@ -11907,7 +11936,7 @@ local function request_clear_confirm()
     "The item leaves Pitched Items until it is analyzed again.",
   }
   if take_has_clearable_data(resolve_take_by_guid(guid, true)) then
-    lines[#lines + 1] = string.format("%s+Z brings them back.", K.MOD_LABEL)
+    lines[#lines + 1] = "Undo brings them back."
   end
   request_confirm({
     id = "clear_take",
@@ -11917,7 +11946,7 @@ local function request_clear_confirm()
     on_confirm = function()
       local cleared, wrote = clear_take_analysis(guid)
       local msg = string.format("Cleared %d %s.", cleared, plural(cleared, "note", "notes"))
-      if wrote then msg = msg .. string.format(" %s+Z to undo", K.MOD_LABEL) end
+      if wrote then msg = msg .. " Undo reverts this." end
       set_status(msg)
     end,
   })
@@ -12024,7 +12053,7 @@ local BODY = {
   menu_remove_one = "Remove This Item…",
   menu_remove_sel_fmt = "Remove Selected Items (%d)…",
   menu_no_selection = "no rows selected",
-  menu_wipe_fmt = "Wipe All Items (%d)…",
+  menu_wipe_fmt = "Clear All Items (%d)…",
   menu_rename = "Rename…",
   menu_rename_missing = "item not in project",
   row_click_tip = string.format("Click to make this the active item · %s-click to add or remove · Shift-click for a range"
@@ -12063,9 +12092,9 @@ do
   end
 end
 
--- Keyboard Shortcuts & Help content: one entry per section, one { key, description } row each (draw_info_modal measures
--- the columns from these strings). Keep a description near 52 characters so the table stays narrow; the terms follow
--- the UI labels (Pitched Items, item, Correction Strength, Tighten, Tolerance, Slide In, Separation).
+-- Keyboard Shortcuts & Help content: one entry per section, one { key, description } row each; the Shortcuts tab draws
+-- a tile per section, labelled with its title, the key as keycaps (K.keycap_parts) and the description wrapped. The
+-- terms follow the UI labels (Pitched Items, item, Correction Strength, Tighten, Tolerance, Slide In, Separation).
 -- A row that is also in the panel's Shortcuts list carries panel = { group, order in the group, short text [, short key] }:
 -- the list is built from this table (K.panel_rows), so a key is never written in two places.
 K.INFO_SECTIONS = {
@@ -12124,7 +12153,7 @@ K.INFO_SECTIONS = {
     { "Note action bar (under the selected note)", "Snap · Quantize · Cursor · Split · Merge (S / Q / C / X / M)" },
     { "Drag the bar's grip (its left end)", "Move the bar; double-click it to put it back under the note" },
   } },
-  { title = "Note Topology & REAPER Transport", rows = {
+  { title = "Note Topology & Transport", rows = {
     { "X", "Split note at REAPER edit cursor", panel = { "Edit", 7, "Split at cursor" } },
     { "M", "Merge 2+ contiguous selected notes", panel = { "Edit", 8, "Merge notes" } },
     { "W", "Edit cursor to the start of the item", panel = { "General", 2, "Go to item start" } },
@@ -12134,9 +12163,10 @@ K.INFO_SECTIONS = {
     { "Space", "Runs your REAPER action for Space (default Play/Stop)", panel = { "General", 1, "Play / stop" } },
     { "Shift / " .. K.MOD_LABEL .. " / Alt + Space", "Your REAPER actions for those chords" },
   } },
-  { title = "Icons", rows = {
+  { title = "Buttons & Icons", rows = {
     { "… (top right)", "More: Analyze, Analyze Selected Items, Find Range and Key Again, Reset, Layers, Note Tone, Settings, Help" },
     { "Analysis modal", "Re-Analyze… opens the analysis settings; Enter analyzes, Esc cancels" },
+    { "Analysis card: ‹ › or ← / →", "Switch between two keys that fit; Done keeps the one shown" },
     { "× (top right)", "Close the window (Esc when floating)" },
     { "> / <", "Hide / show the Pitched Items panel" },
     { "▾ / ▸ (section header)", "Collapse / expand the section" },
@@ -12145,13 +12175,165 @@ K.INFO_SECTIONS = {
     { "* after a value", "Differs from the default (a note: from its item)" },
   } },
 }
-K.INFO_TERMS = "Reset reverts note edits · Clear discards analysis · Remove drops an item · Wipe removes all"
--- How the analysis finds the range and key: { label, sentence }, drawn under the Terms line in its style
-K.INFO_NOTES = {
-  { "Auto", "Vocal Range on Auto hears the whole track once, before its first analysis, for the singer's lowest and highest notes." },
-  { "Key", "A new item starts at C Chromatic, or its track's key. Leave it and it is found from the whole track when you analyze; a key you change first is kept." },
-  { "Find Range and Key Again", "In the … menu, it hears the track afresh; items already analyzed keep theirs." },
+-- Help > Shortcuts > Words used: the verbs the buttons use, { word, meaning } as the shortcut rows (the word drawn as
+-- plain bold text, not a keycap: it is no key)
+K.INFO_TERMS_TITLE = "Words Used"
+K.INFO_TERMS = {
+  { "Reset", "Undo your edits to the notes" },
+  { "Clear", "Throw away an item's analysis and pitch correction" },
+  { "Clear All", "Clear every item and empty Pitched Items" },
+  { "Remove", "Take an item off Pitched Items" },
 }
+-- Help > How it works: { label, paragraphs } per tile, plain text wrapped to the tile
+K.HELP_GUIDE = {
+  { label = "Getting Started", paragraphs = {
+    "Select a vocal item in REAPER, then click Analyze. Fancy Pitch Correct listens to it and draws every note the singer"
+      .. " sang as a block on the grid, with the actual pitch running through it as a line.",
+    "To fix a note, drag it up or down, or select it and press S to snap it to the nearest note. The values in the top"
+      .. " bar, like Strength and Tighten, set how firmly notes are pulled into tune: they change the selected notes, or"
+      .. " the whole item when nothing is selected. Press Space to listen.",
+  } },
+  { label = "What It Does", paragraphs = {
+    "It works out the singer's range and the song's key from the whole track, then nudges each note toward the right"
+      .. " pitch, as gently or as firmly as you set it.",
+    string.format("Your audio is never changed. The correction is a pitch envelope on the item, so you can switch it off"
+      .. " with the item's checkbox in Pitched Items, and undo any step."),
+  } },
+}
+K.HELP_TAB_SHORTCUTS, K.HELP_TAB_GUIDE = "Shortcuts", "How it works"
+K.HELP_FILTER_HINT = "Filter shortcuts\xE2\x80\xA6"
+K.HELP_NO_MATCH = "No shortcuts match \"%s\"."
+-- The Help modal's session state: the tab shown (kept while the script runs) and the filter (cleared at each open)
+K.help_tab = K.HELP_TAB_SHORTCUTS
+K.help_filter_text = ""
+
+-- Keycaps: a part whose alternatives (" / ") are longer than this many words stays one cap ("Analysis card: ‹ › or ←")
+K.KEYCAP_MAX_WORDS = 2
+K.KEYCAP_COL_SHARE = 0.34   -- the Shortcuts key column: at most this share of a tile's inner width
+
+--- Pure: the caps of a key string, { part, ... } with part = { alternative, ... }. " + " joins keys pressed together
+--- (each a part), " / " separates alternatives inside a part; a part with an alternative of more than
+--- K.KEYCAP_MAX_WORDS words stays whole ("Shift + Wheel or horizontal scroll" is [Shift] [Wheel or horizontal
+--- scroll]), and a string with an empty part is one cap.
+K.keycap_parts = function(key)
+  local function split(text, sep)
+    local out, start = {}, 1
+    while true do
+      local i, j = text:find(sep, start, true)
+      if not i then
+        out[#out + 1] = text:sub(start)
+        return out
+      end
+      out[#out + 1] = text:sub(start, i - 1)
+      start = j + 1
+    end
+  end
+  local function words(text)
+    local n = 0
+    for _ in text:gmatch("%S+") do n = n + 1 end
+    return n
+  end
+  local parts = {}
+  for _, part in ipairs(split(key, " + ")) do
+    if words(part) == 0 then return { { key } } end
+    local alts = split(part, " / ")
+    local short = true
+    for _, alt in ipairs(alts) do
+      local n = words(alt)
+      if n == 0 or n > K.KEYCAP_MAX_WORDS then short = false end
+    end
+    parts[#parts + 1] = short and alts or { part }
+  end
+  return parts
+end
+
+--- Pure: the keycap row of a key string in drawing order, { { text = cap } | { text = "+" or "/", sep = true } |
+--- { text, gesture = true }, ... }: the parts of a chord joined by a dim "+", a dim "/" between alternatives. A part of
+--- more than K.KEYCAP_MAX_WORDS words is a mouse gesture, not a key ("Click empty canvas"): bold text, no cap.
+K.keycap_items = function(key)
+  local items = {}
+  for p, alts in ipairs(K.keycap_parts(key)) do
+    if p > 1 then items[#items + 1] = { text = "+", sep = true } end
+    for i, alt in ipairs(alts) do
+      if i > 1 then items[#items + 1] = { text = "/", sep = true } end
+      local n = 0
+      for _ in alt:gmatch("%S+") do n = n + 1 end
+      items[#items + 1] = { text = alt, gesture = (n > K.KEYCAP_MAX_WORDS) or nil }
+    end
+  end
+  return items
+end
+
+--- Pure: where the keycap items go in rows at most max_w wide. text_w(text) measures in the keycap font; m = { pad
+--- (a cap's side padding), gap (between items and rows), cap_h }. An item that does not fit the row starts the next
+--- one; an item wider than max_w on its own is placed anyway with over = true (the caller shortens its text).
+--- Returns { { item, x, y, w, over }, ... }, the width used and the height.
+K.keycaps_layout = function(items, text_w, max_w, m)
+  local placed, x, y, used, row_h = {}, 0, 0, 0, m.cap_h
+  for _, item in ipairs(items) do
+    local pad = (item.sep or item.gesture) and 0 or m.pad
+    local w = text_w(item.text) + pad * 2
+    local over = w > max_w
+    if over then w = max_w end
+    local gap = x > 0 and m.gap or 0
+    if x > 0 and x + gap + w > max_w then
+      x, y, gap = 0, y + row_h + m.gap, 0
+      row_h = m.cap_h
+    end
+    x = x + gap
+    -- A gesture too wide wraps (m.wrap_h measures it); a cap too wide is shortened by the caller
+    local h = (over and item.gesture and m.wrap_h) and math.max(m.cap_h, m.wrap_h(item.text, w)) or m.cap_h
+    row_h = math.max(row_h, h)
+    placed[#placed + 1] = { item = item, x = x, y = y, w = w, h = h, over = over }
+    x = x + w
+    used = math.max(used, x)
+  end
+  return placed, used, (#placed > 0) and (y + row_h) or 0
+end
+
+--- Pure: the Shortcuts tab's tiles in order, { { id, label, rows, plain } }: a tile per K.INFO_SECTIONS section
+--- (Buttons & Icons the last of them), then Words Used (K.INFO_TERMS, plain = its words are no keys).
+K.help_tiles = function()
+  if K.help_tiles_cache then return K.help_tiles_cache end
+  local out = {}
+  for i, section in ipairs(K.INFO_SECTIONS) do
+    out[#out + 1] = { id = "help_section_" .. i, label = section.title, rows = section.rows }
+  end
+  out[#out + 1] = { id = "help_terms", label = K.INFO_TERMS_TITLE, rows = K.INFO_TERMS, plain = true }
+  K.help_tiles_cache = out
+  return out
+end
+
+--- Pure: true when a { key, description } row holds `needle` (lower-case, not empty) in its key or its description,
+--- case-insensitively.
+K.help_row_matches = function(row, needle)
+  return row[1]:lower():find(needle, 1, true) ~= nil or row[2]:lower():find(needle, 1, true) ~= nil
+end
+
+--- Pure: the tiles to show for the filter `text`: { { tile, rows (the matching ones), n = #rows, m = all rows } },
+--- the tiles without a match left out. An empty filter keeps every row of every tile.
+K.help_filter = function(tiles, text)
+  local needle = (text or ""):lower()
+  local out = {}
+  for _, tile in ipairs(tiles) do
+    local rows = {}
+    for _, row in ipairs(tile.rows) do
+      if needle == "" or K.help_row_matches(row, needle) then rows[#rows + 1] = row end
+    end
+    if #rows > 0 then out[#out + 1] = { tile = tile, rows = rows, n = #rows, m = #tile.rows } end
+  end
+  return out
+end
+
+--- Pure: the first case-insensitive match of `needle` (lower-case, not empty) in `text`: its first and last byte and
+--- the last byte of the word it ends in (where a word wrap could move it to the next line). nil without a match.
+K.help_match_span = function(text, needle)
+  if needle == "" then return nil end
+  local s, e = text:lower():find(needle, 1, true)
+  if not s then return nil end
+  local space = text:find("%s", e + 1)
+  return s, e, space and (space - 1) or #text
+end
 
 --- The body of the Pitched Items section: the unreadable-data banner, then the item rows (or the empty text).
 K.draw_items_body = function(sidebar_ctx)
@@ -12587,7 +12769,7 @@ K.rename_take = function(guid, text)
   reaper.UpdateArrange()
   data.name = name
   if guid == state.target_take_guid then state.target_take_name = name end
-  set_status(string.format("Renamed to \"%s\". %s+Z to undo.", name, K.MOD_LABEL))
+  set_status(string.format("Renamed to \"%s\". Undo reverts this.", name))
 end
 
 -- The panel's Shortcuts groups, in the order they are drawn
@@ -12617,7 +12799,7 @@ K.panel_rows = function()
   return out
 end
 
---- The colour of the key text in the Shortcuts list: the accent, as in the Help modal, when it reads at 4.5:1 on the
+--- The colour of the key text in the Shortcuts list: the accent when it reads at 4.5:1 on the
 --- panel's surface (HC1), else the text colour (a Match Theme accent can be too close to the background).
 K.panel_key_color = function(P)
   local c = K.panel_key_cache
@@ -12990,7 +13172,7 @@ K.size_combo = function(id, list, current, w, tip)
     room = math.max(room, (reaper.ImGui_CalcTextSize(ctx, K.samples_readout(samples))) or 0)
   end
   local idx = nearest_index(list, current)
-  local new_idx, changed = Theme.combo(ctx, id, list, idx, { w = math.max(w - room - L.sm, 1), tooltip = tip })
+  local new_idx, changed = K.combo(id, list, idx, { w = math.max(w - room - L.sm, 1), tooltip = tip })
   reaper.ImGui_SameLine(ctx, 0, L.sm)
   Theme.align(ctx)
   reaper.ImGui_TextColored(ctx, P.text_dim, K.samples_readout(list[idx]))
@@ -13071,15 +13253,14 @@ K.ROW_TIPS = {
 -- value is the factory one (DEFAULTS), how to restore it, and how to draw its control `w` pixels wide; the detection and dsp rows take the binding `b`
 -- of the table they edit (K.settings_binding, K.form_binding): is_default(b), reset(b), draw(w, b); a preset combo
 -- reads "Custom" when the values match none of its presets. K.form_rows_draw lays the rows out as label | control |
--- Reset, and a section's "Reset section" walks the same rows. `labels` = every text the control can show and `fit` =
--- the width it needs at least (they size the control column).
+-- Reset. `labels` = every text the control can show (they size the control column).
 K.SETTINGS_SECTIONS = {
   { id = "engine", title = "Pitch Shift Engine", rows = {
-    { id = "pitchmode", label = "Pitch Shift Algorithm", labels = COMBO_LABELS.pitchmodes,
+    { id = "pitchmode", label = "Algorithm", labels = COMBO_LABELS.pitchmodes,
       is_default = function() return state.preset_pitchmode_idx == DEFAULTS.preset_pitchmode_idx end,
       reset = function() K.set_pitch_algorithm(DEFAULTS.preset_pitchmode_idx) end,
       draw = function(w)
-        local idx, changed = Theme.combo(ctx, "##settings_pitchmode", PITCHMODE_FLAT, state.preset_pitchmode_idx, {
+        local idx, changed = K.combo("##settings_pitchmode", PITCHMODE_FLAT, state.preset_pitchmode_idx, {
           w = w,
           tooltip = "Pitch Shift Algorithm\n\nElastique Soloist (Monophonic) is recommended for vocals.\n\nApplied automatically to the item when writing envelopes.",
         })
@@ -13089,13 +13270,12 @@ K.SETTINGS_SECTIONS = {
         end
       end },
     { id = "keep_pitch", label = "", name = K.KEEP_PITCH_LABEL,
-      fit = function()
-        return (reaper.ImGui_CalcTextSize(ctx, K.KEEP_PITCH_LABEL)) + reaper.ImGui_GetFrameHeight(ctx) + Theme.layout.sm
-      end,
       is_default = function() return state.keep_pitch_mode == DEFAULTS.keep_pitch_mode end,
       reset = function() state.keep_pitch_mode = DEFAULTS.keep_pitch_mode end,
       draw = function()
+        K.small_check_push()
         local changed, on = reaper.ImGui_Checkbox(ctx, K.KEEP_PITCH_LABEL .. "###keep_pitch_mode", state.keep_pitch_mode)
+        K.small_check_pop()
         if changed then
           state.keep_pitch_mode = on
           K.save_settings("engine")
@@ -13113,7 +13293,7 @@ K.SETTINGS_SECTIONS = {
       reset = function(b) b.reset("range") end,
       draw = function(w, b)
         -- Auto is matched by its flag first: an item analysed with it shows "Auto: E2–A4" whatever Hz it ran with
-        local idx, changed = Theme.combo(ctx, "##settings_range", VOCAL_RANGES, K.range_index(b.v), {
+        local idx, changed = K.combo("##settings_range", VOCAL_RANGES, K.range_index(b.v), {
           w = w, placeholder = K.CUSTOM_PRESET, tooltip = K.range_tip(b.v),
           get_label = function(r) return (r.auto and b.v.auto_range == true) and K.range_name(b.v) or r.name end,
         })
@@ -13127,7 +13307,7 @@ K.SETTINGS_SECTIONS = {
       reset = function(b) b.reset("mode") end,
       draw = function(w, b)
         local current = K.match_preset(DETECTION_MODES, function(m) return m.threshold == b.v.threshold end)
-        local idx, changed = Theme.combo(ctx, "##settings_mode", DETECTION_MODES, current, {
+        local idx, changed = K.combo("##settings_mode", DETECTION_MODES, current, {
           w = w, placeholder = K.CUSTOM_PRESET, tooltip = K.ROW_TIPS.mode,
         })
         if changed and DETECTION_MODES[idx] then
@@ -13140,7 +13320,7 @@ K.SETTINGS_SECTIONS = {
       reset = function(b) b.reset("quality") end,
       draw = function(w, b)
         local current = K.match_preset(QUALITY_MODES, function(q) return q.block == b.v.block_size and q.hop == b.v.hop_size end)
-        local idx, changed = Theme.combo(ctx, "##settings_quality", QUALITY_MODES, current, {
+        local idx, changed = K.combo("##settings_quality", QUALITY_MODES, current, {
           w = w, placeholder = K.CUSTOM_PRESET, tooltip = K.ROW_TIPS.quality,
         })
         if changed and QUALITY_MODES[idx] then
@@ -13201,15 +13381,17 @@ K.SETTINGS_SECTIONS = {
 --- One section as a form: a row per setting (label | control | Reset), bound to `b` (K.settings_binding or
 --- K.form_binding). opts: locked (disable everything), stacked (label above the control, and the control takes the
 --- width left after Reset), label_w, control_w, reset_w (control_w is the whole width when stacked), reset_hint (the
---- Reset tooltip), default_reason (the disabled Reset's tooltip), id (id suffix, default the section id), and, for a
---- "Reset section" button, section_reset_w, section_hint and section_default_reason. Returns true when
---- "Reset section" was clicked (the caller confirms and resets).
+--- Reset tooltip), default_reason (the disabled Reset's tooltip), id (id suffix, default the section id).
+--- reset_icon (the tiles: the analysis card's form and Settings): the rows are laid out by hand with
+--- K.MODAL_SPACE (control_gap between the columns, row_gap between the rows), the labels in P.text_dim, each row's
+--- Reset a square \xE2\x86\xBA (reset_w wide), dim and disabled at the default, lit when the value differs, and a changed
+--- control gets an accent left edge; a row with no label (a checkbox) starts at the left edge. no_reset (with
+--- reset_icon): no \xE2\x86\xBA column (rows without a default to go back to).
 K.form_rows_draw = function(section, b, opts)
   local P = Theme.get_palette()
   local L = Theme.layout
   local locked = opts.locked
   local id = opts.id or section.id
-  local section_clicked = false
 
   --- A text button that is disabled, dim and explained when `reason` is set (the tooltip waits like every tooltip and
   --- also shows on the disabled button). Returns true when it was clicked.
@@ -13225,33 +13407,103 @@ K.form_rows_draw = function(section, b, opts)
     return clicked and not locked
   end
 
+  --- The \xE2\x86\xBA of a row (opts.reset_icon): Theme.icon_btn with K.icon_reset, disabled and dim when `reason` is set, its
+  --- tooltip shown on the disabled button too. Returns true when it was clicked.
+  local function reset_icon(btn_id, reason, hint)
+    reaper.ImGui_BeginDisabled(ctx, reason ~= nil)
+    -- The icon is drawn on the draw list, which BeginDisabled does not fade: at the default it takes P.text_dim with
+    -- the disabled style alpha applied (GetColorEx), so it reads as dim as disabled text; lit it is P.text
+    local col = P.text
+    if reason then col = reaper.ImGui_GetColorEx(ctx, P.text_dim) or P.text_dim end
+    local clicked = Theme.icon_btn(ctx, "###" .. btn_id, K.icon_reset,
+      { w = opts.reset_w, h = opts.reset_w, color = col })
+    reaper.ImGui_EndDisabled(ctx)
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+      Theme.tooltip(ctx, locked and K.LOCKED_REASON or reason or hint)
+    end
+    return clicked and not locked and reason == nil
+  end
+
+  --- The row's control (row.draw, w wide); with reset_icon a changed one gets the accent left edge.
+  local function row_draw(row, w)
+    if not opts.reset_icon then
+      row.draw(w, b)
+      return
+    end
+    reaper.ImGui_BeginGroup(ctx)
+    row.draw(w, b)
+    reaper.ImGui_EndGroup(ctx)
+    if not opts.no_reset and not row.is_default(b) then K.changed_edge() end
+  end
+
   local function row_reset(row)
     local at_default = row.is_default(b)
     -- row.reason (optional): why the whole row is disabled now, Reset included
     local why = row.reason and row.reason(b.v) or (at_default and opts.default_reason or nil)
-    if reset_button("Reset", "reset_" .. row.id, opts.reset_w, why, opts.reset_hint) then
+    local clicked
+    if opts.reset_icon then
+      clicked = reset_icon("reset_" .. row.id, why, opts.reset_hint)
+    else
+      clicked = reset_button("Reset", "reset_" .. row.id, opts.reset_w, why, opts.reset_hint)
+    end
+    if clicked then
       row.reset(b)
       b.commit()
     end
-    return at_default
   end
 
-  local differing = 0
-  if opts.stacked then
+  if opts.reset_icon then
+    local S = K.MODAL_SPACE
+    local reset_room = opts.no_reset and 0 or (opts.reset_w + S.control_gap)
+    local x0 = reaper.ImGui_GetCursorPosX(ctx) or 0
+    local col_x = x0 + opts.label_w + S.control_gap
+    local reset_x = col_x + opts.control_w + S.control_gap
     reaper.ImGui_BeginDisabled(ctx, locked)
-    for _, row in ipairs(section.rows) do
-      if row.label ~= "" then reaper.ImGui_Text(ctx, row.label) end
-      row.draw(math.max(opts.control_w - opts.reset_w - L.sm, 1), b)
-      reaper.ImGui_SameLine(ctx, 0, L.sm)
-      if not row_reset(row) then differing = differing + 1 end
+    for i, row in ipairs(section.rows) do
+      if i > 1 then K.gap(S.row_gap) end
+      if opts.stacked then
+        if row.label ~= "" then
+          reaper.ImGui_TextColored(ctx, P.text_dim, row.label)
+          K.gap(L.xs)
+        end
+        row_draw(row, math.max(opts.control_w - reset_room, 1))
+        if not opts.no_reset then
+          reaper.ImGui_SameLine(ctx, 0, S.control_gap)
+          row_reset(row)
+        end
+      else
+        if row.label ~= "" then
+          Theme.align(ctx)
+          reaper.ImGui_TextColored(ctx, P.text_dim, row.label)
+          reaper.ImGui_SameLine(ctx, 0, 0)
+          reaper.ImGui_SetCursorPosX(ctx, col_x)
+        end
+        row_draw(row, opts.control_w)
+        if not opts.no_reset then
+          reaper.ImGui_SameLine(ctx, 0, 0)
+          reaper.ImGui_SetCursorPosX(ctx, math.max((reaper.ImGui_GetCursorPosX(ctx) or 0) + S.control_gap, reset_x))
+          row_reset(row)
+        end
+      end
     end
     reaper.ImGui_EndDisabled(ctx)
-    return false
+    return
   end
 
   local form_flags = reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_NoHostExtendX()
   local fixed = reaper.ImGui_TableColumnFlags_WidthFixed()
-  if not reaper.ImGui_BeginTable(ctx, "##settings_form_" .. id, 3, form_flags) then return false end
+  if opts.stacked then
+    reaper.ImGui_BeginDisabled(ctx, locked)
+    for _, row in ipairs(section.rows) do
+      if row.label ~= "" then reaper.ImGui_Text(ctx, row.label) end
+      row_draw(row, math.max(opts.control_w - opts.reset_w - L.sm, 1))
+      reaper.ImGui_SameLine(ctx, 0, L.sm)
+      row_reset(row)
+    end
+    reaper.ImGui_EndDisabled(ctx)
+    return
+  end
+  if not reaper.ImGui_BeginTable(ctx, "##settings_form_" .. id, 3, form_flags) then return end
   reaper.ImGui_TableSetupColumn(ctx, "##label", fixed, opts.label_w + L.md)
   reaper.ImGui_TableSetupColumn(ctx, "##control", fixed, opts.control_w + L.md)
   reaper.ImGui_TableSetupColumn(ctx, "##reset", fixed, opts.reset_w + L.md)
@@ -13264,52 +13516,39 @@ K.form_rows_draw = function(section, b, opts)
       reaper.ImGui_Text(ctx, row.label)
     end
     reaper.ImGui_TableSetColumnIndex(ctx, 1)
-    row.draw(opts.control_w, b)
+    row_draw(row, opts.control_w)
     reaper.ImGui_TableSetColumnIndex(ctx, 2)
-    if not row_reset(row) then differing = differing + 1 end
+    row_reset(row)
   end
-  if opts.section_reset_w then
-    reaper.ImGui_TableNextRow(ctx)
-    reaper.ImGui_TableSetColumnIndex(ctx, 1)
-    if reset_button("Reset section", "reset_section_" .. section.id, opts.section_reset_w,
-        differing == 0 and opts.section_default_reason or nil, opts.section_hint) then
-      section_clicked = true
-    end
-  end
-  reaper.ImGui_EndDisabled(ctx)
   reaper.ImGui_EndTable(ctx)
-  return section_clicked
+  reaper.ImGui_EndDisabled(ctx)
 end
 
--- The "Analysis Settings" form on the empty canvas (spec: Analysis Settings at the Analyze Button). Its copy:
+--- The widths of a form in a tile `inner_w` wide (K.form_rows_draw with reset_icon): the control fills the room
+--- between the label column and the \xE2\x86\xBA (the mockup's 1fr column). It is stacked (each label above its control,
+--- which then takes the whole width) when that room is under need_w (the control's natural width), unless shrinking
+--- to min_w (optional) keeps it beside the label. Pure but for K.MODAL_SPACE. Returns stacked, control_w.
+K.form_fit = function(inner_w, label_w, reset_w, need_w, min_w)
+  local S = K.MODAL_SPACE
+  local room = inner_w - label_w - S.control_gap - (reset_w > 0 and (reset_w + S.control_gap) or 0)
+  if room >= need_w or (min_w and room >= min_w) then return false, math.max(room, 1) end
+  return true, math.max(inner_w, 1)
+end
+
+-- The analysis card's form (docs/design/pitch-correct-modals.md, revision 4). Its copy:
 K.FORM_COPY = {
-  reset_hint = "Back to your default (from Settings)",
-  default_reason = "Already the default",
   save = "Save as Default",
   save_tip = "Use these values for every new analysis",
-  change = "Change…",
-  change_tip = "Change the values this item is analyzed with",
-  summary = "Analysis Settings: ",
   no_target = "Select an audio item in REAPER to analyze it.",
 }
 
---- Which layout of the canvas form fits avail_w x avail_h: "full" (label | control | Reset rows), "stacked" (each
---- label above its control) or "summary" (one line beside the button). need = { row_w, stacked_w, full_h, stacked_h,
---- button_h }: the width of a full row, the heights of the two forms and the button's height with its gap.
-K.form_layout = function(avail_w, avail_h, need)
-  if avail_w >= need.row_w and avail_h >= need.full_h + need.button_h then return "full" end
-  if avail_h >= need.stacked_h + need.button_h then return "stacked" end
-  return "summary"
-end
-
---- What the canvas form is measured with in the font pushed now (kept per font size, not measured every frame):
---- the column widths, the Save as Default slot, and the estimated heights of the full and stacked forms with
---- Advanced closed (h_full, h_stacked) and what Advanced adds when open (adv_full, adv_stacked).
-K.form_canvas_metrics = function()
+--- What the analysis card's form is measured with in the font pushed now (kept per font size, not measured every
+--- frame): the label column (label_w), the controls' natural width (control_w), the frame height (frame_h, also the
+--- \xE2\x86\xBA's size) and Save as Default's width and slot (save_w, slot_w).
+K.form_metrics = function()
   local key = reaper.ImGui_GetFontSize(ctx)
   local m = K.form_metrics_cache
   if m and m.key == key then return m end
-  local L = Theme.layout
   local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
   local detection, dsp = K.SETTINGS_SECTIONS[2], K.SETTINGS_SECTIONS[3]
   local label_w, control_w = 0, Theme.calc_combo_width(ctx, { K.CUSTOM_PRESET })
@@ -13319,69 +13558,12 @@ K.form_canvas_metrics = function()
       if row.labels then control_w = math.max(control_w, Theme.calc_combo_width(ctx, row.labels)) end
     end
   end
-  local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
-  local _, spacing_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
-  local cell_x, cell_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
-  -- The form's border (ChildFlags_Borders) turns on the window padding inside it: counted on every side
-  local win_x, win_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding())
-  local frame_h = reaper.ImGui_GetFrameHeight(ctx)
-  local fhs = reaper.ImGui_GetFrameHeightWithSpacing(ctx)
-  local line_h = reaper.ImGui_GetTextLineHeight(ctx) + spacing_y
-  local reset_w = text_w("Reset") + L.md * 2
+  local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or 0
   local save_w = text_w(K.FORM_COPY.save) + pad_x * 2
-  local table_row_h = frame_h + cell_y * 2
-  -- The header: the divider (spacing, label, separator, spacing), then the reason line
-  local head_h = spacing_y * 4 + frame_h + 1 + line_h
-  local n_det, n_dsp = #detection.rows, #dsp.rows
-  m = {
-    key = key, label_w = label_w, control_w = control_w, reset_w = reset_w, frame_h = frame_h,
-    save_w = save_w, change_w = text_w(K.FORM_COPY.change) + pad_x * 2,
-    slot_w = save_w,
-    -- Three table columns, each with its L.md gap and the cells' padding on both sides
-    row_w = label_w + control_w + reset_w + L.md * 3 + cell_x * 6 + win_x * 2,
-    stacked_w = math.max(label_w, Theme.calc_combo_width(ctx, { K.CUSTOM_PRESET }) + L.sm + reset_w) + win_x * 2,
-    h_full = head_h + n_det * table_row_h + spacing_y + fhs + win_y * 2,
-    adv_full = n_dsp * table_row_h + spacing_y,
-    h_stacked = head_h + n_det * (line_h + fhs) + fhs + fhs + win_y * 2,
-    adv_stacked = n_dsp * (line_h + fhs),
-  }
+  m = { key = key, label_w = label_w, control_w = control_w, frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0,
+    save_w = save_w, slot_w = save_w }
   K.form_metrics_cache = m
   return m
-end
-
---- The layout of the canvas form for a canvas avail_w x avail_h whose button takes button_h (with its gap), the
---- width the form takes in it, its height and, when it scrolls, the height it is held to (else nil). When only the
---- open Advanced fold keeps the form from fitting, the form keeps the layout it has with the fold closed and
---- scrolls inside the room there is (the fold stays open: the user opened it).
-K.form_canvas_plan = function(avail_w, avail_h, button_h)
-  local m = K.form_canvas_metrics()
-  local function need(open)
-    return { row_w = m.row_w, stacked_w = m.stacked_w, button_h = button_h,
-      full_h = m.h_full + (open and m.adv_full or 0), stacked_h = m.h_stacked + (open and m.adv_stacked or 0) }
-  end
-  local open = K.form_adv_open == true
-  local layout = K.form_layout(avail_w, avail_h, need(open))
-  local max_h = nil
-  if layout == "summary" and open then
-    local closed = K.form_layout(avail_w, avail_h, need(false))
-    if closed ~= "summary" then
-      layout = closed
-      max_h = math.max(avail_h - button_h - Theme.layout.lg, 1)   -- and a margin under the button
-    end
-  end
-  local form_w = layout == "full" and m.row_w or math.max(math.min(avail_w, m.row_w), 1)
-  -- Its height: what it took when last drawn the same way, else the estimate
-  local last = K.form_canvas_last
-  local form_h
-  if max_h then form_h = max_h
-  elseif layout == "full" then form_h = m.h_full + (open and m.adv_full or 0)
-  elseif layout == "stacked" then form_h = m.h_stacked + (open and m.adv_stacked or 0)
-  else form_h = 0 end
-  if not max_h and last and last.layout == layout and last.adv == open and not last.scroll and (last.h or 0) > 0
-      and layout ~= "summary" then
-    form_h = last.h
-  end
-  return layout, form_w, form_h, max_h
 end
 
 --- Whether a child window `key` is dimmed this frame for a modal over it (`open`: the modal is open now). Like
@@ -13422,7 +13604,8 @@ end
 
 --- True while a modal of the main window is open (Settings, Info, a confirm or the Analysis card). Call in the main
 --- window's own ID scope: the popup names hash with the ID stack, and the canvas is drawn inside the body table's
---- (its own) scope. The window asks once per frame before the body (K.window_modal_now) and the canvas form reads that.
+--- (its own) scope. The window asks once per frame before the body (K.window_modal_now) and the analysis card on
+--- the canvas reads that (K.form_card_draw).
 K.window_modal_open = function()
   local c = state.confirm
   return reaper.ImGui_IsPopupOpen(ctx, "Settings & Audio Engine##settings_modal")
@@ -13431,11 +13614,11 @@ K.window_modal_open = function()
     or (K.card ~= nil and reaper.ImGui_IsPopupOpen(ctx, K.CARD_POPUP))
 end
 
---- Save as Default, right-aligned in its slot (K.form_canvas_metrics' slot_w); nothing in its place while `form`
+--- Save as Default, right-aligned in its slot (K.form_metrics' slot_w); nothing in its place while `form`
 --- holds the defaults. why (optional): why it is disabled. Returns true when it was clicked (the caller asks
 --- K.form_defaults_request's confirm).
 K.form_save_draw = function(form, id, why)
-  local m = K.form_canvas_metrics()
+  local m = K.form_metrics()
   local cur_x = reaper.ImGui_GetCursorPosX(ctx)
   if K.form_changed_rows(form.values) == 0 then
     reaper.ImGui_Dummy(ctx, m.slot_w, m.frame_h)   -- the slot stays, empty: the row keeps its height
@@ -13451,182 +13634,70 @@ K.form_save_draw = function(form, id, why)
   return clicked and why == nil
 end
 
---- The analysis modal's form (request_confirm's `form`), at the top of the confirm `c`'s body: the header, the
---- detection rows, the Advanced fold with Save as Default at its right (under the form when stacked), the DSP rows
---- when open, then a separator before the consequence lines. Stacked (label above control) when the modal is
---- narrower than the full rows. Save as Default opens its confirm over this modal (c.nested).
-K.confirm_form_draw = function(c)
-  local P = Theme.get_palette()
-  local L = Theme.layout
-  local form = c.form
-  local m = K.form_canvas_metrics()
-  local win_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding())
-  local content_w = reaper.ImGui_GetContentRegionAvail(ctx) or 0
-  local stacked = content_w < m.row_w - (win_x or 0) * 2
-  local header = K.form_header(form)
-  local head, tail = header:match("^(.-) · (.+)$")
-  Theme.section_divider(ctx, head or header, { color = P.yellow })
-  if tail then reaper.ImGui_TextColored(ctx, P.text_dim, tail) end
-
-  local function save_draw()
-    if K.form_save_draw(form, "modal_save", nil) then
-      c.nested = K.confirm_new(K.form_defaults_request(form.values))
-    end
-  end
+--- The analysis card's form (K.form_card_draw), one tile with no label (the card's title says it): the detection rows
+--- (label | control | \xE2\x86\xBA, the controls filling the tile: K.form_fit), the Advanced fold with Save as Default at its
+--- right (under the form when stacked) and the DSP rows when open. Stacked (label above control) when the tile is
+--- narrower than the full rows. why (optional): why the form cannot be edited now (an analysis runs, no item): every
+--- control is disabled. Save as Default asks its confirm, a true modal (K.form_defaults_request). The parent puts
+--- the gap after it.
+K.form_card_form_draw = function(form, why)
+  local S = K.MODAL_SPACE
+  local m = K.form_metrics()
   local b = K.form_binding(form)
-  local opts = {
-    locked = false, stacked = stacked, label_w = m.label_w, control_w = stacked and content_w or m.control_w,
-    reset_w = m.reset_w, reset_hint = K.FORM_COPY.reset_hint, default_reason = K.FORM_COPY.default_reason,
-    id = "modal_detection",
-  }
-  K.form_rows_draw(K.SETTINGS_SECTIONS[2], b, opts)
-  local adv_open
-  if stacked then
-    adv_open = Theme.collapsing_header(ctx, "Advanced##modal_adv")
-  else
-    adv_open = Theme.collapsing_header(ctx, "Advanced##modal_adv",
-      { action_fn = save_draw, close_w = m.slot_w, close_h = m.frame_h, margin = L.sm })
-  end
-  c.form_adv_open = adv_open   -- the fit's key: opening the fold resizes the modal
-  if adv_open then
-    opts.id = "modal_dsp"
-    K.form_rows_draw(K.SETTINGS_SECTIONS[3], b, opts)
-  end
-  if stacked then
-    Theme.right_align(ctx, m.slot_w)
-    save_draw()
-  end
-  -- The consequence lines under a separator, when there are any. Either way an item ends the form: the fold's
-  -- right-hand action leaves the cursor moved with no item after it, and ImGui asks for one before the body ends
-  if #c.body_lines > 0 or (c.list and #c.list > 0) or #c.after_lines > 0 then
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
-    reaper.ImGui_Separator(ctx)
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
-  else
-    reaper.ImGui_Dummy(ctx, 0, 0)
-  end
-end
+  local detection, dsp = K.SETTINGS_SECTIONS[2], K.SETTINGS_SECTIONS[3]
+  local t = K.tile_begin("form_card_form", {})
+  if t.open then
+    local stacked, control_w = K.form_fit(t.inner_w, m.label_w, m.frame_h, m.control_w)
 
---- The "Analysis Settings" form of the empty canvas: a child window at x, y (screen), w wide, over the canvas: the header
---- (ANALYSIS SETTINGS), the three rows, the Advanced fold, and Save as Default right-aligned.
---- layout "full" or "stacked" (K.form_layout). reason (optional): why the form is disabled (no item). While an
---- analysis runs everything is disabled with K.LOCKED_REASON under the header. max_h (optional): the height it is
---- held to, scrolling inside (K.form_canvas_plan); else it takes its content's height. Returns the height it took.
-K.form_canvas_draw = function(form, x, y, w, layout, reason, max_h)
-  local P = Theme.get_palette()
-  local m = K.form_canvas_metrics()
-  local locked = state.is_analyzing == true
-  local why = locked and K.LOCKED_REASON or reason
-  local disabled = why ~= nil
-  local stacked = layout == "stacked"
-  local h = 0
-
-  local function save_draw()
-    if K.form_save_draw(form, "canvas_save", why) then request_confirm(K.form_defaults_request(form.values)) end
-  end
-
-  reaper.ImGui_SetCursorScreenPos(ctx, x, y)
-  -- The form's surface: the canvas bg inside a P.border outline (spec Theme mapping)
-  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ChildBg(), P.bg)
-  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), P.border)
-  local win_flags = reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse()
-  local child_flags = reaper.ImGui_ChildFlags_AutoResizeY() | reaper.ImGui_ChildFlags_Borders()
-  if max_h then win_flags, child_flags = 0, reaper.ImGui_ChildFlags_Borders() end   -- held to max_h: it scrolls
-  local under_modal = K.window_modal_now == true   -- asked in the main window's scope (K.window_modal_open)
-  local child_open = reaper.ImGui_BeginChild(ctx, "##canvas_form", w, max_h or 0, child_flags, win_flags)
-  -- The border is drawn by BeginChild: P.border is popped at once, so the combos and buttons inside keep the
-  -- theme's own outline
-  reaper.ImGui_PopStyleColor(ctx, 1)
-  if child_open then
-    local content_w = reaper.ImGui_GetContentRegionAvail(ctx)   -- less the scrollbar when it scrolls
-    -- The heading alone (no "your defaults" / changed-count line under it, unlike the modal)
-    local header = K.form_header(form)
-    Theme.section_divider(ctx, header:match("^(.-) · ") or header, { color = P.yellow })
-    -- No item: the line above the form already says to select one (the disabled controls keep it as their tooltip)
-    if why and why ~= K.FORM_COPY.no_target then reaper.ImGui_TextColored(ctx, P.text_dim, why) end
-
-    local b = K.form_binding(form)
+    local function save_draw()
+      if K.form_save_draw(form, "form_card_save", why) then request_confirm(K.form_defaults_request(form.values)) end
+    end
     local opts = {
-      locked = disabled, stacked = stacked, label_w = m.label_w, control_w = stacked and content_w or m.control_w,
-      reset_w = m.reset_w, reset_hint = K.FORM_COPY.reset_hint, default_reason = K.FORM_COPY.default_reason,
-      id = "canvas_detection",
+      locked = why ~= nil, stacked = stacked, label_w = m.label_w, control_w = control_w,
+      reset_w = m.frame_h, reset_icon = true,
+      reset_hint = "Restore the default value", default_reason = "Already at its default",
+      id = "card_detection",
     }
-    K.form_rows_draw(K.SETTINGS_SECTIONS[2], b, opts)
-
+    K.form_rows_draw(detection, b, opts)
+    K.gap(S.disc_gap)
     local adv_open
     if stacked then
-      adv_open = Theme.collapsing_header(ctx, "Advanced##canvas_adv")
+      adv_open = K.disclosure("Advanced##card_adv")
     else
-      adv_open = Theme.collapsing_header(ctx, "Advanced##canvas_adv",
-        { action_fn = save_draw, close_w = m.slot_w, close_h = m.frame_h, margin = Theme.layout.sm })
+      adv_open = K.disclosure("Advanced##card_adv", { action_fn = save_draw, action_w = m.slot_w, action_h = m.frame_h })
     end
-    K.form_adv_open = adv_open
     if adv_open then
-      opts.id = "canvas_dsp"   -- the same columns as the rows above, so the controls line up
-      K.form_rows_draw(K.SETTINGS_SECTIONS[3], b, opts)
+      opts.id = "card_dsp"
+      K.gap(S.row_gap)
+      K.form_rows_draw(dsp, b, opts)
     end
     if stacked then
+      K.gap(S.row_gap)
       Theme.right_align(ctx, m.slot_w)
       save_draw()
     end
     -- The fold's right-hand action leaves the cursor moved with no item after it: ImGui asks for an item before
-    -- the child ends
+    -- the cell ends
     reaper.ImGui_Dummy(ctx, 0, 0)
-    K.child_dim("canvas_form", under_modal)
-    reaper.ImGui_EndChild(ctx)
-    local _, child_h = reaper.ImGui_GetItemRectSize(ctx)
-    h = child_h or 0
   end
-  reaper.ImGui_PopStyleColor(ctx, 1)   -- ChildBg
-  return h
+  K.tile_end(t)
 end
 
---- The summary line of a short canvas: dim "Analysis Settings: Soprano · ..." (shortened to text_w with the whole line
---- in its tooltip) and Change… at x, centred on a row row_h tall at y. Returns the width it took. Change… opens the
---- analysis modal (K.analyze_change_request), or the batch modal seeded with the form when the canvas button is a
---- batch (is_batch). reason (optional): why Change… is disabled, its tooltip then.
-K.form_summary_draw = function(form, x, y, text_w, row_h, reason, is_batch)
-  local disabled = reason ~= nil
-  local P = Theme.get_palette()
-  local L = Theme.layout
-  local m = K.form_canvas_metrics()
-  local row_y = y + math.floor((row_h - m.frame_h) * 0.5)
-  local used = 0
-  if text_w > 0 then
-    local full = K.FORM_COPY.summary .. K.form_summary(form.values)
-    local shown = fit_text(ctx, full, text_w, "canvas_summary")
-    reaper.ImGui_SetCursorScreenPos(ctx, x, row_y)
-    Theme.align(ctx)
-    reaper.ImGui_TextColored(ctx, P.text_dim, shown)
-    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then Theme.tooltip(ctx, full) end
-    used = ((reaper.ImGui_CalcTextSize(ctx, shown)) or 0) + L.md
-  end
-  reaper.ImGui_SetCursorScreenPos(ctx, x + used, row_y)
-  reaper.ImGui_BeginDisabled(ctx, disabled)
-  local clicked = reaper.ImGui_Button(ctx, K.FORM_COPY.change .. "###change", m.change_w, 0)
-  reaper.ImGui_EndDisabled(ctx)
-  if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
-    Theme.tooltip(ctx, reason or K.FORM_COPY.change_tip)
-  end
-  if clicked and not disabled then
-    if is_batch then K.batch_request(nil, form) else request_confirm(K.analyze_change_request(form)) end
-  end
-  return used + m.change_w
-end
-
---- Whether the canvas shows the "Analysis Settings" form instead of notes (not analysed, no pitched note found, or an
---- analysis running that has no frames yet), and whether it is the no-notes canvas (title, hint and Re-Analyze;
---- never while analysing). Once the first slice of an analysis fills state.results the pitch line draws in.
+--- Whether the canvas shows the analysis card for the open item on its own (not analysed, no pitched note found, or
+--- an analysis running that has no frames yet), and whether it is the no-notes canvas (the card says no pitched
+--- note was found and offers Re-Analyze; never while analysing). Once the first slice of an analysis fills
+--- state.results the pitch line draws in.
 K.empty_canvas = function()
   local running = state.is_analyzing == true
   local shows = #state.results == 0 or (state.analysis_empty == true and not running)
   return shows, shows and #state.results > 0 and not running
 end
 
---- The form the empty canvas shows: the open item's (state.analysis_form), or, with no item to analyse, a form of
+--- The form the analysis card shows on its own (K.form_card_form): the open item's (state.analysis_form), or, with
+--- no item to analyse, a form of
 --- the defaults that is shown disabled with why. A batch without an open item gets a form of its own, kept here
 --- (never in state.analysis_form) until there is an open item again. While an analysis runs: a form of the values it
---- runs with (state.analysis_params: a Re-Analyze from the modal or a batch may run with others than the open
+--- runs with (state.analysis_params: a Re-Analyze from "…" or a batch may run with others than the open
 --- form's), locked with K.LOCKED_REASON. Returns the form and the reason (nil when it can be edited).
 K.canvas_form = function(has_target, is_batch)
   local params = state.is_analyzing and state.analysis_params
@@ -13652,61 +13723,8 @@ K.canvas_form = function(has_target, is_batch)
   return K.form_new(nil, nil), K.FORM_COPY.no_target
 end
 
---- The width of the Analyze button for `label`, measured in the context it is drawn in.
-K.analyze_btn_w = function(draw_ctx, label)
-  local var_count, pushed_font = Theme.push_button_preset(draw_ctx, fonts, K.ANALYZE_BTN)
-  local btn_w = (reaper.ImGui_CalcTextSize(draw_ctx, label) or 0) + K.ANALYZE_BTN.pad_x * 2
-  Theme.pop_button_preset(draw_ctx, var_count, pushed_font)
-  return btn_w
-end
-
-
---- Ask before restoring every setting of a Settings section to its DEFAULTS value. These settings are outside the
---- undo history (and are saved), so the confirm names how many change and which; the confirm is the only modal, so the
---- caller closes Settings first. Does nothing when every row already holds its default.
-K.request_settings_reset = function(section)
-  -- The rows are walked on a copy of the state: one row's reset can move another (the hop follows the block), so the
-  -- names and the count come from exactly the sequence on_confirm runs
-  local names = {}
-  local saved = {}
-  local b = K.settings_binding()
-  for k, v in pairs(state) do saved[k] = v end
-  for _, row in ipairs(section.rows) do
-    if not row.is_default(b) then
-      names[#names + 1] = row.name or row.label
-      row.reset(b)
-    end
-  end
-  for k, v in pairs(saved) do state[k] = v end
-  local n = #names
-  if n == 0 then return end
-  request_confirm({
-    id = "reset_settings_" .. section.id,
-    title = string.format("Reset %s?", section.title),
-    body_lines = {
-      string.format("This restores %d %s to %s: %s.", n, plural(n, "setting", "settings"),
-        plural(n, "its default", "their defaults"), table.concat(names, ", ")),
-      string.format("Settings are not part of the undo history: %s+Z does not bring them back.", K.MOD_LABEL),
-    },
-    confirm_label = string.format("Reset %d %s", n, plural(n, "Setting", "Settings")),
-    on_confirm = function()
-      local done = 0
-      for _, row in ipairs(section.rows) do
-        if not row.is_default(b) then
-          row.reset(b)
-          done = done + 1
-        end
-      end
-      b.commit()
-      set_status(string.format("Reset %d %s to %s (not undoable)", done, plural(done, "setting", "settings"),
-        plural(done, "its default", "their defaults")))
-    end,
-  })
-end
-
---- The line under the Item Value Defaults divider, and the values it lists, one line each.
+--- The note under the Item Value Defaults tile's label.
 K.ITEM_DEFAULTS_NOTE = "New analyses start with these, unless the item's track has a Track Default."
-K.ITEM_DEFAULTS_LINES = { { "separation", "correct_mode", "tighten" }, { "tolerance", "retune_speed", "slide_in" } }
 
 --- Settings > Restore Factory Defaults…: ask, then forget every System Default (outside the undo history). Track
 --- Defaults are not touched.
@@ -13717,11 +13735,12 @@ K.request_factory_defaults = function()
   for _, key in ipairs(K.ITEM_KEYS) do factory[key] = DEFAULTS[key] end
   request_confirm({
     id = "restore_factory_defaults",
+    undoable = false,   -- the System Default is outside the undo history
     title = "Restore the factory defaults?",
     body_lines = {
       string.format("New analyses start with: %s.", K.apply_values_line(factory, K.ITEM_KEYS)),
       "Tracks with a Track Default keep it. Items already analyzed keep their values.",
-      string.format("Not part of the undo history: %s+Z does not bring your System Default back.", K.MOD_LABEL),
+      "This can't be undone: Undo does not bring your System Default back.",
     },
     confirm_label = "Restore Factory Defaults",
     fit = true,
@@ -13745,10 +13764,632 @@ K.pop_danger = function()
   reaper.ImGui_PopStyleColor(ctx, 3)
 end
 
+-- The modals' card style (docs/design/pitch-correct-modals.md): the body on P.bg, content grouped in P.card tiles
+-- under a small upper-case label, amber notes for consequences, an accent primary at the bottom right. Script-local
+-- until the theme follow-up moves these pieces into _lib/theme.lua.
+
+--- The modals' spacing rules (docs/design/pitch-correct-modals.md, "Spacing rules (revision 2)"): one table every
+--- modal reads (Settings, Help, the confirms, the Analysis card), each value a sum of Theme.layout tokens taken from
+--- the mockups' CSS. A vertical gap is the exact space between two items (K.gap), not added to ImGui's item spacing.
+K.MODAL_SPACE = (function()
+  local L = Theme.layout
+  return {
+    body_pad = L.lg,               -- the modal's WindowPadding (12 px)
+    tile_pad_x = L.lg,             -- a tile's padding: 12 px at the sides ...
+    tile_pad_y = L.lg,             -- ... and above and below (the user's second review: 8 px was too tight)
+    tile_gap = L.sm + L.xs,        -- between tiles, both directions (6 px)
+    label_gap = L.md,              -- a tile's label -> its first content line (8 px)
+    note_after = L.md,             -- a tile's note under its label -> the content (8 px)
+    row_gap = L.sm,                -- between form rows (+ the frame height: the row pitch)
+    control_gap = L.md + L.xs,     -- label column -> control, and control -> its \xE2\x86\xBA (10 px)
+    check_gap = L.sm + L.xs,       -- a form -> the checkbox under it (7 px in the mockup)
+    disc_gap = L.md,               -- a form -> the disclosure under it (8 px)
+    line_gap = L.sm,               -- wrapped body text: extra space between its lines (line-height 1.35)
+    para_line_gap = L.sm + L.xs,   -- How it works: extra space between a paragraph's lines (line-height 1.55)
+    para_gap = L.md + L.xs,        -- ... and after a paragraph (10 px)
+    block_gap = L.md,              -- between the blocks of a modal's body (warning, text, a tile) (8 px)
+    note_gap = L.md + L.xs,        -- before an amber note (10 px)
+    mark_gap = L.sm + L.xs,        -- an amber note's "!" -> its text (7 px in the mockup)
+    key_row_gap = L.sm,            -- Shortcuts: between rows (5 px in the mockup) ...
+    key_desc_gap = L.lg + L.xs,    -- ... and key -> description (14 px)
+    cap_pad_x = L.sm + L.xs,       -- a keycap's padding: 6 px at the sides ...
+    cap_pad_y = L.xs,              -- ... 2 px above and below (the mockup's 1 px and its 2 px bottom edge)
+    cap_gap = L.xs,                -- between keycaps (the mockup's 3 px), a dim "+" / "/" between them
+    cap_edge = L.xs,               -- a keycap's darker bottom edge
+    tab_pad = L.xs,                -- the tab strip's inset and the gap between its tabs (2 px)
+    tabs_gap = L.md,               -- tabs / filter -> the next element (8 px)
+    head_gap = L.lg,               -- the Analysis card: its step line -> the tiles, tiles -> keyboard (12 px)
+    chip_pad_x = L.sm + L.xs,      -- a key chip's side padding (7 px in the mockup)
+    col_gap = L.md + L.xs,         -- the BY TRACK columns (10 px) ...
+    track_row_gap = L.sm,          -- ... and its rows (4 px)
+    scope_gap = L.md,              -- a danger button -> its dim scope text (8 px) ...
+    pair_gap = L.xl + L.xs,        -- ... and between the two button + scope pairs (18 px)
+    footer_gap = L.lg,             -- the gap above the footer's buttons (12 px)
+    btn_pad_x = L.lg,              -- footer buttons: 4 x 12 px padding (4 px is the theme's FramePadding y)
+    btn_gap = L.sm + L.xs,         -- between footer buttons (6 px)
+  }
+end)()
+
+--- The next item `g` pixels under the last one, exactly: ImGui's item spacing (already under the cursor) is taken
+--- back. Call between two items, never as the last thing in a window or group.
+K.gap = function(g)
+  local _, sp = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+  reaper.ImGui_SetCursorPosY(ctx, (reaper.ImGui_GetCursorPosY(ctx) or 0) - (sp or 0) + g)
+end
+
+--- Pure: `text` broken into lines at most max_w wide, at spaces; "\n" is a hard break (an empty line stays). A word
+--- wider than max_w is broken between its characters (UTF-8 aware), at least one character a line. measure(s) gives
+--- the width of s. Returns { { text, s = its first byte in `text` }, ... } (at least one line).
+K.wrap_split = function(text, max_w, measure)
+  local lines = {}
+  local start = 1
+  while true do
+    local nl = text:find("\n", start, true)
+    local seg_end = nl and (nl - 1) or #text
+    local current, current_s = nil, nil
+    local function push(s, at) lines[#lines + 1] = { text = s, s = at } end
+    for at, word in text:sub(start, seg_end):gmatch("()(%S+)") do
+      local abs = start + at - 1
+      local candidate = current and (current .. " " .. word) or word
+      if measure(candidate) <= max_w then
+        current, current_s = candidate, current_s or abs
+      else
+        if current then push(current, current_s) end
+        if measure(word) <= max_w then
+          current, current_s = word, abs
+        else
+          -- A word wider than a line: as many characters as fit on each line
+          local piece, piece_s = "", abs
+          local offset = 0
+          for ch in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+            if piece ~= "" and measure(piece .. ch) > max_w then
+              push(piece, piece_s)
+              piece, piece_s = "", abs + offset
+            end
+            piece = piece .. ch
+            offset = offset + #ch
+          end
+          current, current_s = piece, piece_s
+        end
+      end
+    end
+    push(current or "", current_s or start)
+    if not nl then break end
+    start = nl + 1
+  end
+  return lines
+end
+
+--- The lines of `text` wrapped to `w` in `font` (nil: the font pushed now), kept per text, width and font size (the
+--- modals ask every frame).
+K.text_wrap_lines = function(text, w, font)
+  local pushed = font and Theme.push_font(ctx, font) or nil
+  local key = text .. "\0" .. math.floor(w) .. "\0" .. tostring(reaper.ImGui_GetFontSize(ctx) or 0)
+  K.text_wrap_cache = K.text_wrap_cache or {}
+  local lines = K.text_wrap_cache[key]
+  if not lines then
+    lines = K.wrap_split(text, math.max(w, 1), function(s) return (reaper.ImGui_CalcTextSize(ctx, s)) or 0 end)
+    K.text_wrap_n = (K.text_wrap_n or 0) + 1
+    if K.text_wrap_n > 256 then K.text_wrap_cache, K.text_wrap_n = {}, 1 end
+    K.text_wrap_cache[key] = lines
+  end
+  if pushed then Theme.pop_font(ctx, pushed) end
+  return lines
+end
+
+--- The height `text` takes drawn by K.text_wrap with the same arguments.
+K.text_wrap_h = function(text, w, line_gap, font)
+  local pushed = font and Theme.push_font(ctx, font) or nil
+  local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  if pushed then Theme.pop_font(ctx, pushed) end
+  local n = #K.text_wrap_lines(text, w, font)
+  return n * line_h + (n - 1) * line_gap
+end
+
+--- `text` word-wrapped to `w` pixels in colour `col` and `font` (nil: the font pushed now), line_gap pixels between
+--- its lines (ImGui has no line height: TextWrapped's lines touch). One group, so it is one item for a tooltip, and
+--- its lines start where the first one does (after a SameLine too). Returns the lines (K.text_wrap_lines).
+K.text_wrap = function(text, w, line_gap, col, font)
+  local lines = K.text_wrap_lines(text, w, font)
+  local pushed = font and Theme.push_font(ctx, font) or nil
+  reaper.ImGui_BeginGroup(ctx)
+  for i, line in ipairs(lines) do
+    if i > 1 then K.gap(line_gap) end
+    reaper.ImGui_TextColored(ctx, col, line.text)
+  end
+  reaper.ImGui_EndGroup(ctx)
+  if pushed then Theme.pop_font(ctx, pushed) end
+  return lines
+end
+
+-- Inside a tile (K.tile_begin .. K.tile_end): how many are open now. K.combo draws the flat combo while it is above 0
+K.tile_depth = 0
+-- Each tile's height without its min_h, as measured last frame (by id): Settings levels the tiles of one row with it
+K.tile_h = {}
+
+--- A combo (Theme.combo's arguments and opts: w, placeholder, get_label, tooltip, disabled). Inside a tile it is flat
+--- on the well (the faces K.tile_begin pushes) with no arrow square, a small dim \xE2\x96\xBE at the right inside its frame
+--- (the mockup's combo); elsewhere it is Theme.combo. Returns the chosen 1-based index and whether one was clicked.
+K.combo = function(id, items, selected_idx, opts)
+  opts = opts or {}
+  if K.tile_depth <= 0 then return Theme.combo(ctx, id, items, selected_idx, opts) end
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  items = items or {}
+  selected_idx = selected_idx or 0
+  local function label_of(item, i)
+    if opts.get_label then return opts.get_label(item, i) end
+    if type(item) == "table" then return item.name or item.label or item.title or tostring(item) end
+    return tostring(item)
+  end
+  if opts.disabled then reaper.ImGui_BeginDisabled(ctx) end
+  local w = opts.w or (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or L.md
+  local caret_hs = L.sm + L.xs   -- the \xE2\x96\xBE's half size: Theme.icons.tri_down draws it 1.4 x hs wide (about 8 px)
+  local preview = opts.placeholder or "-- Select --"
+  if selected_idx > 0 and selected_idx <= #items then preview = label_of(items[selected_idx], selected_idx) end
+  -- The preview shortened so it never runs under the \xE2\x96\xBE
+  local shown = fit_text(ctx, preview, math.max(w - pad_x * 2 - caret_hs * 2 - L.md, 1), "tile_combo")
+  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+  local frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  reaper.ImGui_SetNextItemWidth(ctx, w)
+  local new_idx, changed = selected_idx, false
+  local open = reaper.ImGui_BeginCombo(ctx, id, shown, reaper.ImGui_ComboFlags_NoArrowButton())
+  if dl and x and y then
+    -- On the window's list after the frame (the popup, when open, has its own); faded with the disabled alpha
+    local col = reaper.ImGui_GetColorEx(ctx, P.text_dim) or P.text_dim
+    Theme.icons.tri_down(dl, x + w - pad_x - caret_hs, y + frame_h * 0.5, caret_hs, col)
+  end
+  if open then
+    for i, item in ipairs(items) do
+      local is_sel = selected_idx == i
+      if Theme.selectable(ctx, label_of(item, i) .. "##item_" .. i, is_sel) then
+        new_idx, changed = i, true
+      end
+      if is_sel then reaper.ImGui_SetItemDefaultFocus(ctx) end
+    end
+    reaper.ImGui_EndCombo(ctx)
+  end
+  if opts.disabled then reaper.ImGui_EndDisabled(ctx) end
+  local tip = opts.tooltip
+  if not tip and shown ~= preview then tip = preview end
+  if tip and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()
+      | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+    Theme.tooltip(ctx, tip)
+  end
+  return new_idx, changed
+end
+
+--- Begin a modal in the card style: the body on P.bg and K.MODAL_SPACE.body_pad around it, both taken by Begin and
+--- popped at once (combos, tooltips and child windows keep their own). Returns BeginPopupModal's visible, open.
+K.begin_modal = function(name, p_open, flags)
+  local S = K.MODAL_SPACE
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_PopupBg(), Theme.get_palette().bg)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), S.body_pad, S.body_pad)
+  local visible, open = reaper.ImGui_BeginPopupModal(ctx, name, p_open, flags)
+  reaper.ImGui_PopStyleVar(ctx, 1)
+  reaper.ImGui_PopStyleColor(ctx, 1)
+  return visible, open
+end
+
+--- The width of a footer button labelled `label` (K.MODAL_SPACE.btn_pad_x at each side).
+K.footer_btn_w = function(label)
+  return ((reaper.ImGui_CalcTextSize(ctx, label)) or 0) + K.MODAL_SPACE.btn_pad_x * 2
+end
+
+--- Begin a tile: a P.card rect (L.rounding; K.MODAL_SPACE padding) behind what is drawn until K.tile_end(t). The
+--- content goes on channel 1 of a draw-list splitter and the rect on channel 0 once its height is known, so it sits
+--- behind; the content is held to the tile's inner width by a one-column table (headers and right-aligned items stay
+--- inside the padding), and it works inside a child window that scrolls. opts (optional): w (default: the width
+--- left), label (drawn upper-case, small and dim, K.MODAL_SPACE.label_gap above the content), note (dim,
+--- right-aligned in the label row), danger (a P.red left edge and a red-tinted label), min_h (the tile is at least
+--- this tall: the tiles of one row level), pad_y (the padding above and below). Inside a tile the frames and plain
+--- buttons take the well faces (P.well, hover P.hover) so combos, inputs and buttons read on P.card, and K.combo is
+--- flat. Returns t: t.open is false when the table did not begin (draw the content only when it is true); t.inner_w
+--- is the content width. `id` is unique to the tile and the window it is drawn in. Pair every K.tile_begin with
+--- K.tile_end.
+K.tile_begin = function(id, opts)
+  opts = opts or {}
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local avail_w = reaper.ImGui_GetContentRegionAvail(ctx) or 0
+  local w = math.max(opts.w or avail_w, S.tile_pad_x * 2 + 1)
+  local x0, y0 = reaper.ImGui_GetCursorScreenPos(ctx)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local t = { id = id, x0 = x0 or 0, y0 = y0 or 0, w = w, inner_w = w - S.tile_pad_x * 2,
+    danger = opts.danger == true, dl = dl, open = false, min_h = opts.min_h, pad_y = opts.pad_y or S.tile_pad_y }
+  K.tile_depth = K.tile_depth + 1
+  -- One splitter per tile, kept while it stays valid. `id` names one tile of one window (a confirm's tiles carry
+  -- the confirm's id, as its popup does), so the splitter is always used with the draw list it was made with. The
+  -- key carries the window too: the same tile drawn in another window (the analysis form, now on the canvas
+  -- card) gets a splitter of its own (a splitter cannot be used over two windows)
+  K.tile_splitters = K.tile_splitters or {}
+  local key = id .. "@" .. tostring(dl)
+  local splitter = K.tile_splitters[key]
+  -- Inside the canvas analysis card (K.form_card_drawing) ReaImGui refuses the splitter ("cannot use
+  -- DrawListSplitter over multiple windows") and a refused call leaves the context broken even under pcall: there
+  -- the tile draws its background first, at its height of the last frame (behind the content, as the splitter's
+  -- channel 0 would put it; a tile that grows catches up a frame later)
+  local use_splitter = dl and not K.form_card_drawing
+  if use_splitter and not (splitter and reaper.ImGui_ValidatePtr(splitter, "ImGui_DrawListSplitter*")) then
+    splitter = reaper.ImGui_CreateDrawListSplitter(dl)
+    K.tile_splitters[key] = splitter
+  end
+  t.splitter = use_splitter and splitter or nil
+  if t.splitter then
+    reaper.ImGui_DrawListSplitter_Split(t.splitter, 2)
+    reaper.ImGui_DrawListSplitter_SetCurrentChannel(t.splitter, 1)
+  end
+  if dl and not t.splitter then
+    local h = math.max(K.tile_h[id] or 0, opts.min_h or 0)
+    if h > 0 then
+      local L0 = Theme.layout
+      reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + w, t.y0 + h, P.card, L0.rounding)
+      if t.danger then
+        reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + L0.xs, t.y0 + h, P.red, L0.rounding,
+          reaper.ImGui_DrawFlags_RoundCornersLeft())
+      end
+    end
+  end
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), P.well)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.hover)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(), P.well_a)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), P.well)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), P.hover)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(), P.well_a)
+  -- The table takes its cell padding at BeginTable: it is the tile's padding
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding(), S.tile_pad_x, opts.pad_y or S.tile_pad_y)
+  local flags = reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_PadOuterX()
+  t.open = reaper.ImGui_BeginTable(ctx, "##tile_" .. id, 1, flags, w, 0) == true
+  reaper.ImGui_PopStyleVar(ctx, 1)
+  if t.open then
+    reaper.ImGui_TableSetupColumn(ctx, "##tile_col", reaper.ImGui_TableColumnFlags_WidthFixed(), t.inner_w)
+    reaper.ImGui_TableNextRow(ctx)
+    reaper.ImGui_TableSetColumnIndex(ctx, 0)
+    -- The first line exactly t.pad_y under the tile's top, as the bottom (K.tile_end)
+    local cx, cy = reaper.ImGui_GetCursorScreenPos(ctx)
+    if cx and cy and cy ~= t.y0 + t.pad_y then reaper.ImGui_SetCursorScreenPos(ctx, cx, t.y0 + t.pad_y) end
+    if opts.label then
+      local pushed = Theme.push_font(ctx, fonts.small)
+      local note_w = opts.note and ((reaper.ImGui_CalcTextSize(ctx, opts.note)) or 0) or 0
+      local room = t.inner_w - (note_w > 0 and note_w + L.sm or 0)
+      local label = fit_text(ctx, string.upper(opts.label), room, "tile_label")
+      local start_x = reaper.ImGui_GetCursorPosX(ctx) or 0
+      reaper.ImGui_TextColored(ctx, t.danger and P.red_l or P.text_dim, label)
+      if label ~= string.upper(opts.label) and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(ctx, opts.label)
+      end
+      if opts.note then
+        reaper.ImGui_SameLine(ctx, 0, L.sm)
+        reaper.ImGui_SetCursorPosX(ctx, start_x + t.inner_w - note_w)
+        reaper.ImGui_TextColored(ctx, P.text_dim, opts.note)
+      end
+      if pushed then Theme.pop_font(ctx, pushed) end
+      if opts.info then
+        -- What the tile is for, one hover away (the label row stays one line)
+        reaper.ImGui_SameLine(ctx, 0, L.sm)
+        Theme.icon_btn(ctx, "tile_info_" .. id, Theme.icons.info, { preset = L.icon_sm, color = P.text_dim,
+          tooltip = opts.info })
+      end
+      K.gap(S.label_gap)
+    end
+  end
+  return t
+end
+
+--- End the tile `t` (K.tile_begin): the rect behind its content (and the danger edge, at least t.min_h tall), then
+--- the splitter merged. Its own height is kept in K.tile_h for the next frame.
+K.tile_end = function(t)
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local y1 = t.y0
+  if t.open then
+    -- The bottom is the content's end (the cursor sits one item spacing under the tallest item of the last line)
+    -- plus the tile's padding: the table's own row padding below its last line is not reliable
+    local _, cur_y = reaper.ImGui_GetCursorScreenPos(ctx)
+    local _, spacing_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+    reaper.ImGui_EndTable(ctx)
+    y1 = (cur_y or t.y0) - (spacing_y or 0) + t.pad_y
+    reaper.ImGui_SetCursorScreenPos(ctx, t.x0, y1)
+    reaper.ImGui_Dummy(ctx, t.w, 0)   -- the layout's bottom is the tile's
+  end
+  reaper.ImGui_PopStyleColor(ctx, 6)
+  K.tile_depth = math.max(0, K.tile_depth - 1)
+  K.tile_h[t.id] = y1 - t.y0
+  if t.min_h and t.y0 + t.min_h > y1 then
+    -- Taller than its content (a row's tallest): the layout is told with an empty item at the new bottom
+    y1 = t.y0 + t.min_h
+    reaper.ImGui_SetCursorScreenPos(ctx, t.x0, y1)
+    reaper.ImGui_Dummy(ctx, 0, 0)
+  end
+  if t.splitter then
+    reaper.ImGui_DrawListSplitter_SetCurrentChannel(t.splitter, 0)
+    reaper.ImGui_DrawList_AddRectFilled(t.dl, t.x0, t.y0, t.x0 + t.w, y1, P.card, L.rounding)
+    if t.danger then
+      reaper.ImGui_DrawList_AddRectFilled(t.dl, t.x0, t.y0, t.x0 + L.xs, y1, P.red, L.rounding,
+        reaper.ImGui_DrawFlags_RoundCornersLeft())
+    end
+    reaper.ImGui_DrawListSplitter_Merge(t.splitter)
+  end
+end
+
+-- The reset icon's shape, as shares of its half size: the arc's radius and stroke, the arrowhead's length and half
+-- width (and the thinnest stroke, in pixels); the arc's sweep in radians (about 300 degrees, open at the top left)
+K.RESET_ICON = { r = 0.8, stroke = 0.28, min_stroke = 1.5, head = 0.6, head_w = 0.45, sweep = math.pi * 5 / 3 }
+
+--- \xE2\x86\xBA Reset: an arc of about 300 degrees with an arrowhead at its top end pointing counter-clockwise. The signature of
+--- the Theme.icons.* ones (draw list, centre, half size, colour), for Theme.icon_btn.
+K.icon_reset = function(dl, cx, cy, hs, col)
+  local g = K.RESET_ICON
+  local r = hs * g.r
+  local a0 = -math.pi * 0.5   -- the top
+  reaper.ImGui_DrawList_PathClear(dl)
+  reaper.ImGui_DrawList_PathArcTo(dl, cx, cy, r, a0, a0 + g.sweep)
+  reaper.ImGui_DrawList_PathStroke(dl, col, 0, math.max(g.min_stroke, hs * g.stroke))
+  -- The arrowhead at the arc's start, along the tangent the other way (counter-clockwise on screen)
+  local px, py = cx + r * math.cos(a0), cy + r * math.sin(a0)
+  local dx, dy = math.sin(a0), -math.cos(a0)    -- tangent toward decreasing angle
+  local nx, ny = math.cos(a0), math.sin(a0)     -- outward
+  local len, half = hs * g.head, hs * g.head_w
+  reaper.ImGui_DrawList_AddTriangleFilled(dl, px + dx * len, py + dy * len,
+    px + nx * half, py + ny * half, px - nx * half, py - ny * half, col)
+end
+
+--- An amber note: a bold "!" in P.yellow, then `text` wrapped in P.text_dim (K.text_wrap: its next lines under the
+--- text, not the "!"), `w` wide in all (default: the width left).
+K.amber_note = function(text, w)
+  local P = Theme.get_palette()
+  local S = K.MODAL_SPACE
+  w = w or (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  local pushed = Theme.push_font(ctx, fonts.default_bold)
+  local mark_w = (reaper.ImGui_CalcTextSize(ctx, "!")) or 0
+  reaper.ImGui_TextColored(ctx, P.yellow, "!")
+  if pushed then Theme.pop_font(ctx, pushed) end
+  reaper.ImGui_SameLine(ctx, 0, S.mark_gap)
+  K.text_wrap(text, math.max(w - mark_w - S.mark_gap, 1), S.line_gap, P.text_dim)
+end
+
+--- The height K.amber_note(text, w) takes.
+K.amber_note_h = function(text, w)
+  local pushed = Theme.push_font(ctx, fonts.default_bold)
+  local mark_w = (reaper.ImGui_CalcTextSize(ctx, "!")) or 0
+  if pushed then Theme.pop_font(ctx, pushed) end
+  local S = K.MODAL_SPACE
+  return K.text_wrap_h(text, math.max(w - mark_w - S.mark_gap, 1), S.line_gap)
+end
+
+--- A modal's primary button: the solid accent face (Theme.toggle_button's "on" look), as the Analysis card's Done.
+--- Returns true when it was clicked.
+K.primary_button = function(id, label, w)
+  return Theme.toggle_button(ctx, id, label, true, { w = w })
+end
+
+--- The red ! disc and the one-line warning (bold) of a destructive confirm that cannot be undone, on one row.
+K.confirm_warning_draw = function()
+  local P = Theme.get_palette()
+  local S = K.MODAL_SPACE
+  local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+  local avail_w = (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  local hs = line_h * 0.5
+  reaper.ImGui_Dummy(ctx, line_h, line_h)
+  reaper.ImGui_SameLine(ctx, 0, S.block_gap)
+  K.text_wrap(K.CONFIRM_NO_UNDO, math.max(avail_w - line_h - S.block_gap, 1), S.line_gap,
+    P.text, fonts.default_bold)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  if x and y and dl then
+    local cx, cy = x + hs, y + hs
+    reaper.ImGui_DrawList_AddCircleFilled(dl, cx, cy, hs, P.red)
+    local pushed = Theme.push_font(ctx, fonts.default_bold)
+    local gw = (reaper.ImGui_CalcTextSize(ctx, "!")) or 0
+    reaper.ImGui_DrawList_AddText(dl, cx - gw * 0.5, y, Theme.label_on(P.red), "!")
+    if pushed then Theme.pop_font(ctx, pushed) end
+  end
+end
+
+--- A disclosure inside a tile, drawn flat: "\xE2\x96\xB8 Advanced" in P.text_dim with no frame or border, the header faces
+--- transparent and P.hover under the pointer (a framed CollapsingHeader reads as a box inside the box). label: "Text##id" (the
+--- id after ## is fixed, the open state kept by ImGui under it). opts (optional): action_fn (draws a right-aligned
+--- item on the disclosure's row, action_w x action_h, margin: L.sm). Returns true while it is open.
+K.disclosure = function(label, opts)
+  opts = opts or {}
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local visible = label:match("^(.-)##") or label
+  local id = "disc_" .. (label:match("##(.+)$") or label)
+  local flags = reaper.ImGui_TreeNodeFlags_NoTreePushOnOpen() | reaper.ImGui_TreeNodeFlags_SpanAvailWidth()
+    | reaper.ImGui_TreeNodeFlags_FramePadding()
+  if opts.action_fn then flags = flags | reaper.ImGui_TreeNodeFlags_AllowOverlap() end
+  local cur_y = reaper.ImGui_GetCursorPosY(ctx) or 0
+  local frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), P.hover & 0xFFFFFF00)   -- P.hover, fully transparent
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), P.hover)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), P.hover)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), P.text_dim)   -- the mockup's dim disclosure
+  -- Its arrow flush with the content above it: no frame padding at the left (the row keeps its height)
+  local _, pad_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(), 0, pad_y or L.sm)
+  local open = reaper.ImGui_TreeNodeEx(ctx, id, visible, flags) == true
+  reaper.ImGui_PopStyleVar(ctx, 1)
+  reaper.ImGui_PopStyleColor(ctx, 4)
+  if opts.action_fn then
+    local next_y = reaper.ImGui_GetCursorPosY(ctx) or 0
+    local w, h = opts.action_w or frame_h, opts.action_h or frame_h
+    reaper.ImGui_SameLine(ctx, 0, 0)
+    Theme.right_align(ctx, w, L.sm)
+    reaper.ImGui_SetCursorPosY(ctx, cur_y + math.floor((frame_h - h) * 0.5))
+    opts.action_fn()
+    reaper.ImGui_SetCursorPosY(ctx, next_y)
+  end
+  return open
+end
+
+--- A checkbox's box is as tall as a frame: around a checkbox in a modal, a slim frame padding keeps it near the text
+--- height (the user: the frame-tall boxes were too big). Pair K.small_check_push() with K.small_check_pop().
+K.small_check_push = function()
+  local L = Theme.layout
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(), L.sm, L.xs * 0.5)
+end
+K.small_check_pop = function()
+  reaper.ImGui_PopStyleVar(ctx, 1)
+end
+
+K.CONFIRM_NO_UNDO = "This can't be undone."
+-- The label of a confirm's list tile (request_confirm's `list`: the items the action replaces)
+K.CONFIRM_LIST_LABEL = "Items"
+
+--- Settings > Item Value Defaults: the fields, two per row (label | field | label | field), by BAR_VALUE_BY_ID id.
+K.ITEM_DEFAULTS_GRID = { { "sep", "mode" }, { "tight", "tol" }, { "strength", "slide" } }
+K.ITEM_DEFAULT_TIP = "Drag to change, %s-drag for fine steps. %s-click to type a value, double-click for the factory value."
+K.ITEM_DEFAULTS_DIFFER = { "%d value differs", "%d values differ" }
+-- The value of an Item Value Defaults field while its drag moves ({ key, v }, stored units): shown in the field,
+-- saved only once the drag is released (HI4)
+K.item_default_edit = nil
+-- Below this many pixels of width inside the Settings modal its tiles stack in one column
+K.SETTINGS_TWO_COLUMN_MIN = 600
+
+--- A tile's note: small dim text under its label, wrapped to `w` (default: the width left).
+K.tile_note = function(text, w)
+  w = w or (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  K.text_wrap(text, math.max(w, 1), K.MODAL_SPACE.line_gap, Theme.get_palette().text_dim)
+end
+
+--- The accent left edge of a changed value, on the item just drawn (a group around its control).
+K.changed_edge = function()
+  local x1, y1 = reaper.ImGui_GetItemRectMin(ctx)
+  local _, y2 = reaper.ImGui_GetItemRectMax(ctx)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  if x1 and y1 and y2 and dl then
+    local L = Theme.layout
+    reaper.ImGui_DrawList_AddRectFilled(dl, x1, y1, x1 + L.xs, y2, Theme.get_palette().accent, L.rounding,
+      reaper.ImGui_DrawFlags_RoundCornersLeft())
+  end
+end
+
+--- One field of Settings > Item Value Defaults (`id`: a BAR_VALUE_BY_ID id, or "mode"), `w` wide. Numbers are a
+--- param_drag in the top bar's units (HC2 / HC3: Cmd-drag fine, Cmd-click to type, double-click the factory value),
+--- Mode a combo; each edit is saved once it is done (K.sys_default_write), and a value that differs from the factory
+--- one gets the accent left edge.
+K.item_default_field = function(id, w)
+  if id == "mode" then
+    local key = "correct_mode"
+    reaper.ImGui_BeginGroup(ctx)
+    local idx, changed = K.combo("##sysdef_mode", K.MODES, math.floor(K.sys_default_value(key)) + 1,
+      { w = w, tooltip = K.MODE_TIP })
+    reaper.ImGui_EndGroup(ctx)
+    if changed and K.MODES[idx] then K.sys_default_write(key, idx - 1) end
+    if K.sys_default_differs(key) then K.changed_edge() end
+    return
+  end
+  local spec = K.BAR_VALUE_BY_ID and K.BAR_VALUE_BY_ID[id]
+  if not spec then return end
+  local key = spec.key
+  local edit = K.item_default_edit
+  local stored = (edit and edit.key == key) and edit.v or K.sys_default_value(key)
+  local fmt = spec.num .. spec.unit:gsub("%%", "%%%%")
+  reaper.ImGui_BeginGroup(ctx)
+  reaper.ImGui_SetNextItemWidth(ctx, w)
+  local changed, v, committed, reset, cancelled = param_drag(ctx, "sysdef_" .. id, nil, stored * spec.scale,
+    spec.lo, spec.hi, fmt)
+  if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) and not K.drag_hot.active then
+    Theme.tooltip(ctx, string.format(K.ITEM_DEFAULT_TIP, K.MOD_LABEL, K.MOD_LABEL))
+  end
+  local active = K.drag_hot.active
+  reaper.ImGui_EndGroup(ctx)
+  if cancelled then
+    K.item_default_edit = nil   -- Esc during the drag: nothing was saved, the field shows the saved value again
+  elseif reset then
+    K.item_default_edit = nil
+    K.sys_default_write(key, DEFAULTS[key])
+  else
+    if changed then K.item_default_edit = { key = key, v = v / spec.scale } end
+    edit = K.item_default_edit
+    if committed then
+      if edit and edit.key == key then K.sys_default_write(key, edit.v) end
+      K.item_default_edit = nil
+    elseif edit and edit.key == key and not active then
+      K.item_default_edit = nil   -- the edit ended without a commit
+    end
+  end
+  if K.sys_default_differs(key) then K.changed_edge() end
+end
+
+--- A quiet button (the mockup's outlined one: no face until hovered, a P.btn_h outline), `w` wide. Returns true
+--- when it was clicked.
+K.quiet_button = function(label, w)
+  local P = Theme.get_palette()
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), P.hover & 0xFFFFFF00)   -- P.hover, fully transparent
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), P.hover)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(), P.well_a)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), P.btn_h)
+  local clicked = reaper.ImGui_Button(ctx, label, w, 0)
+  reaper.ImGui_PopStyleColor(ctx, 4)
+  return clicked
+end
+
+--- Settings > Item Value Defaults, inside its tile (`inner_w` wide): two label | field pairs a row (the mockup's grid:
+--- K.MODAL_SPACE.control_gap between label and field, key_desc_gap between the pairs), every field one width (the
+--- widest value or the Mode combo, held to the tile), then Restore Factory Defaults… (quiet) with how many values
+--- differ (or that none does) in small dim text. Returns true when Restore was clicked.
+K.item_defaults_draw = function(inner_w)
+  local P = Theme.get_palette()
+  local S = K.MODAL_SPACE
+  local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+  local function label_of(id)
+    local spec = K.BAR_VALUE_BY_ID and K.BAR_VALUE_BY_ID[id]
+    return id == "mode" and "Mode" or (spec and spec.label or "")
+  end
+  local label_w = { 0, 0 }
+  for _, pair in ipairs(K.ITEM_DEFAULTS_GRID) do
+    for i, id in ipairs(pair) do label_w[i] = math.max(label_w[i], text_w(label_of(id))) end
+  end
+  -- The mockup's grid: label, field, a 14 px gap (key_desc_gap) between the pairs, label, field. The fields share
+  -- the rest of the tile, so the right column ends at the tile's padding like the other tiles' controls (the user)
+  local fixed = label_w[1] + label_w[2] + S.control_gap * 2 + S.key_desc_gap
+  local field_w = math.max(1, math.floor((inner_w - fixed) / 2))
+  local x0 = reaper.ImGui_GetCursorPosX(ctx) or 0
+  local cols = { x0, x0 + label_w[1] + S.control_gap }
+  cols[3] = cols[2] + field_w + S.key_desc_gap
+  cols[4] = cols[3] + label_w[2] + S.control_gap
+  for r, pair in ipairs(K.ITEM_DEFAULTS_GRID) do
+    if r > 1 then K.gap(S.row_gap) end
+    for i, id in ipairs(pair) do
+      if i > 1 then reaper.ImGui_SameLine(ctx, 0, 0) end
+      reaper.ImGui_SetCursorPosX(ctx, cols[(i - 1) * 2 + 1])
+      Theme.align(ctx)
+      reaper.ImGui_TextColored(ctx, P.text_dim, label_of(id))
+      reaper.ImGui_SameLine(ctx, 0, 0)
+      reaper.ImGui_SetCursorPosX(ctx, cols[(i - 1) * 2 + 2])
+      K.item_default_field(id, field_w)
+    end
+  end
+  K.gap(S.note_gap)
+  local n = K.sys_defaults_changed()
+  local factory_text = "Restore Factory Defaults\xE2\x80\xA6"
+  reaper.ImGui_BeginDisabled(ctx, n == 0)
+  local clicked = K.quiet_button(factory_text .. "###restore_factory", K.footer_btn_w(factory_text))
+  reaper.ImGui_EndDisabled(ctx)
+  if n > 0 and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+    Theme.tooltip(ctx, "New analyses start at the factory values again (tracks with a Track Default keep it)")
+  end
+  if n > 0 then   -- at the factory values the disabled button says enough (the user)
+    reaper.ImGui_SameLine(ctx, 0, S.scope_gap)
+    local pushed = Theme.push_font(ctx, fonts.small)
+    Theme.align(ctx)
+    reaper.ImGui_TextColored(ctx, P.text_dim, string.format(K.ITEM_DEFAULTS_DIFFER[n == 1 and 1 or 2], n))
+    if pushed then Theme.pop_font(ctx, pushed) end
+  end
+  return clicked and n > 0
+end
+
 --- A checkbox for a canvas layer (state[key]: the Layers menu and Settings > Diagnostics). The change is saved at once:
 --- a click is a whole edit, so it is one write.
 K.layer_checkbox = function(label, key)
+  K.small_check_push()
   local changed, on = reaper.ImGui_Checkbox(ctx, label, state[key])
+  K.small_check_pop()
   if changed then
     state[key] = on
     K.save_settings("layers")
@@ -13768,286 +14409,467 @@ function K.fit_modal(modal_ctx, host_w, host_h)
   return max_w, max_h
 end
 
+--- Settings > Appearance & Options: the two label-left rows (K.form_rows_draw with no_reset: the theme's own
+--- settings have no default to go back to here). Theme Mode is Theme.settings_widget's combo with its items and setter
+--- (the widget draws its label on the right); Note Action Bar sizes the note action bar.
+K.APPEARANCE_SECTION = { id = "appearance", rows = {
+  { id = "theme_mode", label = "Theme Mode", is_default = function() return true end, reset = function() end,
+    draw = function(w)
+      local modes = { Theme.MODE_FANCY, Theme.MODE_MATCH }
+      local current = Theme.get_mode() == Theme.MODE_MATCH and 2 or 1
+      local idx, changed = K.combo("##theme_mode", Theme.mode_labels, current, { w = w })
+      if changed and idx ~= current and modes[idx] then
+        Theme.set_mode(modes[idx])
+        Theme.invalidate_palette()
+      end
+    end },
+  { id = "note_bar_size", label = "Note Action Bar", is_default = function() return true end, reset = function() end,
+    draw = function(w)
+      local idx, changed = K.combo("##note_bar_size", K.NOTE_BAR_SIZES, state.note_bar_size, { w = w,
+        tooltip = "Size of the Snap, Quantize, Split and Merge buttons under the selected note" })
+      if changed then
+        state.note_bar_size = idx
+        K.save_settings("appearance")
+      end
+    end },
+} }
+-- The dim scope text after each Clear & Wipe button (docs/design/pitch-correct-modals.md, revision 2)
+-- Settings > Clear Data: its sentence and its two buttons (each opens a confirm)
+K.CLEAR_DATA_TITLE = "Clear Data"
+K.CLEAR_DATA_NOTE = "Removes the analysis and pitch correction, from the open item or from every item in Pitched Items."
+K.CLEAR_ITEM_LABEL, K.CLEAR_ALL_LABEL = "Clear This Item", "Clear All Items"
+
+--- Settings & Audio Engine (docs/design/pitch-correct-modals.md): L.modal_xl wide (capped to the window by
+--- K.fit_modal), tiles in two columns (Pitch shift engine | Appearance & options, Analysis defaults | Item value
+--- defaults; one column below K.SETTINGS_TWO_COLUMN_MIN), the tiles of a row equally tall, then Diagnostics and the
+--- Clear & wipe danger tile at full width, and Close (the accent primary) at the right. Spacing: K.MODAL_SPACE.
+--- Every form row is label | control | \xE2\x86\xBA; Restore Factory Defaults is the way back for the item values.
 local function draw_settings_modal()
   local P = Theme.get_palette()
   local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local popup = "Settings & Audio Engine##settings_modal"
 
   if show_settings_modal then
-    reaper.ImGui_OpenPopup(ctx, "Settings & Audio Engine##settings_modal")
+    reaper.ImGui_OpenPopup(ctx, popup)
     show_settings_modal = false
   end
 
-  -- The modal is AlwaysAutoResize: its content decides the size, the preset only centres it
-  Theme.center_next_window(ctx, L.modal_md.w, L.modal_md.h, reaper.ImGui_Cond_Appearing())
-  K.fit_modal(ctx)
-  Theme.modal_scrim(ctx, "Settings & Audio Engine##settings_modal")
-  local visible, open = reaper.ImGui_BeginPopupModal(ctx, "Settings & Audio Engine##settings_modal", true, reaper.ImGui_WindowFlags_AlwaysAutoResize())
-  if visible then
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) or not open then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-    end
+  -- The modal is AlwaysAutoResize: its content decides the size (the tiles take explicit widths), the preset only
+  -- centres it
+  Theme.center_next_window(ctx, L.modal_xl.w, L.modal_xl.h, reaper.ImGui_Cond_Appearing())
+  local max_w = K.fit_modal(ctx)
+  Theme.modal_scrim(ctx, popup)
+  local visible, open = K.begin_modal(popup, true, reaper.ImGui_WindowFlags_AlwaysAutoResize())
+  if not visible then return end
+  if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) or not open then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+  end
 
-    -- The engine controls are locked while an analysis runs: it works on the values it started with
-    local locked = state.is_analyzing == true
+  -- The engine controls are locked while an analysis runs: it works on the values it started with
+  local locked = state.is_analyzing == true
+  local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+  local frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0
+  local body_w = math.max(math.min(L.modal_xl.w, max_w) - S.body_pad * 2, S.tile_pad_x * 2 + 1)
+  local two = body_w >= K.SETTINGS_TWO_COLUMN_MIN
+  local col_w = two and math.floor((body_w - S.tile_gap) / 2) or body_w
 
-    -- Form columns (label | control | Reset), measured once per draw and shared by every section so the controls line up
-    local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
-    local label_w = 0
-    local control_w = Theme.calc_combo_width(ctx, { K.CUSTOM_PRESET })
-    for _, section in ipairs(K.SETTINGS_SECTIONS) do
+  local binding = K.settings_binding()
+  --- The form options of a tile holding `sections`, `inner_w` wide: label | control | \xE2\x86\xBA, the control filling
+  --- the room (K.form_fit), shrunk down to 40% of the tile before the rows stack (each label above its control).
+  local function form_opts(sections, inner_w, no_reset)
+    local label_w, need_w = 0, Theme.calc_combo_width(ctx, { K.CUSTOM_PRESET })
+    for _, section in ipairs(sections) do
       for _, row in ipairs(section.rows) do
         label_w = math.max(label_w, text_w(row.label))
-        if row.labels then control_w = math.max(control_w, Theme.calc_combo_width(ctx, row.labels)) end
-        if row.fit then control_w = math.max(control_w, row.fit()) end
+        if row.labels then need_w = math.max(need_w, Theme.calc_combo_width(ctx, row.labels)) end
       end
     end
-    local opts = {
-      locked = locked, label_w = label_w, control_w = control_w, reset_w = text_w("Reset") + L.md * 2,
-      section_reset_w = text_w("Reset section") + L.md * 2,
+    local reset_w = no_reset and 0 or frame_h
+    local stacked, control_w = K.form_fit(inner_w, label_w, reset_w, need_w, inner_w * 0.4)
+    return {
+      locked = locked, stacked = stacked, label_w = label_w, control_w = control_w,
+      reset_w = frame_h, reset_icon = true, no_reset = no_reset,
       reset_hint = "Restore the default value", default_reason = "Already at its default",
-      section_hint = "Restore every setting of this section to its default",
-      section_default_reason = "Already at its defaults",
     }
-    local binding = K.settings_binding()
-    local section_to_reset = nil
-    local function draw_form(section)
-      if K.form_rows_draw(section, binding, opts) then section_to_reset = section end
-    end
-
-    local engine, detection, dsp = K.SETTINGS_SECTIONS[1], K.SETTINGS_SECTIONS[2], K.SETTINGS_SECTIONS[3]
-
-    Theme.section_divider(ctx, engine.title, { color = P.yellow })
-    if locked then
-      Theme.align(ctx)
-      reaper.ImGui_TextColored(ctx, P.text_dim, K.LOCKED_REASON)
-    end
-    draw_form(engine)
-
-    Theme.section_divider(ctx, detection.title, { color = P.yellow })
-    Theme.align(ctx)
-    reaper.ImGui_TextColored(ctx, P.text_dim, K.ANALYSIS_DEFAULTS_NOTE)
-    draw_form(detection)
-
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
-    if Theme.collapsing_header(ctx, dsp.title) then
-      draw_form(dsp)
-    end
-
-    -- The System Default of the item values (saved from the "This item" menu), and its way back to the factory ones
-    Theme.section_divider(ctx, "Item Value Defaults", { color = P.yellow })
-    local sys = {}
-    for _, key in ipairs(K.ITEM_KEYS) do sys[key] = K.sys_defaults[key] or DEFAULTS[key] end
-    Theme.align(ctx)
-    reaper.ImGui_TextColored(ctx, P.text_dim, K.ITEM_DEFAULTS_NOTE)
-    for _, keys in ipairs(K.ITEM_DEFAULTS_LINES) do
-      Theme.align(ctx)
-      reaper.ImGui_Text(ctx, K.apply_values_line(sys, keys))
-    end
-    local factory_text = "Restore Factory Defaults\xE2\x80\xA6"
-    local factory_reason = (K.sys_defaults_changed() == 0) and "Already at the factory defaults" or nil
-    Theme.align(ctx)
-    reaper.ImGui_BeginDisabled(ctx, factory_reason ~= nil)
-    local factory_clicked = reaper.ImGui_Button(ctx, factory_text .. "###restore_factory", text_w(factory_text) + L.md * 2, 0)
-    reaper.ImGui_EndDisabled(ctx)
-    if factory_reason then
-      reaper.ImGui_SameLine(ctx, 0, L.sm)
-      Theme.align(ctx)
-      reaper.ImGui_TextColored(ctx, P.text_dim, factory_reason)
-    elseif reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-      Theme.tooltip(ctx, "New analyses start at the factory values again (tracks with a Track Default keep it)")
-    end
-    if factory_clicked then
-      -- The confirm is the only modal: close Settings first
-      reaper.ImGui_CloseCurrentPopup(ctx)
-      K.request_factory_defaults()
-    end
-
-    -- The confirm is the only modal: close Settings first
-    if section_to_reset then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-      K.request_settings_reset(section_to_reset)
-    end
-
-    Theme.section_divider(ctx, "Appearance & Options", { color = P.yellow })
-
-    Theme.align(ctx)
-    Theme.settings_widget(ctx, { label = "Theme Mode" })
-
-    Theme.align(ctx)
-    Theme.tooltip_setting_widget(ctx, { label = "Show Tooltips" })
-
-    Theme.align(ctx)
-    local bar_idx, bar_changed = Theme.combo(ctx, "Note Action Bar Size##note_bar_size", K.NOTE_BAR_SIZES,
-      state.note_bar_size, { w = Theme.calc_combo_width(ctx, K.NOTE_BAR_SIZES),
-        tooltip = "Size of the Snap, Quantize, Split and Merge buttons under the selected note" })
-    if bar_changed then
-      state.note_bar_size = bar_idx
-      K.save_settings("appearance")
-    end
-
-    -- Analysis internals: extra canvas layers for checking what the detection did (off unless enabled here)
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
-    if Theme.collapsing_header(ctx, "Diagnostics") then
-      reaper.ImGui_Indent(ctx, L.md)
-      Theme.align(ctx)
-      K.layer_checkbox("Split Markers", "show_split_points")
-      reaper.ImGui_Unindent(ctx, L.md)
-    end
-
-    Theme.section_divider(ctx, "Clear & Wipe", { color = P.red })
-
-    -- Both buttons open a confirm modal (hence the ellipsis on Wipe); each is disabled with an inline reason
-    local clear_text = "Clear Analysis & Envelope"
-    local session_n = #state.session_order
-    local wipe_text = string.format("Wipe %d %s…", session_n, plural(session_n, "Item", "Items"))
-    local btn_w = math.max(text_w(clear_text), text_w(wipe_text)) + L.md * 2
-    local clear_reason = (not state.notes or #state.notes == 0) and "No analysis to clear" or nil
-    local wipe_reason = (session_n == 0) and "Pitched Items is empty" or nil
-    if locked or K.batch then   -- an analysis owns the open item and, in a batch, holds models of others
-      clear_reason, wipe_reason = K.REASON_ANALYZING, K.REASON_ANALYZING
-    end
-
-    Theme.align(ctx)
-    reaper.ImGui_BeginDisabled(ctx, clear_reason ~= nil)
-    local clear_clicked = reaper.ImGui_Button(ctx, clear_text .. "###reset_take", btn_w, 0)
-    reaper.ImGui_EndDisabled(ctx)
-    if clear_reason then
-      reaper.ImGui_SameLine(ctx, 0, L.sm)
-      Theme.align(ctx)
-      reaper.ImGui_TextColored(ctx, P.text_dim, clear_reason)
-    elseif reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-      Theme.tooltip(ctx, "Discards the analysis and the pitch envelope points of the active item")
-    end
-    if clear_clicked then
-      -- The confirm is the only modal: close Settings first
-      reaper.ImGui_CloseCurrentPopup(ctx)
-      request_clear_confirm()
-    end
-
-    Theme.align(ctx)
-    K.push_danger(P)
-    reaper.ImGui_BeginDisabled(ctx, wipe_reason ~= nil)
-    local wipe_clicked = reaper.ImGui_Button(ctx, wipe_text .. "###reset_all", btn_w, 0)
-    reaper.ImGui_EndDisabled(ctx)
-    K.pop_danger()
-    if wipe_reason then
-      reaper.ImGui_SameLine(ctx, 0, L.sm)
-      Theme.align(ctx)
-      reaper.ImGui_TextColored(ctx, P.text_dim, wipe_reason)
-    elseif reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-      Theme.tooltip(ctx, "Removes every item from Pitched Items and clears their pitch envelopes and saved analysis")
-    end
-    if wipe_clicked then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-      request_wipe_confirm()
-    end
-
-    reaper.ImGui_Spacing(ctx)
-    reaper.ImGui_Separator(ctx)
-    reaper.ImGui_Spacing(ctx)
-
-    -- Changes apply live: the button only closes the window
-    local btn_close_w = text_w("Close") + L.md * 2
-    Theme.hcenter(ctx, btn_close_w)
-    if reaper.ImGui_Button(ctx, "Close##settings_close", btn_close_w, 0) then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-    end
-
-    reaper.ImGui_EndPopup(ctx)
   end
+  --- Two tiles side by side, their tops level and their heights the taller one's (as measured last frame; one under
+  --- the other when the modal is narrow). Each side: { id, label, draw(t) }.
+  local function pair(left, right)
+    local function tile(side, min_h)
+      local t = K.tile_begin(side.id, { w = col_w, label = side.label, info = side.info, min_h = min_h })
+      if t.open then side.draw(t) end
+      K.tile_end(t)
+    end
+    if not two then
+      tile(left)
+      K.gap(S.tile_gap)
+      tile(right)
+      return
+    end
+    local h = math.max(K.tile_h[left.id] or 0, K.tile_h[right.id] or 0)
+    reaper.ImGui_BeginGroup(ctx)
+    tile(left, h)
+    reaper.ImGui_EndGroup(ctx)
+    reaper.ImGui_SameLine(ctx, 0, S.tile_gap)
+    reaper.ImGui_BeginGroup(ctx)
+    tile(right, h)
+    reaper.ImGui_EndGroup(ctx)
+  end
+
+  local engine, detection, dsp = K.SETTINGS_SECTIONS[1], K.SETTINGS_SECTIONS[2], K.SETTINGS_SECTIONS[3]
+  local factory_clicked = false
+
+  pair({ id = "settings_engine", label = engine.title, draw = function(t)
+    if locked then
+      K.tile_note(K.LOCKED_REASON, t.inner_w)
+      K.gap(S.note_after)
+    end
+    K.form_rows_draw(engine, binding, form_opts({ engine }, t.inner_w))
+  end }, { id = "settings_appearance", label = "Appearance & Options", draw = function(t)
+    K.form_rows_draw(K.APPEARANCE_SECTION, binding, form_opts({ K.APPEARANCE_SECTION }, t.inner_w, true))
+    K.gap(S.check_gap)
+    K.small_check_push()
+    Theme.tooltip_setting_widget(ctx, { label = "Show Tooltips" })
+    K.small_check_pop()
+  end })
+  K.gap(S.tile_gap)
+
+  pair({ id = "settings_detection", label = detection.title, info = K.ANALYSIS_DEFAULTS_NOTE, draw = function(t)
+    local opts = form_opts({ detection, dsp }, t.inner_w)
+    K.form_rows_draw(detection, binding, opts)
+    K.gap(S.disc_gap)
+    if K.disclosure(dsp.title .. "##settings_dsp") then
+      K.gap(S.row_gap)
+      K.form_rows_draw(dsp, binding, opts)
+    end
+  end }, { id = "settings_item_defaults", label = "Item Value Defaults", info = K.ITEM_DEFAULTS_NOTE,
+    draw = function(t)
+    -- The System Default of the item values, edited here one value at a time, and its way back to the factory ones
+    factory_clicked = K.item_defaults_draw(t.inner_w)
+  end })
+  K.gap(S.tile_gap)
+
+  -- Clear Data (the user, 2026-11-28: "Clear" and "Wipe" read as the same thing): one sentence under the label, then
+  -- two red-tinted buttons side by side (one under the other when they don't fit). Both open a confirm; a disabled
+  -- one says why in its tooltip only (the user: being disabled says enough)
+  local clear_text, clear_all_text = K.CLEAR_ITEM_LABEL, K.CLEAR_ALL_LABEL
+  local session_n = #state.session_order
+  local clear_reason = (not state.notes or #state.notes == 0) and "No analysis to clear" or nil
+  local wipe_reason = (session_n == 0) and "Pitched Items is empty" or nil
+  if locked or K.batch then   -- an analysis owns the open item and, in a batch, holds models of others
+    clear_reason, wipe_reason = K.REASON_ANALYZING, K.REASON_ANALYZING
+  end
+  local clear_clicked, wipe_clicked = false, false
+  local t = K.tile_begin("settings_danger", { w = body_w, label = K.CLEAR_DATA_TITLE, danger = true })
+  if t.open then
+    K.tile_note(K.CLEAR_DATA_NOTE, t.inner_w)
+    K.gap(S.note_after)
+    local function danger_button(text, id, reason, tip)
+      K.push_danger(P)
+      reaper.ImGui_BeginDisabled(ctx, reason ~= nil)
+      local clicked = reaper.ImGui_Button(ctx, text .. "###" .. id, K.footer_btn_w(text), 0)
+      reaper.ImGui_EndDisabled(ctx)
+      K.pop_danger()
+      if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+        Theme.tooltip(ctx, reason or tip)
+      end
+      return clicked and reason == nil
+    end
+    clear_clicked = danger_button(clear_text, "reset_take", clear_reason,
+      "Discards the analysis and the pitch envelope points of the open item")
+    if K.footer_btn_w(clear_text) + S.btn_gap + K.footer_btn_w(clear_all_text) <= t.inner_w then
+      reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
+    else
+      K.gap(S.row_gap)
+    end
+    wipe_clicked = danger_button(clear_all_text, "reset_all", wipe_reason,
+      string.format("Removes all %d items from Pitched Items and clears their pitch envelopes and saved analysis",
+        session_n))
+  end
+  K.tile_end(t)
+
+  -- Changes apply live: the button only closes the window
+  K.gap(S.footer_gap)
+  local close_w = K.footer_btn_w("Close")
+  Theme.right_align(ctx, close_w)
+  if K.primary_button("settings_close", "Close", close_w) then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+  end
+
+  -- Each confirm is the only modal: close Settings first
+  if factory_clicked then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+    K.request_factory_defaults()
+  elseif clear_clicked then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+    request_clear_confirm()
+  elseif wipe_clicked then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+    request_wipe_confirm()
+  end
+
+  reaper.ImGui_EndPopup(ctx)
 end
 
+--- The keycaps' metrics (K.keycaps_layout's m) in the keycap font (fonts.default_bold), pushed by the caller.
+K.keycap_metrics = function()
+  local S = K.MODAL_SPACE
+  return { pad = S.cap_pad_x, gap = S.cap_gap, cap_h = (reaper.ImGui_GetTextLineHeight(ctx) or 0) + S.cap_pad_y * 2 }
+end
+
+--- A key as keycaps (K.keycap_items laid out by K.keycaps_layout, at most max_w wide): each cap a P.well rect with a
+--- darker P.border bottom edge (L.rounding) behind bold text (K.MODAL_SPACE cap padding), a dim "+" between the keys
+--- of a chord and a dim "/" between alternatives. Reserves its room with a Dummy; a cap too wide for max_w is
+--- shortened, its full text in a tooltip. Returns the height it took.
+K.keycaps_draw = function(key, max_w)
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local pushed = Theme.push_font(ctx, fonts.default_bold)
+  local m = K.keycap_metrics()
+  local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+  m.wrap_h = function(text, w) return K.text_wrap_h(text, w, S.line_gap) end
+  local placed, used_w, used_h = K.keycaps_layout(K.keycap_items(key), text_w, max_w, m)
+  local x0, y0 = reaper.ImGui_GetCursorScreenPos(ctx)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local shortened = false
+  if dl and x0 and y0 then
+    for _, p in ipairs(placed) do
+      local ax, ay = x0 + p.x, y0 + p.y
+      if p.item.sep then
+        reaper.ImGui_DrawList_AddText(dl, ax, ay + S.cap_pad_y, P.text_dim, p.item.text)
+      elseif p.item.gesture then
+        -- A mouse gesture: bold text, no cap, wrapped when the column is narrower than it
+        local lines = p.over and K.text_wrap_lines(p.item.text, p.w) or { { text = p.item.text } }
+        local lh = reaper.ImGui_GetTextLineHeight(ctx) or 0
+        for i, line in ipairs(lines) do
+          reaper.ImGui_DrawList_AddText(dl, ax, ay + S.cap_pad_y + (i - 1) * (lh + S.line_gap), P.text, line.text)
+        end
+      else
+        local text = p.item.text
+        if p.over then
+          text = fit_text(ctx, text, math.max(p.w - m.pad * 2, 1), "keycap")
+          shortened = true
+        end
+        reaper.ImGui_DrawList_AddRectFilled(dl, ax, ay, ax + p.w, ay + m.cap_h, P.border, L.rounding)
+        reaper.ImGui_DrawList_AddRectFilled(dl, ax, ay, ax + p.w, ay + m.cap_h - S.cap_edge, P.well, L.rounding)
+        reaper.ImGui_DrawList_AddText(dl, ax + m.pad, ay + S.cap_pad_y, P.text, text)
+      end
+    end
+  end
+  if pushed then Theme.pop_font(ctx, pushed) end
+  reaper.ImGui_Dummy(ctx, math.max(used_w, 1), math.max(used_h, 1))
+  if shortened and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+    Theme.tooltip(ctx, key)
+  end
+  return used_h
+end
+
+--- The width of the Shortcuts tab's key column: the widest key of every tile (filtered out or not, so the columns
+--- line up and do not move while typing), as keycaps on one row or, in a plain tile, bold text.
+K.help_key_col_w = function(tiles)
+  local widest = 0
+  local pushed = Theme.push_font(ctx, fonts.default_bold)
+  local m = K.keycap_metrics()
+  local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+  for _, tile in ipairs(tiles) do
+    for _, row in ipairs(tile.rows) do
+      if tile.plain then
+        widest = math.max(widest, text_w(row[1]))
+      else
+        local _, w = K.keycaps_layout(K.keycap_items(row[1]), text_w, math.huge, m)
+        widest = math.max(widest, w)
+      end
+    end
+  end
+  if pushed then Theme.pop_font(ctx, pushed) end
+  return widest
+end
+
+--- One tile of the Shortcuts tab (`shown`: a K.help_filter entry): its rows as key | description (K.MODAL_SPACE:
+--- key_desc_gap between them, key_row_gap between the rows), the key (keycaps, or bold text in a plain tile) key_w
+--- wide and the description word-wrapped (K.text_wrap), its first line level with the caps' middle. While filtering
+--- (needle not empty) the label row says "n of m" and the first match in a description has a P.accent_d rect behind
+--- it, on the line it is on (up to that line's end when the match runs on).
+K.help_tile_draw = function(shown, key_w, needle)
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local tile = shown.tile
+  local note = needle ~= "" and string.format("%d of %d", shown.n, shown.m) or nil
+  local t = K.tile_begin(tile.id, { label = tile.label, note = note })
+  if t.open then
+    local col_w = math.max(1, math.min(key_w, math.floor(t.inner_w * K.KEYCAP_COL_SHARE)))
+    local desc_w = math.max(1, t.inner_w - col_w - S.key_desc_gap)
+    local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+    local x0 = reaper.ImGui_GetCursorPosX(ctx) or 0
+    local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+    for r, row in ipairs(shown.rows) do
+      if r > 1 then K.gap(S.key_row_gap) end
+      local row_y = reaper.ImGui_GetCursorPosY(ctx) or 0
+      local key_h = line_h
+      if tile.plain then
+        local pushed = Theme.push_font(ctx, fonts.default_bold)
+        reaper.ImGui_Text(ctx, row[1])
+        if pushed then Theme.pop_font(ctx, pushed) end
+      else
+        key_h = K.keycaps_draw(row[1], col_w)
+      end
+      reaper.ImGui_SameLine(ctx, 0, 0)
+      reaper.ImGui_SetCursorPosX(ctx, x0 + col_w + S.key_desc_gap)
+      -- The description's first line level with the caps' middle
+      reaper.ImGui_SetCursorPosY(ctx, row_y + math.max(0, math.floor((key_h - line_h) * 0.5)))
+      local desc = row[2]
+      local lines = K.text_wrap_lines(desc, desc_w)
+      local s, e = K.help_match_span(desc, needle)
+      if s then
+        local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+        local dl = reaper.ImGui_GetWindowDrawList(ctx)
+        for i, line in ipairs(lines) do
+          local last = line.s + #line.text - 1
+          if dl and x and y and s >= line.s and s <= last then
+            local ly = y + (i - 1) * (line_h + S.line_gap)
+            local x1 = x + text_w(line.text:sub(1, s - line.s))
+            local x2 = x + text_w(line.text:sub(1, math.min(e, last) - line.s + 1))
+            reaper.ImGui_DrawList_AddRectFilled(dl, x1, ly, x2, ly + line_h, P.accent_d, L.rounding)
+            break
+          end
+        end
+      end
+      K.text_wrap(desc, desc_w, S.line_gap, P.text)
+    end
+  end
+  K.tile_end(t)
+end
+
+--- Keyboard Shortcuts & Help (docs/design/pitch-correct-modals.md): L.modal_lg, capped to the window (K.fit_modal),
+--- the same size whatever the tab or the filter. A two-segment tab strip (Shortcuts | How it works, kept for the
+--- session: the selected tab the P.card face with bold P.text, the other P.text_dim on the well), then the tab's
+--- content in a child that scrolls, and Close (the accent primary) at the right under it. Shortcuts: a filter
+--- (cleared at each open), then a tile per section of K.INFO_SECTIONS and Words Used. Spacing: K.MODAL_SPACE. HC5: an
+--- active filter field takes Esc first (ImGui reverts the edit), then Esc clears a filter that holds text, then it
+--- closes the modal.
 local function draw_info_modal()
   local P = Theme.get_palette()
   local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local popup = "Keyboard Shortcuts & Help##info_modal"
 
   if show_info_modal then
-    reaper.ImGui_OpenPopup(ctx, "Keyboard Shortcuts & Help##info_modal")
+    reaper.ImGui_OpenPopup(ctx, popup)
     show_info_modal = false
+    K.help_filter_text = ""
   end
 
-  Theme.center_next_window(ctx, L.modal_lg.w, L.modal_lg.h, reaper.ImGui_Cond_Appearing())
-  K.fit_modal(ctx)
-  Theme.modal_scrim(ctx, "Keyboard Shortcuts & Help##info_modal")
-  local visible, open = reaper.ImGui_BeginPopupModal(ctx, "Keyboard Shortcuts & Help##info_modal", true, reaper.ImGui_WindowFlags_AlwaysAutoResize())
-  if visible then
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) or not open then
+  local max_w, max_h = K.fit_modal(ctx)
+  local win_w, win_h = math.min(L.modal_lg.w, max_w), math.min(L.modal_lg.h, max_h)
+  Theme.center_next_window(ctx, win_w, win_h, reaper.ImGui_Cond_Appearing())
+  reaper.ImGui_SetNextWindowSize(ctx, win_w, win_h)
+  Theme.modal_scrim(ctx, popup)
+  local visible, open = K.begin_modal(popup, true, reaper.ImGui_WindowFlags_NoResize())
+  if not visible then return end
+
+  local on_shortcuts = K.help_tab ~= K.HELP_TAB_GUIDE
+  if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then
+    if on_shortcuts and K.help_filter_text ~= "" then
+      K.help_filter_text = ""
+    else
       reaper.ImGui_CloseCurrentPopup(ctx)
     end
+  end
+  if not open then reaper.ImGui_CloseCurrentPopup(ctx) end
 
-    -- Both columns are fixed, sized once per draw from the widest key and the widest description, so no text can
-    -- push the window edge and the auto-resizing window cannot oscillate
-    local key_w, desc_w = 0, 0
-    for _, section in ipairs(K.INFO_SECTIONS) do
-      for _, row in ipairs(section.rows) do
-        key_w = math.max(key_w, (reaper.ImGui_CalcTextSize(ctx, row[1])) or 0)
-        desc_w = math.max(desc_w, (reaper.ImGui_CalcTextSize(ctx, row[2])) or 0)
-      end
-    end
-    key_w = key_w + L.md
-    desc_w = desc_w + L.md
-    local terms_key = "Terms"
-    local terms_w = ((reaper.ImGui_CalcTextSize(ctx, terms_key)) or 0) + L.md + ((reaper.ImGui_CalcTextSize(ctx, K.INFO_TERMS)) or 0) + L.md
-    for _, note in ipairs(K.INFO_NOTES) do
-      terms_w = math.max(terms_w, ((reaper.ImGui_CalcTextSize(ctx, note[1])) or 0) + L.md
-        + ((reaper.ImGui_CalcTextSize(ctx, note[2])) or 0) + L.md)
-    end
-    local table_flags = reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_NoHostExtendX()
-    local fixed = reaper.ImGui_TableColumnFlags_WidthFixed()
+  local frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0
+  local content_w = math.max((reaper.ImGui_GetContentRegionAvail(ctx)) or 0, 1)
+  local scroll_top = false
 
-    local function shortcut_row(key_str, desc_str)
-      reaper.ImGui_TableNextRow(ctx)
-      reaper.ImGui_TableSetColumnIndex(ctx, 0)
-      reaper.ImGui_TextColored(ctx, P.accent, key_str)
-      reaper.ImGui_TableSetColumnIndex(ctx, 1)
-      reaper.ImGui_Text(ctx, desc_str)
-    end
+  -- The tab strip: two buttons on a P.well strip (S.tab_pad inset and apart), equal widths across the content
+  local sx, sy = reaper.ImGui_GetCursorScreenPos(ctx)
+  sx, sy = sx or 0, sy or 0
+  local strip_h = frame_h + S.tab_pad * 2
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  if dl then reaper.ImGui_DrawList_AddRectFilled(dl, sx, sy, sx + content_w, sy + strip_h, P.well, L.rounding) end
+  local tab_w = math.max(math.floor((content_w - S.tab_pad * 3) / 2), 1)
+  --- One tab: selected, the P.card face with bold P.text; else P.text_dim on the well (hover P.hover). True on a click.
+  local function tab(id, label, selected)
+    local pushed = selected and Theme.push_font(ctx, fonts.default_bold) or nil
+    local clicked = Theme.toggle_button(ctx, id, label, selected, { w = tab_w,
+      active_bg = P.card, active_text = P.text, active_hover = P.card, active_active = P.card,
+      inactive_bg = P.well, inactive_text = P.text_dim, inactive_hover = P.hover, inactive_active = P.well_a })
+    if pushed then Theme.pop_font(ctx, pushed) end
+    return clicked
+  end
+  reaper.ImGui_SetCursorScreenPos(ctx, sx + S.tab_pad, sy + S.tab_pad)
+  if tab("help_tab_shortcuts", K.HELP_TAB_SHORTCUTS, on_shortcuts) and not on_shortcuts then
+    K.help_tab, on_shortcuts, scroll_top = K.HELP_TAB_SHORTCUTS, true, true
+  end
+  reaper.ImGui_SameLine(ctx, 0, S.tab_pad)
+  if tab("help_tab_guide", K.HELP_TAB_GUIDE, not on_shortcuts) and on_shortcuts then
+    K.help_tab, on_shortcuts, scroll_top = K.HELP_TAB_GUIDE, false, true
+  end
+  reaper.ImGui_SetCursorScreenPos(ctx, sx, sy + strip_h)
+  reaper.ImGui_Dummy(ctx, content_w, 0)
+  K.gap(S.tabs_gap)
 
-    for i, section in ipairs(K.INFO_SECTIONS) do
-      if i > 1 then reaper.ImGui_Dummy(ctx, 0, L.md) end
-      Theme.section_divider(ctx, section.title, { color = P.yellow })
-      if reaper.ImGui_BeginTable(ctx, "##info_rows_" .. i, 2, table_flags) then
-        reaper.ImGui_TableSetupColumn(ctx, "##key", fixed, key_w)
-        reaper.ImGui_TableSetupColumn(ctx, "##desc", fixed, desc_w)
-        for _, row in ipairs(section.rows) do
-          shortcut_row(row[1], row[2])
+  -- Shortcuts: the filter field, on the well face
+  if on_shortcuts then
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), P.well)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.hover)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(), P.well_a)
+    reaper.ImGui_SetNextItemWidth(ctx, content_w)
+    local changed, text = reaper.ImGui_InputTextWithHint(ctx, "##help_filter", K.HELP_FILTER_HINT, K.help_filter_text)
+    reaper.ImGui_PopStyleColor(ctx, 3)
+    if changed and type(text) == "string" and text ~= K.help_filter_text then
+      K.help_filter_text = text
+      scroll_top = true
+    end
+    K.gap(S.tabs_gap)
+  end
+
+  -- The tab's content scrolls in the room left above the footer (S.footer_gap, then Close)
+  local avail_h = select(2, reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+  local body_h = math.max(1, avail_h - frame_h - S.footer_gap)
+  if reaper.ImGui_BeginChild(ctx, "##help_body", 0, body_h, reaper.ImGui_ChildFlags_None()) then
+    if scroll_top then reaper.ImGui_SetScrollY(ctx, 0) end
+    local inner_w = math.max((reaper.ImGui_GetContentRegionAvail(ctx)) or 0, 1)
+    if on_shortcuts then
+      local tiles = K.help_tiles()
+      local needle = K.help_filter_text:lower()
+      local shown = K.help_filter(tiles, K.help_filter_text)
+      if #shown == 0 then
+        K.text_wrap(string.format(K.HELP_NO_MATCH, K.help_filter_text), inner_w, S.line_gap, P.text_dim)
+      else
+        local key_w = K.help_key_col_w(tiles)
+        for i, entry in ipairs(shown) do
+          if i > 1 then K.gap(S.tile_gap) end
+          K.help_tile_draw(entry, key_w, needle)
         end
-        reaper.ImGui_EndTable(ctx)
+      end
+    else
+      for i, guide in ipairs(K.HELP_GUIDE) do
+        if i > 1 then K.gap(S.tile_gap) end
+        local t = K.tile_begin("help_guide_" .. i, { label = guide.label })
+        if t.open then
+          for k, paragraph in ipairs(guide.paragraphs) do
+            if k > 1 then K.gap(S.para_gap) end
+            K.text_wrap(paragraph, t.inner_w, S.para_line_gap, P.text)
+          end
+        end
+        K.tile_end(t)
       end
     end
-
-    -- The verbs the buttons use, in one line (a one-column table keeps the text aligned with the rows above)
-    reaper.ImGui_Dummy(ctx, 0, L.md)
-    if reaper.ImGui_BeginTable(ctx, "##info_terms", 1, table_flags) then
-      reaper.ImGui_TableSetupColumn(ctx, "##terms", fixed, terms_w)
-      reaper.ImGui_TableNextRow(ctx)
-      reaper.ImGui_TableSetColumnIndex(ctx, 0)
-      reaper.ImGui_TextColored(ctx, P.accent, terms_key)
-      reaper.ImGui_SameLine(ctx, 0, L.md)
-      reaper.ImGui_Text(ctx, K.INFO_TERMS)
-      -- The analysis notes, one line each in the same style
-      for _, note in ipairs(K.INFO_NOTES) do
-        reaper.ImGui_TableNextRow(ctx)
-        reaper.ImGui_TableSetColumnIndex(ctx, 0)
-        reaper.ImGui_TextColored(ctx, P.accent, note[1])
-        reaper.ImGui_SameLine(ctx, 0, L.md)
-        reaper.ImGui_Text(ctx, note[2])
-      end
-      reaper.ImGui_EndTable(ctx)
-    end
-
-    reaper.ImGui_Spacing(ctx)
-    reaper.ImGui_Separator(ctx)
-    reaper.ImGui_Spacing(ctx)
-
-    local btn_close_w = ((reaper.ImGui_CalcTextSize(ctx, "Close")) or 0) + L.md * 2
-    Theme.hcenter(ctx, btn_close_w)
-    if reaper.ImGui_Button(ctx, "Close##info_close", btn_close_w, 0) then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-    end
-
-    reaper.ImGui_EndPopup(ctx)
+    reaper.ImGui_EndChild(ctx)
   end
+
+  K.gap(S.footer_gap)
+  local close_w = K.footer_btn_w("Close")
+  Theme.right_align(ctx, close_w)
+  if K.primary_button("info_close", "Close", close_w) then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+  end
+
+  reaper.ImGui_EndPopup(ctx)
 end
 
 --- The height of a confirm's body, the region above its footer. Pure: avail_h = the modal's content height,
@@ -14090,6 +14912,8 @@ K.confirm_fit_due = function(c, key, body_h, content_h)
   return true
 end
 
+K.CONFIRM_LIST_ROWS_MAX = 6   -- a confirm's item list scrolls past this many rows
+
 --- The one confirm modal (see request_confirm): consequence and count in the body, Cancel first,
 --- Esc = Cancel, danger-styled confirm button. Called inside the main window's `if visible` block.
 --- The list of a confirm dialog (request_confirm's `list`): one row per thing the action replaces, its name and,
@@ -14100,25 +14924,22 @@ K.confirm_list = function(c)
   local P = Theme.get_palette()
   local L = Theme.layout
   local row_h = reaper.ImGui_GetTextLineHeightWithSpacing(ctx)
-  local avail_w, avail_h = reaper.ImGui_GetContentRegionAvail(ctx)
-  -- What comes below the list in the confirm's body, with the spacing ImGui puts after every item: the closing
-  -- lines (a gap, then the line wrapped to the dialog's width). The gap drawn above the list and the spacing after
-  -- it count too, or the body scrolls for nothing (the button row is outside the body, see K.confirm_body_h)
-  local _, spacing_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
-  spacing_y = spacing_y or 0
-  local below = (L.xs + spacing_y) + spacing_y
-  for _, line in ipairs(c.after_lines) do
-    local _, line_h = reaper.ImGui_CalcTextSize(ctx, line, nil, nil, false, avail_w)
-    below = below + (L.sm + spacing_y) + (line_h or 0) + spacing_y
-  end
   -- The region's own padding, above and below its rows: a list that fits must not get a scrollbar
   local _, pad_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding())
   local pad = (pad_y or L.sm) * 2
-  local list_h = math.max(row_h * 3 + pad, math.min(#c.list * row_h + pad, avail_h - below))
+  -- As tall as its rows (no empty well under a short list), scrolling when the room runs out
+  -- As tall as its rows, up to K.CONFIRM_LIST_ROWS_MAX (then it scrolls): the confirm is sized to its content, so a
+  -- list sized from the room left would never get the room to show in full. A window too small for it scrolls the
+  -- confirm's body instead.
+  local full_h = #c.list * row_h + pad
+  local fits = #c.list <= K.CONFIRM_LIST_ROWS_MAX
+  local list_h = math.max(row_h + pad, fits and full_h or (K.CONFIRM_LIST_ROWS_MAX * row_h + pad))
 
-  reaper.ImGui_Dummy(ctx, 0, L.xs)
-  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ChildBg(), P.well)
-  if reaper.ImGui_BeginChild(ctx, "##confirm_list", 0, list_h, reaper.ImGui_ChildFlags_Borders()) then
+  -- The rows sit on the ITEMS tile itself: no well or border of their own (the tile is the frame); a list that fits
+  -- shows no scrollbar (its last row's spacing would otherwise ask for one)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ChildBg(), P.card)
+  local list_flags = fits and reaper.ImGui_WindowFlags_NoScrollbar() or reaper.ImGui_WindowFlags_None()
+  if reaper.ImGui_BeginChild(ctx, "##confirm_list", 0, list_h, reaper.ImGui_ChildFlags_None(), list_flags) then
     -- A clipper of its own, attached to the context (see the Pitched Items list for why)
     if not K.confirm_clipper or not reaper.ImGui_ValidatePtr(K.confirm_clipper, "ImGui_ListClipper*") then
       K.confirm_clipper = reaper.ImGui_CreateListClipper(ctx)
@@ -14167,7 +14988,6 @@ K.CHECKLIST_MAX_ROWS = 6
 K.confirm_targets = function(c, P, L)
   local list = c.checklist
   if list then
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
     if list.caption then
       reaper.ImGui_AlignTextToFramePadding(ctx)
       reaper.ImGui_Text(ctx, list.caption)
@@ -14240,7 +15060,7 @@ K.confirm_targets = function(c, P, L)
     reaper.ImGui_PopStyleColor(ctx, 1)
   end
   if c.check then
-    reaper.ImGui_Dummy(ctx, 0, L.xs)
+    if list then K.gap(K.MODAL_SPACE.block_gap) end
     local changed, on = reaper.ImGui_Checkbox(ctx, c.check.label .. "###confirm_check", c.checked)
     if changed then c.checked = on == true end
   end
@@ -14248,12 +15068,12 @@ end
 
 --- Draw the confirm `c` (K.confirm_new). host = { x, y, w, h } of the window it is kept inside (K.fit_modal) and
 --- centred on when it fits its content; nil: the window drawing now. gone() runs once the modal has closed (it
---- drops `c`). A nested confirm (c.nested: Save as Default from the analysis form) is drawn inside this modal's
---- scope, over it, kept inside the same host window.
+--- drops `c`).
 K.confirm_draw = function(c, host, gone)
   local cons = K.confirm_consequence(c)
   local P = Theme.get_palette()
   local L = Theme.layout
+  local S = K.MODAL_SPACE
   local size = c.size or L.modal_sm
   -- Stable ID after ###: the visible title may carry the item name
   local popup_name = K.confirm_popup_name(c)
@@ -14273,10 +15093,7 @@ K.confirm_draw = function(c, host, gone)
     host_x, host_y = reaper.ImGui_GetWindowPos(ctx)
     host_w, host_h = reaper.ImGui_GetWindowSize(ctx)
   end
-  -- The analysis modal is at least as wide as its form's full rows (K.form_canvas_metrics), the fit permitting
-  local open_w = size.w
-  if c.form then open_w = math.max(open_w, K.form_canvas_metrics().row_w) end
-  Theme.center_next_window(ctx, open_w, size.h, reaper.ImGui_Cond_Appearing())
+  Theme.center_next_window(ctx, size.w, size.h, reaper.ImGui_Cond_Appearing())
   local _, max_h = K.fit_modal(ctx, host_w, host_h)
   if c.fit_size then   -- sized to its content (asked last frame): same width, centred on the window it opens from
     reaper.ImGui_SetNextWindowPos(ctx, c.fit_size.x, c.fit_size.y)
@@ -14290,20 +15107,14 @@ K.confirm_draw = function(c, host, gone)
     c.fit_hidden_frames = (c.fit_hidden_frames or 0) + 1
     reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), 0)
   end
-  local visible, open = reaper.ImGui_BeginPopupModal(ctx, popup_name, true, reaper.ImGui_WindowFlags_NoResize())
+  local visible, open = K.begin_modal(popup_name, true, reaper.ImGui_WindowFlags_NoResize())
   local confirmed = false
   local confirm_label = (cons and cons.confirm_label) or c.confirm_label
   local blocked = cons and cons.reason or nil
   if visible then
-    -- HC5, innermost first: an open combo or the Save as Default confirm over this modal takes Esc (and Enter)
-    -- before the modal does; a field being edited keeps Enter
+    -- HC5, innermost first: a popup open over this modal takes Esc before the modal does. Enter stays ImGui's own
     local over = reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
     if (not over and reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape())) or not open then
-      reaper.ImGui_CloseCurrentPopup(ctx)
-    end
-    if K.confirm_enter(c) and not over and not blocked and not reaper.ImGui_IsAnyItemActive(ctx)
-       and (reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Enter()) or reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_KeypadEnter())) then
-      confirmed = true
       reaper.ImGui_CloseCurrentPopup(ctx)
     end
 
@@ -14311,54 +15122,72 @@ K.confirm_draw = function(c, host, gone)
     -- modal, outside the body: the body takes the room above it and scrolls, so the buttons are always in view. The
     -- reason's line is kept even while there is no reason (a confirm with a consequence can get one), so nothing
     -- moves when it comes and goes (EP5)
-    local cancel_w = reaper.ImGui_CalcTextSize(ctx, "Cancel") + L.md * 2
-    local confirm_w = reaper.ImGui_CalcTextSize(ctx, confirm_label) + L.md * 2
+    local cancel_w = K.footer_btn_w("Cancel")
+    local confirm_w = K.footer_btn_w(confirm_label)
     local btn_h = reaper.ImGui_GetFrameHeight(ctx)
     local avail_w, avail_h = reaper.ImGui_GetContentRegionAvail(ctx)
     local _, spacing_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+    spacing_y = spacing_y or 0
     local reason_h = 0
     if blocked then
-      local _, wrapped_h = reaper.ImGui_CalcTextSize(ctx, blocked, nil, nil, false, avail_w)
-      reason_h = wrapped_h or 0
+      reason_h = K.text_wrap_h(blocked, avail_w or 1, S.line_gap)
     elseif c.consequence then
       reason_h = reaper.ImGui_GetTextLineHeight(ctx)
     end
-    local body_h = K.confirm_body_h(avail_h, btn_h, L.lg, reason_h, spacing_y or 0)
+    -- The footer's gap is exact (K.gap): K.confirm_body_h adds the item spacing on both sides of it
+    local body_h = K.confirm_body_h(avail_h, btn_h, S.footer_gap - spacing_y * 2, reason_h, spacing_y)
 
     local content_h = nil
-    -- Save as Default's confirm open over this one: the body child (the form) is dimmed with it (K.child_dim)
-    local nested_open = c.nested ~= nil and reaper.ImGui_IsPopupOpen(ctx, K.confirm_popup_name(c.nested))
     if reaper.ImGui_BeginChild(ctx, "##confirm_body", 0, body_h, 0) then
       local top_y = reaper.ImGui_GetCursorPosY(ctx) or 0
-      if c.form then K.confirm_form_draw(c) end
-      for i, line in ipairs(c.body_lines) do
-        if i > 1 then reaper.ImGui_Dummy(ctx, 0, L.sm) end
-        reaper.ImGui_TextWrapped(ctx, line)
+      -- A destructive confirm that cannot be undone opens with the red ! disc and its warning line
+      local body_w = (reaper.ImGui_GetContentRegionAvail(ctx)) or 1
+      -- Every block after the first starts S.block_gap under the last (an amber note S.note_gap)
+      local first = true
+      local function block(g)
+        if not first then K.gap(g or S.block_gap) end
+        first = false
       end
-      if c.list and #c.list > 0 then K.confirm_list(c) end
+      local warn = not c.safe and not c.undoable
+      if warn then
+        block()
+        K.confirm_warning_draw()
+      end
+      for _, line in ipairs(c.body_lines) do
+        block()
+        K.text_wrap(line, body_w, S.line_gap, P.text)
+      end
+      if c.list and #c.list > 0 then
+        block()
+        local t = K.tile_begin("confirm_list_" .. c.id, { label = K.CONFIRM_LIST_LABEL })
+        if t.open then K.confirm_list(c) end
+        K.tile_end(t)
+      end
       for _, line in ipairs(c.after_lines) do
-        reaper.ImGui_Dummy(ctx, 0, L.sm)
-        reaper.ImGui_TextWrapped(ctx, line)
+        block(S.note_gap)
+        K.amber_note(line, body_w)
       end
-      if c.checklist or c.check then K.confirm_targets(c, P, L) end
+      if c.checklist or c.check then
+        block()
+        K.confirm_targets(c, P, L)
+      end
       if cons then
         for _, line in ipairs(cons.lines or {}) do
-          reaper.ImGui_Dummy(ctx, 0, L.sm)
-          reaper.ImGui_TextWrapped(ctx, line)
+          block(S.note_gap)
+          K.amber_note(line, body_w)
         end
       end
       -- The content's height: the cursor is past the last item and its spacing (scrolling does not change it); the
       -- body's padding below is the same as above it
       local end_y = reaper.ImGui_GetCursorPosY(ctx)
-      if end_y then content_h = end_y - (spacing_y or 0) + top_y end
-      K.child_dim("confirm_body_" .. c.id, nested_open)
+      if end_y then content_h = end_y - spacing_y + top_y end
       reaper.ImGui_EndChild(ctx)
     end
     -- A confirm sized to its content: the body is as tall as what it draws (up to the most the window it opens from
     -- allows), the footer right under it; asked for next frame, before the modal begins
     if c.fit and content_h then
       local key = tostring(c.cons_key) .. "|" .. tostring(c.checklist and #c.checklist.rows or 0) .. "|"
-        .. tostring(math.floor((avail_w or 0) + 0.5)) .. "|" .. tostring(c.form_adv_open)
+        .. tostring(math.floor((avail_w or 0) + 0.5))
       if K.confirm_fit_due(c, key, body_h, content_h) then
         local win_w, win_h = reaper.ImGui_GetWindowSize(ctx)
         local win_x, win_y = reaper.ImGui_GetWindowPos(ctx)
@@ -14375,42 +15204,40 @@ K.confirm_draw = function(c, host, gone)
       end
     end
 
-    reaper.ImGui_Dummy(ctx, 0, L.lg)
+    K.gap(S.footer_gap)
     if blocked then
-      reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), P.text_dim)
-      reaper.ImGui_TextWrapped(ctx, blocked)
-      reaper.ImGui_PopStyleColor(ctx, 1)
+      K.text_wrap(blocked, avail_w or 1, S.line_gap, P.text_dim)
     elseif reason_h > 0 then
       reaper.ImGui_Dummy(ctx, 0, reason_h)
     end
-    Theme.hcenter(ctx, cancel_w + L.md + confirm_w)
+    Theme.right_align(ctx, cancel_w + S.btn_gap + confirm_w)
 
     if reaper.ImGui_Button(ctx, "Cancel###confirm_cancel", cancel_w, 0) then
       reaper.ImGui_CloseCurrentPopup(ctx)
     end
     reaper.ImGui_SetItemDefaultFocus(ctx)
-    reaper.ImGui_SameLine(ctx, 0, L.md)
+    reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
 
     if blocked then reaper.ImGui_BeginDisabled(ctx) end
-    if not c.safe then K.push_danger(P) end
-    if reaper.ImGui_Button(ctx, confirm_label .. "###confirm_ok", confirm_w, 0) and not blocked then
+    -- The confirm: red-tinted when destructive, the accent primary when safe
+    local ok_clicked
+    if c.safe then
+      ok_clicked = K.primary_button("confirm_ok", confirm_label, confirm_w)
+    else
+      K.push_danger(P)
+      ok_clicked = reaper.ImGui_Button(ctx, confirm_label .. "###confirm_ok", confirm_w, 0)
+      K.pop_danger()
+    end
+    if ok_clicked and not blocked then
       confirmed = true
       reaper.ImGui_CloseCurrentPopup(ctx)
     end
-    if not c.safe then K.pop_danger() end
     if blocked then
       reaper.ImGui_EndDisabled(ctx)
       if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()
           | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
         Theme.tooltip(ctx, blocked)
       end
-    end
-
-    -- Save as Default's confirm, over this modal: its scrim (Theme.modal_scrim, on this modal's draw list) dims this
-    -- modal's frame and footer; the body child, drawn above that list, is dimmed by K.child_dim. It stays inside the
-    -- window this modal is kept in
-    if c.nested then
-      K.confirm_draw(c.nested, { x = host_x, y = host_y, w = host_w, h = host_h }, function() c.nested = nil end)
     end
 
     reaper.ImGui_EndPopup(ctx)
@@ -14420,12 +15247,11 @@ K.confirm_draw = function(c, host, gone)
   -- The action runs once, after the modal was closed and its style / popup stacks are balanced
   if confirmed then
     c.confirmed = true
-    if c.form then c.on_confirm(c.form.values) else c.on_confirm(c.checked, c.ticked) end
+    c.on_confirm(c.checked, c.ticked)
   end
 
   if c.opened and not reaper.ImGui_IsPopupOpen(ctx, popup_name) then
     Theme.modal_scrim(ctx, popup_name) -- not open any more: releases the scrim's first-frame latch
-    c.nested = nil
     gone()
     if not c.confirmed and c.on_cancel then c.on_cancel() end
   end
@@ -14436,6 +15262,289 @@ local function draw_confirm_modal()
   if not c then return end
   -- An on_confirm that asks for a new confirm replaces this one: only this one is dropped
   K.confirm_draw(c, nil, function() if state.confirm == c then state.confirm = nil end end)
+end
+
+-- The tiles' width shares (docs/design/pitch-correct-analysis-card.md): the Key tile widest (its arrows), Notes narrow
+K.CARD_TILE_SHARE = { ["Vocal Range"] = 1.2, Key = 1.35, Notes = 0.7 }
+-- The keyboard's key shape, as shares of a white key's width: its height, and a black key's width and height
+K.KB_WHITE_H, K.KB_BLACK_W, K.KB_BLACK_H, K.KB_DOT_R = 2.0, 0.6, 0.6, 0.12
+K.KB_BLACK = { [1] = true, [3] = true, [6] = true, [8] = true, [10] = true }
+
+--- The title bar's \xE2\x93\x98 after the card's title (c.info: where the range and key came from), with its tooltip. Drawn on
+--- the card's draw list with the clip widened to the title bar; hovered by its rect (no item: the title bar takes no
+--- widgets).
+K.card_draw_info = function(c, P, L)
+  if not (c.info and #c.info > 0) then return end
+  local wx, wy = reaper.ImGui_GetWindowPos(ctx)
+  local ww = reaper.ImGui_GetWindowSize(ctx)
+  local bar_h = reaper.ImGui_GetFrameHeight(ctx)
+  local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
+  local title_w = reaper.ImGui_CalcTextSize(ctx, c.title or "") or 0
+  local hs = L.icon_sm.size * 0.5 + L.xs
+  local cx, cy = wx + (pad_x or L.md) + title_w + L.sm + hs, wy + bar_h * 0.5
+  -- clip false: the content's clip rect leaves the title bar out
+  local hovered = reaper.ImGui_IsMouseHoveringRect(ctx, cx - hs - L.xs, cy - hs - L.xs, cx + hs + L.xs, cy + hs + L.xs,
+    false)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  reaper.ImGui_DrawList_PushClipRect(dl, wx, wy, wx + ww, wy + bar_h, false)
+  Theme.icons.info(dl, cx, cy, hs, hovered and P.text or P.text_dim)
+  reaper.ImGui_DrawList_PopClipRect(dl)
+  if hovered then Theme.tooltip(ctx, table.concat(c.info, "\n\n")) end   -- one paragraph per line
+end
+
+--- The result tiles (c.rows of a single or again card): one tile per row, the same height, each a P.card face
+--- (lighter than the card's P.bg body) with
+--- its label (small, upper-case, dim) over its value (large bold). The Key tile of a close call holds the "2 fit"
+--- badge and \xE2\x80\xB9 key \xE2\x80\xBA; returns true when an arrow switched the key.
+K.card_draw_tiles = function(c, w, P, L)
+  local switched = false
+  local total = 0
+  for _, row in ipairs(c.rows) do total = total + (row.share or K.CARD_TILE_SHARE[row.label] or 1) end
+  local S = K.MODAL_SPACE
+  local gap, pad, pad_x = S.tile_gap, S.tile_pad_y, S.tile_pad_x
+  local free = w - gap * (#c.rows - 1)
+  local x0, y0 = reaper.ImGui_GetCursorScreenPos(ctx)
+  local pushed = Theme.push_font(ctx, fonts.small)
+  local label_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  if pushed then Theme.pop_font(ctx, pushed) end
+  pushed = Theme.push_font(ctx, fonts.large_bold)
+  local value_h = math.max(reaper.ImGui_GetTextLineHeight(ctx) or 0, L.icon_md.size + L.icon_md.pad * 2)
+  if pushed then Theme.pop_font(ctx, pushed) end
+  local tile_h = pad * 2 + label_h + L.xs + value_h
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local x = x0
+  for i, row in ipairs(c.rows) do
+    local tw = math.floor(free * (row.share or K.CARD_TILE_SHARE[row.label] or 1) / total)
+    if i == #c.rows then tw = x0 + w - x end
+    reaper.ImGui_DrawList_AddRectFilled(dl, x, y0, x + tw, y0 + tile_h, P.card, L.rounding)
+    local inner = tw - pad_x * 2
+    -- Label (and the close call's badge, at the right of the label row)
+    pushed = Theme.push_font(ctx, fonts.small)
+    local badge_w = 0
+    if row.choices then
+      badge_w = (reaper.ImGui_CalcTextSize(ctx, K.CARD_FIT_BADGE) or 0) + L.btn_sm.pad_x * 2
+      reaper.ImGui_SetCursorScreenPos(ctx, x + tw - pad_x - badge_w, y0 + pad - L.btn_sm.pad_y)
+      Theme.badge(ctx, K.CARD_FIT_BADGE, { color = P.yellow, preset = "sm", fonts = fonts, tooltip = K.CARD_FIT_TIP })
+    end
+    local label = fit_text(ctx, string.upper(row.label), inner - (badge_w > 0 and badge_w + L.sm or 0), "card_tile_label")
+    reaper.ImGui_SetCursorScreenPos(ctx, x + pad_x, y0 + pad)
+    reaper.ImGui_TextColored(ctx, P.text_dim, label)
+    if pushed then Theme.pop_font(ctx, pushed) end
+    -- Value
+    local vy = y0 + pad + label_h + L.xs
+    local choice = row.choices and row.choices[c.picked or 1]
+    if choice then
+      local btn = L.icon_md.size + L.icon_md.pad * 2
+      reaper.ImGui_SetCursorScreenPos(ctx, x + pad_x - L.icon_md.pad, vy + (value_h - btn) * 0.5)
+      if Theme.icon_btn(ctx, "card_key_prev", Theme.icons.tri_left) then switched = true end
+      reaper.ImGui_SetCursorScreenPos(ctx, x + tw - pad_x + L.icon_md.pad - btn, vy + (value_h - btn) * 0.5)
+      if Theme.icon_btn(ctx, "card_key_next", Theme.icons.tri_right) then switched = true end
+      pushed = Theme.push_font(ctx, fonts.large_bold)
+      local room = inner - btn * 2
+      local shown = fit_text(ctx, choice.text, room, "card_tile_value")
+      local tw_text = reaper.ImGui_CalcTextSize(ctx, shown) or 0
+      reaper.ImGui_SetCursorScreenPos(ctx, x + pad_x + btn - L.icon_md.pad + (room - tw_text) * 0.5, vy)
+      reaper.ImGui_TextColored(ctx, P.text, shown)
+      if pushed then Theme.pop_font(ctx, pushed) end
+      if shown ~= choice.text and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(ctx, choice.text)
+      end
+    else
+      pushed = Theme.push_font(ctx, fonts.large_bold)
+      local shown = fit_text(ctx, row.value or "", inner, "card_tile_value")
+      reaper.ImGui_SetCursorScreenPos(ctx, x + pad_x, vy)
+      reaper.ImGui_TextColored(ctx, row.dim and P.text_dim or P.text, shown)
+      if pushed then Theme.pop_font(ctx, pushed) end
+      if shown ~= row.value and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(ctx, row.value)
+      end
+    end
+    x = x + tw + gap
+  end
+  -- One item over the whole strip, so the window's layout knows its extent
+  reaper.ImGui_SetCursorScreenPos(ctx, x0, y0)
+  reaper.ImGui_Dummy(ctx, w, tile_h)
+  return switched
+end
+
+--- The done card's keyboard: the octaves from K.card_keyboard_span across width `w`, the lit range in the accent,
+--- a dot on each note of the shown key (ringed dark so it reads on every face): yellow for the key's notes, green
+--- (the canvas's corrected-pitch colour) for its root, and the C names underneath.
+K.card_draw_keyboard = function(c, w, P, L)
+  local first, last, lit_lo, lit_hi = K.card_keyboard_span(c)
+  if not first then return end
+  local key = K.card_shown_key(c)
+  local pcs = key and K.scale_pcs(key.key_idx, key.scale_idx, key.scale_user) or nil
+  local root = key and key.key_idx and (key.key_idx - 1) % 12 or nil
+  local whites = 0
+  for n = first, last do if not K.KB_BLACK[n % 12] then whites = whites + 1 end end
+  local ww = w / whites
+  local wh = math.floor(ww * K.KB_WHITE_H)
+  local bw, bh = ww * K.KB_BLACK_W, math.floor(wh * K.KB_BLACK_H)
+  local r = math.max(L.xs, ww * K.KB_DOT_R)
+  local x0, y0 = reaper.ImGui_GetCursorScreenPos(ctx)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local C = P.canvas
+  local marks = {}
+  local function mark(cx, cy, n)
+    if pcs and pcs[n % 12] then marks[#marks + 1] = { cx, cy, n % 12 == root } end
+  end
+  local i = 0
+  for n = first, last do
+    if not K.KB_BLACK[n % 12] then
+      local kx = x0 + i * ww
+      local lit = n >= lit_lo and n <= lit_hi
+      reaper.ImGui_DrawList_AddRectFilled(dl, kx + 0.5, y0, kx + ww - 0.5, y0 + wh, lit and P.accent or P.thumb,
+        L.rounding)
+      mark(kx + ww * 0.5, y0 + wh - r - L.md, n)
+      i = i + 1
+    end
+  end
+  i = 0
+  for n = first, last do
+    if K.KB_BLACK[n % 12] then
+      local kx = x0 + i * ww - bw * 0.5
+      local lit = n >= lit_lo and n <= lit_hi
+      reaper.ImGui_DrawList_AddRectFilled(dl, kx, y0, kx + bw, y0 + bh, lit and P.accent_press or P.border, L.rounding)
+      mark(kx + bw * 0.5, y0 + bh - r - L.sm, n)
+    else
+      i = i + 1
+    end
+  end
+  for _, m in ipairs(marks) do
+    reaper.ImGui_DrawList_AddCircleFilled(dl, m[1], m[2], r + 1, P.border)
+    reaper.ImGui_DrawList_AddCircleFilled(dl, m[1], m[2], r, m[3] and C.preview or P.yellow)
+  end
+  -- The C names under their keys (left out when the keys get too narrow to hold them)
+  local pushed = Theme.push_font(ctx, fonts.small)
+  local label_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  local name_w = reaper.ImGui_CalcTextSize(ctx, "C4") or 0
+  if ww >= name_w then
+    i = 0
+    for n = first, last do
+      if not K.KB_BLACK[n % 12] then
+        if n % 12 == 0 then
+          local name = midi_to_name(n)
+          local tw = reaper.ImGui_CalcTextSize(ctx, name) or 0
+          reaper.ImGui_DrawList_AddText(dl, x0 + i * ww + (ww - tw) * 0.5, y0 + wh + L.xs, P.text_dim, name)
+        end
+        i = i + 1
+      end
+    end
+  else
+    label_h = 0
+  end
+  if pushed then Theme.pop_font(ctx, pushed) end
+  reaper.ImGui_Dummy(ctx, w, wh + (label_h > 0 and label_h + L.xs or 0))
+end
+
+--- The BY TRACK tile of a batch card (c.rows, K.card_batch_row), `w` wide, while it runs and once done: the column
+--- heads TRACK / VOCAL RANGE / KEY (small, upper-case, dim), then one row per track: its name in bold | vocal range |
+--- key in a P.well chip (bold), each shortened to its column with the whole text as its tooltip ("–": not heard yet,
+--- dim). The track column takes the room the other two leave (the mockup's 1fr auto auto, K.MODAL_SPACE col_gap and
+--- track_row_gap). Past K.CARD_ROWS_MAX rows the rows scroll inside the tile.
+K.CARD_TRACK_HEADS = { "Track", "Vocal Range", "Key" }
+K.card_by_track_draw = function(c, w, P, L)
+  local S = K.MODAL_SPACE
+  local t = K.tile_begin("card_by_track", { w = w })   -- no label: the column heads say it (the user)
+  if t.open then
+    local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
+    local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+    -- The range and key columns as wide as their widest text (the head included), the key's with its chip padding
+    local pushed = Theme.push_font(ctx, fonts.small)
+    local head_w = { 0, text_w(string.upper(K.CARD_TRACK_HEADS[2])), text_w(string.upper(K.CARD_TRACK_HEADS[3])) }
+    if pushed then Theme.pop_font(ctx, pushed) end
+    local range_w, key_w = head_w[2], head_w[3]
+    pushed = Theme.push_font(ctx, fonts.default_bold)
+    for _, row in ipairs(c.rows) do
+      range_w = math.max(range_w, text_w(row.range or row.value or ""))
+      key_w = math.max(key_w, text_w(row.key or K.DASH_TEXT) + S.chip_pad_x * 2)
+    end
+    if pushed then Theme.pop_font(ctx, pushed) end
+    -- A narrow card: the track keeps a third, the other two give way (shortened)
+    local track_min = math.floor(t.inner_w / 3)
+    local over = range_w + key_w + S.col_gap * 2 + track_min - t.inner_w
+    if over > 0 then
+      local cut = math.min(over, range_w + key_w - S.chip_pad_x * 2)
+      range_w = math.max(1, range_w - math.ceil(cut / 2))
+      key_w = math.max(S.chip_pad_x * 2 + 1, key_w - math.floor(cut / 2))
+    end
+    local track_w = math.max(1, t.inner_w - range_w - key_w - S.col_gap * 2)
+    -- Each column's offset from the rows' left edge
+    local offs = { 0, track_w + S.col_gap, track_w + S.col_gap + range_w + S.col_gap }
+    local x0 = reaper.ImGui_GetCursorPosX(ctx) or 0
+    local widths = { track_w, range_w, key_w }
+
+    -- The heads
+    pushed = Theme.push_font(ctx, fonts.small)
+    for i, head in ipairs(K.CARD_TRACK_HEADS) do
+      if i > 1 then reaper.ImGui_SameLine(ctx, 0, 0) end
+      reaper.ImGui_SetCursorPosX(ctx, x0 + offs[i])
+      reaper.ImGui_TextColored(ctx, P.text_dim, fit_text(ctx, string.upper(head), widths[i], "card_head"))
+    end
+    if pushed then Theme.pop_font(ctx, pushed) end
+    K.gap(S.track_row_gap)
+
+    local function cell_text(bx, text, col, tag, i, font)
+      local f = font and Theme.push_font(ctx, font) or nil
+      local shown = fit_text(ctx, text, widths[i], tag)
+      reaper.ImGui_SetCursorPosX(ctx, bx + offs[i])
+      reaper.ImGui_TextColored(ctx, col, shown)
+      if f then Theme.pop_font(ctx, f) end
+      if shown ~= text and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(ctx, text)
+      end
+    end
+    local function rows_draw()
+      local bx = reaper.ImGui_GetCursorPosX(ctx) or 0   -- inside the scrolling child its own x
+      for i, row in ipairs(c.rows) do
+        if i > 1 then K.gap(S.track_row_gap) end
+        reaper.ImGui_PushID(ctx, i)
+        local dim = row.dim and P.text_dim or P.text
+        cell_text(bx, row.label or "", P.text, "card_label", 1, fonts.default_bold)
+        reaper.ImGui_SameLine(ctx, 0, 0)
+        cell_text(bx, row.range or row.value or "", dim, "card_range", 2)
+        reaper.ImGui_SameLine(ctx, 0, 0)
+        reaper.ImGui_SetCursorPosX(ctx, bx + offs[3])
+        -- The key in a chip: a P.well rect as tall as the row's line, its text bold
+        local key = row.key or K.DASH_TEXT
+        local f = Theme.push_font(ctx, fonts.default_bold)
+        local shown = fit_text(ctx, key, math.max(key_w - S.chip_pad_x * 2, 1), "card_chip")
+        local tw = text_w(shown)
+        local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+        local dl = reaper.ImGui_GetWindowDrawList(ctx)
+        if x and y and dl then
+          reaper.ImGui_DrawList_AddRectFilled(dl, x, y, x + tw + S.chip_pad_x * 2, y + line_h, P.well, L.rounding)
+          reaper.ImGui_DrawList_AddText(dl, x + S.chip_pad_x, y, dim, shown)
+        end
+        if f then Theme.pop_font(ctx, f) end
+        reaper.ImGui_Dummy(ctx, tw + S.chip_pad_x * 2, line_h)
+        if shown ~= key and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+          Theme.tooltip(ctx, key)
+        end
+        reaper.ImGui_PopID(ctx)
+      end
+    end
+    if #c.rows > K.CARD_ROWS_MAX then
+      local list_h = K.CARD_ROWS_MAX * line_h + (K.CARD_ROWS_MAX - 1) * S.track_row_gap
+      if reaper.ImGui_BeginChild(ctx, "##card_by_track_rows", t.inner_w, list_h, reaper.ImGui_ChildFlags_None()) then
+        rows_draw()
+        reaper.ImGui_EndChild(ctx)
+      end
+    else
+      rows_draw()
+    end
+  end
+  K.tile_end(t)
+end
+
+K.FORM_CARD_HIDDEN_ALPHA = 0.01   -- the unmeasured first frame: as good as invisible, but not 0 (see K.form_card_draw)
+
+--- The analysis card's dim layer over the canvas `rect` (the modal scrim's colour), the canvas only.
+K.form_card_dim = function(draw_list, rect)
+  if not (draw_list and rect) then return end
+  reaper.ImGui_DrawList_AddRectFilled(draw_list, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h,
+    Theme.get_palette().dim_bg)
 end
 
 --- The Analysis card (K.card) as a modal of the window, begun like the window's other modals: kept inside the
@@ -14450,7 +15559,8 @@ K.card_draw = function()
   local flags = reaper.ImGui_WindowFlags_NoResize() | reaper.ImGui_WindowFlags_NoMove()
   if not c then
     if reaper.ImGui_IsPopupOpen(ctx, K.CARD_POPUP) then
-      if reaper.ImGui_BeginPopupModal(ctx, K.CARD_POPUP, nil, flags) then
+      local closing = K.begin_modal(K.CARD_POPUP, nil, flags)   -- as when it is drawn
+      if closing then
         reaper.ImGui_CloseCurrentPopup(ctx)
         reaper.ImGui_EndPopup(ctx)
       end
@@ -14479,7 +15589,9 @@ K.card_draw = function()
   -- Not measured yet: drawn see-through for that frame (the scrim as usual), then placed with its real size
   local hidden = c.size == nil
   if hidden then reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), 0) end
-  local visible = reaper.ImGui_BeginPopupModal(ctx, name, nil, flags)
+  -- The card's body is the window's P.bg, so its P.card tiles stand out lighter, with the modals' padding
+  -- (docs/design/pitch-correct-analysis-card.md, K.begin_modal)
+  local visible = K.begin_modal(name, nil, flags)
   if not visible then
     if hidden then reaper.ImGui_PopStyleVar(ctx, 1) end
     return
@@ -14494,94 +15606,101 @@ K.card_draw = function()
   elseif not running and (reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Enter())
       or reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_KeypadEnter())) then
     confirm = true
+  elseif not running and K.card_choices(c) and (reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_LeftArrow())
+      or reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_RightArrow())) then
+    c.picked = (c.picked == 2) and 1 or 2   -- two candidates: either arrow shows the other
   end
+  K.card_draw_info(c, P, L)
 
+  local S = K.MODAL_SPACE
   local content_w = reaper.ImGui_GetContentRegionAvail(ctx) or 0
   local function tip_if_cut(shown, full)
     if shown ~= full and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
       Theme.tooltip(ctx, full)
     end
   end
-  local function wrapped(text, col)
-    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), col)
-    reaper.ImGui_TextWrapped(ctx, text)
-    reaper.ImGui_PopStyleColor(ctx, 1)
-  end
   local function draw_lines()
     for i, line in ipairs(c.lines) do
-      if i > 1 then reaper.ImGui_Dummy(ctx, 0, L.xs) end
-      wrapped(line, P.text_dim)
+      if i > 1 then K.gap(S.block_gap) end
+      K.text_wrap(line, math.max(content_w, 1), S.line_gap, P.text_dim)
     end
   end
+  -- Every block after the first starts `g` under the last
+  local first = true
+  local function block(g)
+    if not first then K.gap(g) end
+    first = false
+  end
 
-  -- What it is doing (the item's name once done), shortened to the card's width with the whole line in its tooltip
+  -- What it is doing, shortened to the card's width with the whole line in its tooltip. Once done it names what the
+  -- results are about: a green check disc and the item's name in bold, measured in that font
   if c.step then
-    local shown = fit_text(ctx, c.step, content_w, "card_step")
+    block(S.block_gap)
+    local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+    local name_x = (not running) and (line_h + L.sm) or 0
+    local pushed = (not running) and Theme.push_font(ctx, fonts.default_bold) or nil
+    local shown = fit_text(ctx, c.step, content_w - name_x, pushed and "card_name" or "card_step")
     Theme.align(ctx)
+    if name_x > 0 then reaper.ImGui_SetCursorPosX(ctx, reaper.ImGui_GetCursorPosX(ctx) + name_x) end
     reaper.ImGui_Text(ctx, shown)
+    if pushed then Theme.pop_font(ctx, pushed) end
     tip_if_cut(shown, c.step)
+    if name_x > 0 then
+      -- The check disc, centred on the name's line
+      local x1, y1 = reaper.ImGui_GetItemRectMin(ctx)
+      local _, y2 = reaper.ImGui_GetItemRectMax(ctx)
+      local hs = line_h * 0.5
+      local dx, dy = x1 - name_x + hs, (y1 + y2) * 0.5
+      local dl = reaper.ImGui_GetWindowDrawList(ctx)
+      reaper.ImGui_DrawList_AddCircleFilled(dl, dx, dy, hs, P.green)
+      Theme.icons.check(dl, dx, dy, hs * 0.6, Theme.label_on(P.green))
+    end
   end
   if running then
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
+    block(S.block_gap)
     local progress = math.max(0, math.min(1, c.progress or 0))
     Theme.progress_bar(ctx, progress, { overlay = string.format("%d%%", math.floor(progress * 100)) })
-    reaper.ImGui_Dummy(ctx, 0, L.sm)
   end
-  -- A batch's summary sits above its track list
+  -- A batch's summary sits above its tiles
   if c.kind == "batch" and #c.lines > 0 then
-    reaper.ImGui_Dummy(ctx, 0, L.md)
+    block(S.block_gap)
     draw_lines()
   end
 
-  if #c.rows > 0 then
-    reaper.ImGui_Dummy(ctx, 0, L.md)
-    local label_w = 0
-    for _, row in ipairs(c.rows) do label_w = math.max(label_w, (reaper.ImGui_CalcTextSize(ctx, row.label)) or 0) end
-    label_w = math.min(label_w, math.floor(content_w / 2))   -- a long track name is shortened, not the values
-    local table_flags = reaper.ImGui_TableFlags_None()
-    local outer_h = 0
-    if #c.rows > K.CARD_ROWS_MAX then   -- a long track list scrolls inside the card
-      table_flags = table_flags | reaper.ImGui_TableFlags_ScrollY()
-      outer_h = K.CARD_ROWS_MAX * ((reaper.ImGui_GetTextLineHeight(ctx) or 0) + L.xs * 2)
+  if #c.rows > 0 and c.kind ~= "batch" then
+    block(S.head_gap)
+    if K.card_draw_tiles(c, content_w, P, L) then c.picked = (c.picked == 2) and 1 or 2 end
+    if not running then
+      block(S.head_gap)
+      K.card_draw_keyboard(c, content_w, P, L)
     end
-    if reaper.ImGui_BeginTable(ctx, "##card_rows", 2, table_flags, 0, outer_h) then
-      reaper.ImGui_TableSetupColumn(ctx, "##label", reaper.ImGui_TableColumnFlags_WidthFixed(), label_w + L.md)
-      reaper.ImGui_TableSetupColumn(ctx, "##value", reaper.ImGui_TableColumnFlags_WidthStretch(), 1)
-      for _, row in ipairs(c.rows) do
-        reaper.ImGui_TableNextRow(ctx)
-        reaper.ImGui_TableSetColumnIndex(ctx, 0)
-        local label = fit_text(ctx, row.label, label_w, "card_label")
-        reaper.ImGui_TextColored(ctx, P.text_dim, label)
-        tip_if_cut(label, row.label)
-        reaper.ImGui_TableSetColumnIndex(ctx, 1)
-        if row.choices then
-          -- A close call: the two candidates, the one in use marked (CL2: a radio mark, not colour alone)
-          for ci, choice in ipairs(row.choices) do
-            if ci > 1 then reaper.ImGui_Dummy(ctx, 0, L.xs) end
-            if reaper.ImGui_RadioButton(ctx, choice.text .. "###card_key_" .. ci, c.picked == ci) then c.picked = ci end
-          end
-          if row.note then wrapped(row.note, P.text_dim) end
-        else
-          wrapped(row.value, row.dim and P.text_dim or P.text)
-        end
-      end
-      reaper.ImGui_EndTable(ctx)
+  else
+    -- A batch: once done the three stat tiles; while it runs and once done the tracks in a BY TRACK tile ("–": a
+    -- track not heard yet)
+    if not running and c.stats then
+      block(S.head_gap)
+      K.card_draw_tiles({ rows = c.stats }, content_w, P, L)
+    end
+    if #c.rows > 0 then
+      block((not running and c.stats) and S.tile_gap or S.head_gap)
+      K.card_by_track_draw(c, content_w, P, L)
     end
   end
   if c.kind ~= "batch" and #c.lines > 0 then
-    reaper.ImGui_Dummy(ctx, 0, L.md)
+    block(S.head_gap)
     draw_lines()
   end
 
-  -- One button at a time, at the right: Cancel while it runs, then OK, both plain buttons as in the window's other
-  -- modals (their Cancel, and the confirm of one that loses nothing)
-  reaper.ImGui_Dummy(ctx, 0, L.lg)
-  local label = running and "Cancel" or "OK"
-  local btn_w = ((reaper.ImGui_CalcTextSize(ctx, label)) or 0) + L.md * 2
+  -- One button at a time, at the right: Cancel while it runs (a plain button, as the window's other modals' Cancel),
+  -- then Done, the card's primary action (it keeps the key shown): the solid accent face of the Analyze button
+  -- (Theme.toggle_button's "on" look, fitted to 4.5:1 in both theme modes)
+  block(S.footer_gap)
+  local label = running and "Cancel" or "Done"
+  local btn_w = K.footer_btn_w(label)
   Theme.right_align(ctx, btn_w)
   if running then
     if reaper.ImGui_Button(ctx, "Cancel###card_cancel", btn_w, 0) then cancel = true end
-  elseif reaper.ImGui_Button(ctx, "OK###card_ok", btn_w, 0) then
+  elseif Theme.toggle_button(ctx, "card_ok", label, true, { w = btn_w }) then
     confirm = true
   end
   if cancel or close or confirm then reaper.ImGui_CloseCurrentPopup(ctx) end
@@ -14628,7 +15747,7 @@ end
 ---   id        "snap", "quantize", "cursor" (edit cursor to the note's middle), "split" (at the edit cursor) or "merge"
 ---   note_idx  the note to split or move the cursor to (default: the primary selected note)
 K.note_action = function(id, note_idx)
-  local undo_hint = string.format(" %s+Z to undo", K.MOD_LABEL)
+  local undo_hint = " Undo reverts this."
   if id == "cursor" then
     -- Navigation, like a click on the ruler: playback follows, no undo point
     local idx = note_idx or state.selected_note
@@ -14736,179 +15855,394 @@ K.target_form = function()
   return nil
 end
 
---- The Re-Analyze… modal (a request_confirm request without on_confirm) for an item named `name` whose notes hold
---- `edited` edits, seeded with a copy of `form`.
-K.reanalyze_request = function(edited, name, form)
-  local body
-  if edited > 0 then
-    body = {
-      string.format("This replaces the detected notes and discards your edits to %d %s.",
-        edited, plural(edited, "note", "notes")),
-      K.REANALYZE_VALUES_LINE,
-      string.format("%s+Z restores them once the analysis has finished.", K.MOD_LABEL),
-    }
-  else
-    body = { K.REANALYZE_VALUES_LINE }
-  end
-  return {
-    id = "reanalyze",
-    title = string.format("Re-analyze %s?", name),
-    form = K.form_copy(form),
-    body_lines = body,
-    confirm_label = "Re-Analyze",
-    fit = true,
-    safe = edited == 0,
-  }
+-------------------------------------------------------------------------------
+-- THE ANALYSIS CARD ON THE CANVAS (docs/design/pitch-correct-modals.md, revision 4)
+-------------------------------------------------------------------------------
+-- New analysis, Re-analyze and Analyze Selected Items are one card drawn on the canvas, not a popup: the top bar and
+-- the Pitched Items list stay usable while it shows, and its targets, title and button follow the selection live.
+
+--- Set by "…" > Re-Analyze… / Analyze Selected Items (N)… over an analysed item (K.form_card_open): the card then
+--- shows over the item's notes until Cancel, Esc or the analysis starts. { form = the card's copy of the open item's
+--- form (made again when the open item changes), batch_form = the card's own batch form, from the defaults }.
+--- nil: the card shows only on its own, over an item with nothing to edit (K.empty_canvas).
+K.form_card_menu = nil
+-- What the card measured last frame (K.form_card_draw): { content_h = its body's content, extra = everything but the
+-- body (title strip, padding, footer) }. nil: not measured yet (the card is drawn see-through for that frame)
+K.form_card_ui = nil
+-- The card's least distance from the canvas edges
+K.FORM_CARD_MARGIN = Theme.layout.lg
+
+K.FORM_CARD_COPY = {
+  no_target_title = "Analyze an item",
+  no_notes = "No pitched notes found. Try another Vocal Range or Detection Mode.",
+  has_notes = "Has notes",
+  tip_single = "Detect the pitch of the selected audio item",
+  busy = "Analysis in progress",
+  replaces = "This replaces the detected notes and discards your edits to %d %s.",
+  restores = "Undo restores them once the analysis has finished.",
+  skipped_one = "1 other selected item is skipped.",
+  skipped_many = "%d other selected items are skipped.",
+  not_in = "This item is not one of them.",
+}
+
+--- True while an analysis, a batch or its listening pass runs: the card cannot start another one.
+K.form_card_busy = function()
+  return state.is_analyzing == true or K.batch ~= nil or (state.pre and true or false)
 end
 
---- "…" > Analyze / Re-Analyze…: an item without notes is analysed at once with the canvas form's values (they are
---- on screen); an analysed item opens the Re-Analyze… modal, seeded from its own stored values (else the defaults).
+--- True when the open item holds notes (an analysed item: the card shows over it only when asked from "…").
+K.form_card_has_notes = function()
+  return state.notes ~= nil and #state.notes > 0
+end
+
+--- "…" > Re-Analyze… / Analyze Selected Items (N)…: the card over the open item's notes (nothing while analysing).
+K.form_card_open = function()
+  if K.form_card_busy() then return end
+  K.form_card_menu = K.form_card_menu or {}
+end
+
+--- Whether the analysis card shows on the canvas this frame, and whether it was asked from "…" over an analysed item
+--- (then it has Cancel and Esc closes it, K.form_card_close). An ask from "…" that no longer applies (the open item
+--- holds no notes any more, or an analysis runs) is dropped.
+K.form_card_shows = function()
+  local menu = K.form_card_menu ~= nil and K.form_card_has_notes() and not K.form_card_busy()
+  if K.form_card_menu and not menu then K.form_card_menu = nil end
+  return menu or K.empty_canvas() == true, menu
+end
+
+--- HC5: Esc closes the card first when it was asked from "…" (the canvas's innermost layer). Returns true when it did.
+K.form_card_close = function()
+  local _, menu = K.form_card_shows()
+  if not menu then return false end
+  K.form_card_menu = nil
+  return true
+end
+
+--- Mark the entries (K.batch_selection's takes) that hold an analysis this window has not loaded (pasted, duplicated,
+--- or their project opened after the script started): they hold notes a batch would replace too.
+K.batch_mark_stored = function(entries)
+  for _, entry in ipairs(entries) do
+    if not entry.has_notes and not state.session_takes[entry.guid] and entry.take and read_take_raw(entry.take) ~= "" then
+      entry.has_notes = true
+    end
+  end
+end
+
+--- K.batch_peek with what the card lists (peek.rows: { name, where } per selected audio item, where = "Has notes · "
+--- for one holding notes, then its track and its start as REAPER's ruler shows it, items often share a name), the
+--- stored analyses marked (K.batch_mark_stored). Worked out once per answer of K.batch_peek (it keeps its answer
+--- while the selection and the project stay the same).
+K.form_card_peek = function(now)
+  local peek = K.batch_peek(now)
+  if not peek.rows then
+    local takes = peek.takes or {}
+    K.batch_mark_stored(takes)
+    local rows, with_notes = {}, 0
+    for _, entry in ipairs(takes) do
+      local at = reaper.format_timestr_pos(entry.pos or 0, "", -1) or ""
+      local where = (entry.track ~= nil and entry.track ~= "") and (entry.track .. " · " .. at) or at
+      if entry.has_notes then
+        with_notes = with_notes + 1
+        where = K.FORM_CARD_COPY.has_notes .. " · " .. where
+      end
+      rows[#rows + 1] = { name = entry.name, where = where }
+    end
+    peek.rows, peek.with_notes = rows, with_notes
+  end
+  return peek
+end
+
+--- What the analysis card says and offers now. Pure. a = { peek (K.form_card_peek's answer), menu (asked from "…"),
+--- has_target (an open item), name (its take name), has_notes (it holds notes), no_notes (analysed, no pitched note
+--- found), edited (its edited notes), busy (K.form_card_busy) }. Two or more audio items selected: a batch over
+--- them; else the open item. Returns { batch, n, title, label (the primary), tip (its tooltip), info_lines (text
+--- above the form), list (the ITEMS tile's rows, a batch only), notes (amber notes: what is lost, the undo line),
+--- safe (nothing the user made is lost: the accent primary, and Enter runs it), reason (why it cannot start now,
+--- nil: it can), cancel (Cancel shows: asked from "…"), edited }.
+K.form_card_model = function(a)
+  local peek = a.peek
+  local C = K.FORM_CARD_COPY
+  local m = { batch = (peek.n or 0) >= 2, n = peek.n or 0, info_lines = {}, notes = {}, list = nil, safe = true,
+    cancel = a.menu == true, edited = a.edited or 0 }
+  if m.batch then
+    m.title = string.format("Analyze %d items", m.n)
+    m.label = string.format("Analyze %d Items", m.n)
+    m.tip = K.batch_tip(m.n)
+    if (peek.skipped or 0) == 1 then
+      m.info_lines[#m.info_lines + 1] = C.skipped_one
+    elseif (peek.skipped or 0) > 1 then
+      m.info_lines[#m.info_lines + 1] = string.format(C.skipped_many, peek.skipped)
+    end
+    if a.has_target and not peek.target_in then m.info_lines[#m.info_lines + 1] = C.not_in end
+    local warn = K.batch_confirm(peek.takes or {})
+    if warn then
+      -- The items tile lists every target: the line ends here, not with a colon before the ones holding notes
+      for _, line in ipairs(warn.body_lines) do m.notes[#m.notes + 1] = (line:gsub(":$", ".")) end
+      for _, line in ipairs(warn.after_lines or {}) do m.notes[#m.notes + 1] = line end
+      m.safe = false
+    end
+    m.list = peek.rows
+  elseif a.has_target then
+    local name = (a.name and a.name ~= "") and a.name or "this item"
+    local analysed = a.has_notes or a.no_notes
+    m.title = string.format(analysed and "Re-analyze %s" or "Analyze %s", name)
+    m.label = analysed and "Re-Analyze" or "Analyze Item"
+    m.tip = C.tip_single
+    if a.no_notes then m.info_lines[1] = C.no_notes end
+    if a.has_notes and m.edited > 0 then
+      m.notes = { string.format(C.replaces, m.edited, plural(m.edited, "note", "notes")),
+        C.restores }
+      m.safe = false
+    end
+  else
+    m.title, m.label, m.tip = C.no_target_title, "Analyze Item", C.tip_single
+    m.info_lines[1] = K.FORM_COPY.no_target
+    m.reason = K.FORM_COPY.no_target
+  end
+  if a.busy then m.reason = C.busy end
+  return m
+end
+
+--- True when Enter may start what the card `m` (K.form_card_model) offers: nothing the user made is lost and nothing
+--- is in the way. Pure.
+K.form_card_enter_ok = function(m)
+  return m.safe == true and m.reason == nil
+end
+
+--- The form the card `m` edits, and why it cannot be edited now (nil: it can). Asked from "…": the card's own, a copy
+--- of the open item's form (made again when the open item changes, so Cancel leaves the item's form as it was), or
+--- for a batch a form of the defaults (as the batch always had). Else the canvas's (K.canvas_form): the open item's
+--- own form. While an analysis runs: the values it runs with, locked.
+K.form_card_form = function(m, has_target)
+  local menu = K.form_card_menu
+  if menu and m.cancel and not state.is_analyzing then
+    if m.batch then
+      menu.batch_form = menu.batch_form or K.form_new("batch", nil)
+      return menu.batch_form, nil
+    end
+    local guid = state.target_take_guid
+    if not menu.form or menu.form.guid ~= guid then
+      menu.form = K.form_copy(K.target_form() or K.form_new(guid, state.session_takes[guid or ""]))
+    end
+    return menu.form, nil
+  end
+  return K.canvas_form(has_target, m.batch)
+end
+
+--- Start what the card `m` offers with `values` (its form's): a batch over the audio items selected now (read afresh,
+--- as a batch always is: K.batch_start), or the open item (start_analysis). The ask from "…" is done with; the
+--- Analysis card shows the progress.
+K.form_card_start = function(m, values)
+  if K.form_card_busy() then return end
+  K.form_card_menu = nil
+  if m.batch then
+    local sel = K.batch_selection()
+    if #sel.takes == 0 then
+      set_status("Select an audio item first")
+      return
+    end
+    K.batch_mark_stored(sel.takes)
+    K.batch_start(sel.takes, values)
+    return
+  end
+  local guid = state.target_take_guid
+  start_analysis(values)
+  -- An item whose values go back to the defaults is told so once the new analysis is written (nothing edited:
+  -- with edits the notes line already says what goes)
+  if (state.is_analyzing or state.pre) and m.edited == 0 and K.item_off_defaults(state.session_takes[guid or ""]) > 0 then
+    K.reanalyze_status_guid = guid
+  end
+end
+
+--- The analysis card (K.form_card_model) on the canvas `rect` ({ x, y, w, h }, screen; its draw list `draw_list`):
+--- a dim layer in the modal scrim's colour over the canvas only, then the card centred on it and held inside it
+--- (K.card_center), drawn like a modal in a child window so its widgets work: the title strip (P.title, the title in
+--- P.text_dim), the P.bg body with the modals' padding (the info lines, the form tile K.form_card_form_draw, the
+--- ITEMS tile of a batch, the amber notes), and the footer (Cancel when asked from "…", the primary: the accent, or
+--- red-tinted when edits would be lost). As tall as its content, up to the canvas less K.FORM_CARD_MARGIN at each
+--- side: then the body scrolls and the footer stays in view. menu = it was asked from "…" (K.form_card_shows).
+--- Enter runs the primary while safe (K.form_card_enter_ok), no popup or modal is open and no field is active.
+K.form_card_draw = function(draw_list, rect, menu)
+  if not rect then return end
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local S = K.MODAL_SPACE
+  local target_take = K.frame_target()
+  local has_target = target_take ~= nil
+  local has_notes = K.form_card_has_notes()
+  local _, no_notes = K.empty_canvas()
+  local m = K.form_card_model({
+    peek = K.form_card_peek(reaper.time_precise()), menu = menu, has_target = has_target,
+    name = state.target_take_name, has_notes = has_notes, no_notes = no_notes,
+    edited = has_notes and count_modified_notes() or 0, busy = K.form_card_busy(),
+  })
+  local form, why = K.form_card_form(m, has_target)
+  if not why and K.form_card_busy() then why = K.LOCKED_REASON end
+  local under_modal = K.window_modal_now == true   -- asked in the main window's scope (K.window_modal_open)
+
+  -- The dim layer: the canvas only (the top bar and Pitched Items stay as they are)
+  K.form_card_dim(draw_list, rect)
+
+  -- Its size: at least as wide as the form's full rows (label | control | \xE2\x86\xBA in its tile, K.form_fit), the canvas
+  -- permitting; the body as tall as its content (measured last frame), up to the room the canvas leaves
+  local mt = K.form_metrics()
+  local margin = K.FORM_CARD_MARGIN
+  local need_w = mt.label_w + mt.control_w + mt.frame_h + S.control_gap * 2 + S.tile_pad_x * 2 + S.body_pad * 2
+  local w = math.floor(math.max(1, math.min(math.max(L.modal_sm.w, need_w), rect.w - margin * 2)))
+  local ui = K.form_card_ui or {}
+  K.form_card_ui = ui
+  local title_h = reaper.ImGui_GetFrameHeight(ctx) or 0
+  local hidden = ui.content_h == nil or ui.extra == nil
+  local extra = ui.extra or (title_h * 2 + S.body_pad * 2 + S.footer_gap)   -- an estimate until measured
+  local max_body = math.max(1, rect.h - margin * 2 - extra)
+  local fits = ui.content_h ~= nil and ui.content_h <= max_body
+  local body_h = math.max(1, math.min(ui.content_h or max_body, max_body))
+  local card_h = math.floor(extra + body_h + 0.5)
+  local cx, cy = K.card_center(rect, rect, { w = w, h = card_h })
+  local x, y = math.floor(cx - w * 0.5), math.floor(cy - card_h * 0.5)
+
+  local go, cancel = false, false
+  if not hidden and not under_modal and K.form_card_enter_ok(m)
+     and not reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
+     and not reaper.ImGui_IsAnyItemActive(ctx)
+     and (reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Enter())
+       or reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_KeypadEnter())) then
+    go = true
+  end
+
+  -- Not measured yet: drawn see-through for that frame, then with its real size
+  -- (not alpha 0: Dear ImGui skips a window begun at alpha 0, so BeginChild returned false every frame and the card
+  -- was never measured, seen in REAPER 2026-11-28)
+  if hidden then reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), K.FORM_CARD_HIDDEN_ALPHA) end
+  local _, spacing_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+  spacing_y = spacing_y or 0
+  reaper.ImGui_SetCursorScreenPos(ctx, x, y)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ChildBg(), P.bg)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), P.border)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), S.body_pad, S.body_pad)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ChildRounding(), L.rounding)
+  local card_open = reaper.ImGui_BeginChild(ctx, "##form_card", w, card_h, reaper.ImGui_ChildFlags_Borders(),
+    reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse())
+  -- Taken by BeginChild: the frame's padding, rounding and border; the widgets inside keep the theme's own
+  reaper.ImGui_PopStyleVar(ctx, 2)
+  reaper.ImGui_PopStyleColor(ctx, 1)   -- Border
+  if card_open then
+    -- The title strip, as a modal's title bar (inside the card's border): the title shortened, in full on hover
+    local wx, wy = reaper.ImGui_GetWindowPos(ctx)
+    local ww = reaper.ImGui_GetWindowSize(ctx)
+    local dl = reaper.ImGui_GetWindowDrawList(ctx)
+    if wx and wy and ww and dl then
+      local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or L.md
+      local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+      local shown = fit_text(ctx, m.title, math.max(ww - pad_x * 2, 1), "form_card_title")
+      reaper.ImGui_DrawList_PushClipRect(dl, wx, wy, wx + ww, wy + title_h, false)
+      reaper.ImGui_DrawList_AddRectFilled(dl, wx + L.border, wy + L.border, wx + ww - L.border, wy + title_h, P.title,
+        L.rounding, reaper.ImGui_DrawFlags_RoundCornersTop())
+      reaper.ImGui_DrawList_AddText(dl, wx + pad_x, wy + (title_h - line_h) * 0.5, P.text_dim, shown)
+      reaper.ImGui_DrawList_PopClipRect(dl)
+      if shown ~= m.title and reaper.ImGui_IsWindowHovered(ctx)
+         and reaper.ImGui_IsMouseHoveringRect(ctx, wx, wy, wx + ww, wy + title_h, false) then
+        Theme.tooltip(ctx, m.title)
+      end
+    end
+    reaper.ImGui_SetCursorPosY(ctx, title_h + S.body_pad)
+
+    -- The body: scrolls when the canvas is too short for it (the footer stays under it)
+    local body_flags = fits and (reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse())
+      or reaper.ImGui_WindowFlags_None()
+    K.form_card_drawing = true   -- its tiles draw without a splitter (K.tile_begin)
+    if reaper.ImGui_BeginChild(ctx, "##form_card_body", 0, body_h, reaper.ImGui_ChildFlags_None(), body_flags) then
+      local body_w = (reaper.ImGui_GetContentRegionAvail(ctx)) or 1
+      -- Every block after the first starts S.block_gap under the last (an amber note S.note_gap)
+      local first = true
+      local function block(g)
+        if not first then K.gap(g or S.block_gap) end
+        first = false
+      end
+      if why == K.LOCKED_REASON then
+        block()
+        K.text_wrap(why, body_w, S.line_gap, P.text_dim)
+      end
+      for _, line in ipairs(m.info_lines) do
+        block()
+        K.text_wrap(line, body_w, S.line_gap, P.text)
+      end
+      block()
+      K.form_card_form_draw(form, why)
+      if m.list and #m.list > 0 then
+        block()
+        local t = K.tile_begin("form_card_items", { label = K.CONFIRM_LIST_LABEL })
+        if t.open then K.confirm_list({ list = m.list }) end
+        K.tile_end(t)
+      end
+      for _, line in ipairs(m.notes) do
+        block(S.note_gap)
+        K.amber_note(line, body_w)
+      end
+      -- The content's height: the cursor is past the last item and its spacing (scrolling does not change it)
+      local end_y = reaper.ImGui_GetCursorPosY(ctx)
+      if end_y then ui.content_h = math.max(1, end_y - spacing_y) end
+      K.child_dim("form_card_body", under_modal)
+      reaper.ImGui_EndChild(ctx)
+    end
+    K.form_card_drawing = false
+
+    -- The footer: Cancel (asked from "…"), then the primary at the right
+    K.gap(S.footer_gap)
+    local cancel_w = m.cancel and K.footer_btn_w("Cancel") or 0
+    local go_w = K.footer_btn_w(m.label)
+    Theme.right_align(ctx, go_w + (m.cancel and (cancel_w + S.btn_gap) or 0))
+    if m.cancel then
+      if reaper.ImGui_Button(ctx, "Cancel###form_card_cancel", cancel_w, 0) then cancel = true end
+      reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
+    end
+    local blocked = m.reason ~= nil
+    if blocked then reaper.ImGui_BeginDisabled(ctx) end
+    local clicked
+    if m.safe then
+      clicked = K.primary_button("form_card_go", m.label, go_w)
+    else
+      K.push_danger(P)
+      clicked = reaper.ImGui_Button(ctx, m.label .. "###form_card_go", go_w, 0)
+      K.pop_danger()
+    end
+    if blocked then reaper.ImGui_EndDisabled(ctx) end
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()
+        | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+      Theme.tooltip(ctx, m.reason or m.tip)
+    end
+    if clicked and not blocked then go = true end
+    -- Everything but the body, for the next frame's size: the footer's end and the padding under it
+    local foot_y = reaper.ImGui_GetCursorPosY(ctx)
+    if foot_y then ui.extra = foot_y - spacing_y + S.body_pad - body_h end
+    K.child_dim("form_card", under_modal)
+    reaper.ImGui_EndChild(ctx)
+  end
+  reaper.ImGui_PopStyleColor(ctx, 1)   -- ChildBg
+  if hidden then reaper.ImGui_PopStyleVar(ctx, 1) end
+
+  -- The action runs once the card's stacks are balanced
+  if hidden then go = false end
+  if cancel then
+    K.form_card_menu = nil
+  elseif go then
+    K.form_card_start(m, form.values)
+  end
+end
+
+--- "…" > Analyze / Re-Analyze…: an item without notes is analysed at once with the card's form values (they are on
+--- screen); over an analysed item the analysis card shows (K.form_card_open), its form a copy of the item's values.
 K.request_analyze = function()
-  local form = K.target_form()
-  if not (state.notes and #state.notes > 0) then
+  if not K.form_card_has_notes() then
+    local form = K.target_form()
     start_analysis(form and form.values or nil)
-    -- No modal: an item whose values differ from the defaults is told so once the new analysis is written
+    -- No card: an item whose values differ from the defaults is told so once the new analysis is written
     if state.is_analyzing and K.item_off_defaults(state.session_takes[state.target_take_guid or ""]) > 0 then
       K.reanalyze_status_guid = state.target_take_guid
     end
     return
   end
-  local edited = count_modified_notes()
-  local guid = state.target_take_guid
-  local name = state.target_take_name or "this item"
-  local req = K.reanalyze_request(edited, name, form or K.form_new(guid, state.session_takes[guid or ""]))
-  req.on_confirm = function(values)
-    -- The modal names one item: never analyze another one if the target changed meanwhile
-    if state.target_take_guid ~= guid then
-      set_status("The active item changed. Nothing was re-analyzed.")
-      return
-    end
-    start_analysis(values)
-    -- Its progress shows in the Analysis card; an item whose values go back to the defaults is told so once written
-    if (state.is_analyzing or state.pre) and edited == 0 and K.item_off_defaults(state.session_takes[guid or ""]) > 0 then
-      K.reanalyze_status_guid = guid
-    end
-  end
-  request_confirm(req)
-end
-
---- Change… (the short canvas's summary line): the analysis modal for the open item, seeded with a copy of the
---- canvas form `form`. Its on_confirm puts the values back into the canvas form (the changed keys marked edited, so
---- they stay when the defaults change) and analyses the item with them. With several items selected the canvas
---- button is a batch: Change… opens the batch modal instead (K.batch_request with that seed).
-K.analyze_change_request = function(form)
-  local guid = state.target_take_guid
-  local name = state.target_take_name or "this item"
-  return {
-    id = "analyze",
-    title = string.format("Analyze %s", name),
-    form = K.form_copy(form),
-    confirm_label = "Analyze",
-    fit = true,
-    safe = true,
-    on_confirm = function(values)
-      if state.target_take_guid ~= guid then
-        set_status("The active item changed. Nothing was analyzed.")
-        return
-      end
-      local target = state.analysis_form
-      if target and target.guid == guid then
-        for _, key in ipairs(K.ANALYSIS_KEYS) do
-          if values[key] ~= target.values[key] then
-            target.values[key] = values[key]
-            target.edited[key] = true
-          end
-        end
-      end
-      start_analysis(values)
-    end,
-  }
-end
-
---- The batch modal ("…" > Analyze Selected Items (N)…) for `entries` (K.batch_selection's takes), a request_confirm
---- request: a form of its own (never state.analysis_form) seeded from the defaults, or a copy of `seed` (a form),
---- and, when any item holds notes, K.batch_confirm's lines and list. on_confirm(values) starts the batch with them.
-K.batch_modal_request = function(entries, seed)
-  local n = #entries
-  local warn = K.batch_confirm(entries) or {}
-  local req = {
-    id = "batch",
-    title = string.format("Analyze %d items", n),
-    form = seed and K.form_copy(seed) or K.form_new("batch", nil),
-    body_lines = warn.body_lines or {},
-    list = warn.list,
-    after_lines = warn.after_lines,
-    confirm_label = string.format("Analyze %d Items", n),
-    fit = true,
-    safe = warn.list == nil,
-  }
-  req.on_confirm = function(values) K.batch_start(entries, values) end
-  return req
-end
-
---- Analyze All Selected Items (the canvas button with two or more audio items selected, "…" > Analyze Selected
---- Items (N)…): the selection is read now and frozen. values (the canvas button: the canvas form's values): when any
---- item holds notes the user is asked once, with those items listed, before anything starts. Without values ("…"):
---- the batch modal (K.batch_modal_request) picks them, seeded from the defaults or a copy of the form `seed`
---- (Change… on a short canvas), and names the items that hold notes.
-K.batch_request = function(values, seed)
-  if state.is_analyzing or K.batch then return end
-  local sel = K.batch_selection()
-  if #sel.takes == 0 then
-    set_status("Select an audio item first")
-    return
-  end
-  -- An item can hold an analysis this window has not loaded (pasted, duplicated or its project opened after the
-  -- script started): it is asked about as well. Checked once, here, not while the window only counts
-  for _, entry in ipairs(sel.takes) do
-    if not entry.has_notes and not state.session_takes[entry.guid] and read_take_raw(entry.take) ~= "" then
-      entry.has_notes = true
-    end
-  end
-  local req
-  if values then
-    req = K.batch_confirm(sel.takes)
-    if not req then
-      K.batch_start(sel.takes, values)
-      return
-    end
-    req.on_confirm = function() K.batch_start(sel.takes, values) end
-  else
-    req = K.batch_modal_request(sel.takes, seed)
-  end
-  for _, row in ipairs(req.list or {}) do
-    -- Where the item is: its track and its start as REAPER's ruler shows it (items often share a name)
-    local at = reaper.format_timestr_pos(row.pos or 0, "", -1) or ""
-    row.where = (row.track ~= nil and row.track ~= "") and (row.track .. " · " .. at) or at
-  end
-  req.id = "batch"
-  request_confirm(req)
-end
-
---- `text` broken into rows at most max_w wide in the font pushed now, at spaces: { { text, w } ... }. A word wider
---- than max_w gets a row of its own. The last answer per text is kept (the empty canvas asks every frame).
-K.wrap_lines = function(wctx, text, max_w)
-  K.wrap_cache = K.wrap_cache or {}
-  local hit = K.wrap_cache[text]
-  if hit and hit.max_w == max_w then return hit.rows end
-  local rows, current, current_w = {}, nil, 0
-  for word in text:gmatch("%S+") do
-    local candidate = current and (current .. " " .. word) or word
-    local w = reaper.ImGui_CalcTextSize(wctx, candidate) or 0
-    if current and w > max_w then
-      rows[#rows + 1] = { text = current, w = current_w }
-      current, current_w = word, reaper.ImGui_CalcTextSize(wctx, word) or 0
-    else
-      current, current_w = candidate, w
-    end
-  end
-  if current then rows[#rows + 1] = { text = current, w = current_w } end
-  if not hit then
-    K.wrap_cache_n = (K.wrap_cache_n or 0) + 1
-    if K.wrap_cache_n > 32 then K.wrap_cache, K.wrap_cache_n = {}, 1 end   -- the count lines change with the selection
-  end
-  K.wrap_cache[text] = { max_w = max_w, rows = rows }
-  return rows
+  K.form_card_open()
 end
 
 K.RESPLIT_UNDO = "Re-split item"   -- the undo label of K.resplit
@@ -15011,8 +16345,8 @@ K.resplit = function(prev_separation, opts)
 
     -- Written as an edit (the take's pitch mode is set) when an edit survived, else like a fresh analysis
     if apply_envelope_to_take(opts and opts.undo or K.RESPLIT_UNDO, not any_edited) then
-      set_status(opts and opts.status or string.format("Split into %d %s. %s+Z to undo", #new_notes,
-        plural(#new_notes, "note", "notes"), K.MOD_LABEL))
+      set_status(opts and opts.status or string.format("Split into %d %s. Undo reverts this.", #new_notes,
+        plural(#new_notes, "note", "notes")))
     end
   end
 
@@ -15032,7 +16366,7 @@ K.resplit = function(prev_separation, opts)
     title = opts and opts.title or string.format("Re-split %s?", state.target_take_name or "this item"),
     body_lines = {
       string.format("This re-splits the notes and discards your edits to %d %s.", lost, plural(lost, "note", "notes")),
-      string.format("%s+Z restores them.", K.MOD_LABEL),
+      "Undo restores them.",
     },
     confirm_label = opts and opts.confirm_label or "Re-Split",
     on_confirm = function()
@@ -15182,7 +16516,7 @@ K.resplit_stretch = function(sep)
     title = string.format("Re-split %s?", state.target_take_name or "this item"),
     body_lines = {
       string.format("This re-splits the notes and discards your edits to %d %s.", lost, plural(lost, "note", "notes")),
-      string.format("%s+Z restores them.", K.MOD_LABEL),
+      "Undo restores them.",
     },
     confirm_label = "Re-Split",
     on_confirm = function()
@@ -15455,11 +16789,11 @@ end
 K.apply_summary = function(r)
   if r.cancelled then
     if r.written == 0 then return "Apply cancelled. No item was changed." end
-    return string.format("Apply cancelled. %d of %d items were changed and kept (%s+Z undoes them).",
-      r.written, r.total, K.MOD_LABEL)
+    return string.format("Apply cancelled. %d of %d items were changed and kept (Undo reverts them).",
+      r.written, r.total)
   end
   if r.skipped > 0 then return string.format("Applied to %d items. %d skipped: no audio.", r.written, r.skipped) end
-  return string.format("Applied to %d items (%s+Z undoes them).", r.written, K.MOD_LABEL)
+  return string.format("Applied to %d items (Undo reverts them).", r.written)
 end
 K.APPLY_NOTHING = "Nothing was changed: the ticked items already have these values."
 
@@ -15566,7 +16900,7 @@ local function request_reset(sel_n, note_n)
     if not changed then
       set_status("Nothing to reset: no edited notes.")
     elseif target_take_exists() then
-      set_status(string.format("Reset %s. %s+Z to undo", scope_text, K.MOD_LABEL))
+      set_status(string.format("Reset %s. Undo reverts this.", scope_text))
     else
       set_status(string.format("Reset %s.", scope_text))
     end
@@ -15586,7 +16920,7 @@ local function request_reset(sel_n, note_n)
     string.format("This discards your edits to %d %s.", edited, plural(edited, "note", "notes")),
   }
   if target_take_exists() then
-    lines[#lines + 1] = string.format("%s+Z restores them.", K.MOD_LABEL)
+    lines[#lines + 1] = "Undo restores them."
   end
   request_confirm({
     id = "reset_all_notes",
@@ -16159,7 +17493,7 @@ do
       local batch_reason = analyzing and K.REASON_ANALYZING or (peek.n < 2 and K.REASON_BATCH_FEW or nil)
       local batch_label = batch_reason and "Analyze Selected Items" or string.format("Analyze Selected Items (%d)…", peek.n)
       if reaper.ImGui_MenuItem(ctx, batch_label .. "###more_batch", batch_reason, false, batch_reason == nil) then
-        K.batch_request()
+        K.form_card_open()   -- the analysis card, its targets the selection (over an empty canvas it already shows)
       end
       -- Find Range and Key Again: hears the open item's track afresh; disabled with the reason beside it (while it
       -- runs, Cancel above stops it)
@@ -16410,6 +17744,7 @@ do
   }
   local BAR_VALUE_BY_ID = {}
   for _, spec in ipairs(BAR_VALUES) do BAR_VALUE_BY_ID[spec.id] = spec end
+  K.BAR_VALUE_BY_ID = BAR_VALUE_BY_ID   -- Settings > Item Value Defaults draws its fields from the same specs
 
   local function bar_text_w(bctx, text)
     return (reaper.ImGui_CalcTextSize(bctx, text)) or 0
@@ -16630,8 +17965,8 @@ do
     sys_keep = "Items already analyzed keep their values. Restore Factory Defaults in Settings brings back the factory values.",
     sys_confirm = "Set as System Default",
     sys_done = "System default saved: %s.",
-    track_done = "Track default of %s: %s (%s+Z undoes it).",
-    track_cleared = "Track default of %s cleared (%s+Z undoes it).",
+    track_done = "Track default of %s: %s (Undo reverts it).",
+    track_cleared = "Track default of %s cleared (Undo reverts it).",
     undo_set_all = "Set track default",
     undo_set_one = "Set %s as track default",
     undo_clear = "Clear track default",
@@ -16724,7 +18059,7 @@ do
     local undo = (#keys == 1) and string.format(DEFAULT_COPY.undo_set_one, APPLY_LABEL[keys[1]] or keys[1])
       or DEFAULT_COPY.undo_set_all
     track_default_write(track, t, undo)
-    set_status(string.format(DEFAULT_COPY.track_done, name, K.apply_values_line(src, keys), K.MOD_LABEL))
+    set_status(string.format(DEFAULT_COPY.track_done, name, K.apply_values_line(src, keys)))
     return true
   end
 
@@ -16742,7 +18077,7 @@ do
     if K.clear_track_reason() then return false end
     local track, name = default_track()
     track_default_write(track, {}, DEFAULT_COPY.undo_clear)
-    set_status(string.format(DEFAULT_COPY.track_cleared, name, K.MOD_LABEL))
+    set_status(string.format(DEFAULT_COPY.track_cleared, name))
     return true
   end
 
@@ -17575,9 +18910,10 @@ local function loop_body()
       K.toggle_shortcuts()
     end
 
-    -- Asked here, in the window's own ID scope, for the canvas form (drawn inside the body table, see K.child_dim)
+    -- Asked here, in the window's own ID scope, for the analysis card (drawn inside the body table, see K.child_dim)
     K.window_modal_now = K.window_modal_open()
     K.canvas_rect = nil   -- set again by the canvas when it is drawn this frame (K.card_center)
+    K.tile_depth = 0      -- no tile is open here (a frame cut short by an error must not leave the canvas combos flat)
     local split_drawn = false
     if total_h > 80 then
       if state.sidebar_open and sidebar_fits then
@@ -17615,9 +18951,9 @@ local function loop_body()
     K.card_draw()
 
     -- HC5: Esc, innermost first, only through Shortcut(). Modals own Esc while open (handled inside each
-    -- BeginPopupModal); an active edit consumes it itself. What is left: the note selection, then the
-    -- Pitched Items row selection (back to just the active row), then the window, which closes on Esc only
-    -- when it is floating.
+    -- BeginPopupModal); an active edit consumes it itself. What is left: the analysis card asked from "…" (the
+    -- canvas's innermost layer), the note selection, then the Pitched Items row selection (back to just the
+    -- active row), then the window, which closes on Esc only when it is floating.
     local esc_used = K.drag_hot.esc_used   -- this frame's Esc cancelled a slider drag: it is spent
     K.drag_hot.esc_used = false
     if not popup_open_at_start
@@ -17625,7 +18961,10 @@ local function loop_body()
        and not reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
        and not reaper.ImGui_IsAnyItemActive(ctx)
        and reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then
-      if state.selected_note or next(state.selected_notes) ~= nil then
+      -- K.form_card_close: the card asked from "…" goes (the notes under it are the editor again)
+      if K.form_card_close() then
+        state.marquee = nil
+      elseif state.selected_note or next(state.selected_notes) ~= nil then
         state.selected_note = nil
         state.selected_notes = {}
         state.drag = nil

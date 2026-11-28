@@ -4,6 +4,21 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.30.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a redesigned Analysis card.
+  - **Result tiles**: Vocal Range, Key and Notes sit in three tiles with large values, so you can read the result at a glance.
+  - **Keyboard**: under the tiles, a two-octave keyboard lights the range that was sung and marks the notes of the key with yellow dots, and the root with a green one.
+  - **Where it came from**: the ⓘ next to "Analysis Complete" says where the range and key came from (the track heard earlier, found now, or your choice). Fallbacks, such as no singing found or a key that couldn't be told, are still said in the card.
+  - **Close calls**: when two keys with different notes fit about equally well, the Key tile shows an amber "2 fit" badge and ‹ › arrows (or ← / →). The keyboard follows, and Done keeps the key shown. A relative major and minor use the same notes, so they're no longer offered as a close call.
+  - **Done**: the card's button is always "Done", drawn as its main button.
+  - **Every popup restyled**: Re-analyze, Settings, Keyboard Shortcuts & Help, the confirm dialogs and the batch card share the card's look: a darker body, lighter tiles for each group, one accent main button at the bottom right, and red-tinted buttons for actions that can't be undone (with a "⌘Z can't bring this back" line).
+  - **↺ instead of Reset buttons**: each setting has a ↺ that lights up only when it differs from its default.
+  - **Settings**: groups in two columns (one column in a narrow window), and the Item Value Defaults are now editable fields: drag, ⌘-drag for fine steps, ⌘-click to type, double-click for the factory value.
+  - **Help**: a Shortcuts tab with a filter (it shows only the matching shortcuts) and a How it works tab that explains the script in a few plain sentences.
+  - **Clear Data**: Settings' "Clear & Wipe" is now **Clear Data**, with two buttons, **Clear This Item** and **Clear All Items**. "Wipe" is called "Clear all" everywhere (its confirm, the Pitched Items menu and its status message).
+  - **One analysis card on the canvas**: Analyze, Re-Analyze and Analyze Selected Items now share one card drawn over the note window (the note rows dimmed behind it) instead of a blocking dialog, so you can keep selecting items in Pitched Items while it's open; it follows the selection ("Analyze 2 items").
+  - **Settings**: the Diagnostics section and its Split Markers layer are gone.
+  - **Undo in plain words**: messages say "Undo reverts this", "Undo restores them" or "This can't be undone" instead of naming the keyboard shortcut (the Help shortcut list still shows it).
+  - **Batch results**: the Analysis Complete card for a batch shows Items, Tracks and Notes tiles and a By Track list.
 - **Fancy Pitch Correct v2.29.0 (`Pitch/Fancy_Pitch Correct.lua`)** — Auto Vocal Range and Key:
   - **Vocal Range: Auto**: Vocal Range has a new first choice, Auto, the default on a fresh install (a default range you saved is kept). Before a track's first analysis the script listens through the whole track once to find the singer's lowest and highest notes, then analyses with that range.
   - **Key found for you**: a new item starts at C Chromatic, or at its track's key when the track already has one, and the Key and Scale lists hold only keys and scales. Leave it and the key is found from the whole track when you analyze and selected in the list (Major or Minor); if none can be told, C Chromatic stays. Change Key or Scale first and yours is kept: it is never replaced by a found one, and when the track is listened to it becomes the track's key, so later items follow.
