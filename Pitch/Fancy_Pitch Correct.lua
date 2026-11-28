@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.35.0
+-- @version 2.36.0
 -- @changelog
---   Select first, then edit. Tighten, Tolerance, Strength and Slide In change only the selected notes (Cmd/Ctrl+A selects all); with nothing selected they are greyed out. With nothing selected, Mode sets how your next edits are made and changes no note. A note is corrected only once you edit it, and keeps the values it started with. Apply to Other Items gives Key, Scale and Separation. Set as System / Track Default saves the values the selected notes share. Mode is no longer a saved default. Reset Item to Defaults is gone. Values stored on items by earlier versions are ignored: analyse again.
+--   Separation shows the split live while you drag it, for the selected notes or the whole item, and letting go keeps exactly what you saw (Esc puts everything back). Notes re-split on their own now remember their Separation: the bar keeps showing it, and a selection split at different values shows a range such as 40-60%.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -4524,7 +4524,8 @@ K.take_json = function(data)
         avg_note = note.avg_note,
         display_note = note.display_note,
         controls = note.controls,
-        frames = note.frames
+        frames = note.frames,
+        split_sep = note.split_sep,   -- the Separation a stretch re-split gave the note (nil = the item's; K.note_sep)
       })
     end
   end
@@ -6794,6 +6795,7 @@ split_note_at = function(note_idx, split_time)
     avg_note = avg_a,
     display_note = math.floor(avg_a + 0.5),
     frames = frames_a,
+    split_sep = note.split_sep,   -- both halves keep the Separation the note was split at
   }
   extract_note_features(note_a, K.controls_carry(old_ctrl))
   note_a.controls.center_pitch = note_a.avg_note + pitch_offset
@@ -6811,6 +6813,7 @@ split_note_at = function(note_idx, split_time)
     avg_note = avg_b,
     display_note = math.floor(avg_b + 0.5),
     frames = frames_b,
+    split_sep = note.split_sep,
   }
   extract_note_features(note_b, K.controls_carry(old_ctrl))
   note_b.controls.center_pitch = note_b.avg_note + pitch_offset
@@ -6919,6 +6922,7 @@ merge_selected_notes = function()
     avg_note = avg_note,
     display_note = math.floor(avg_note + 0.5),
     frames = merged_frames,
+    split_sep = first_note.split_sep,   -- the first note's Separation
   }
 
   extract_note_features(merged, K.controls_merge(merged_from))
@@ -10755,7 +10759,7 @@ local function draw_graph(draw_ctx, w, h)
       and state.stale_env[state.target_take_guid] or nil
     local hint = state.setting_hint
     local cpt = state.context_point   -- the point menu's Offset being dragged or typed
-    local changing = state.drag or state.edge_drag or state.point_drag or state.nudge_burst
+    local changing = state.drag or state.edge_drag or state.point_drag or state.nudge_burst or K.sep_preview
       or (cpt and (cpt.active or cpt.live))
       or (hint.dragging and hint.frame >= (reaper.ImGui_GetFrameCount(draw_ctx) or 0) - 1)
     if held and not changing then
@@ -16909,6 +16913,28 @@ K.RESPLIT_UNDO = "Re-split item"   -- the undo label of K.resplit
 K.RESPLIT_STRETCH_UNDO = "Re-split selected notes"   -- the undo label of K.resplit_stretch
 K.STRETCH_NO_ANALYSIS = "This stretch has no analysis: Re-analyze the item"
 K.STRETCH_UNCHANGED = "Nothing to re-split."
+K.STRETCH_SAME_NOTES = "Same notes: Separation %.0f%% stored on them."
+
+--- The Separation `note` was split at: its own (a stretch re-split stores it, K.resplit_stretch), else the item's.
+K.note_sep = function(note)
+  return tonumber(note and note.split_sep) or state.separation
+end
+
+--- The stretch a re-split of the selected notes covers in `notes`: the indices of the first and last selected note
+--- (the single selected note when only state.selected_note is set), or nil when none is selected.
+K.stretch_range = function(notes)
+  local first, last
+  for idx in pairs(state.selected_notes) do
+    if notes[idx] then
+      if not first or idx < first then first = idx end
+      if not last or idx > last then last = idx end
+    end
+  end
+  if not first and state.selected_note and notes[state.selected_note] then
+    first, last = state.selected_note, state.selected_note
+  end
+  return first, last
+end
 
 --- The target's notes were reloaded by an undo or redo (`data`: what is stored now). When the step undone or redone
 --- is a re-split, Separation follows it: the value the stored notes were split at (data.separation, the item's own
@@ -17047,9 +17073,11 @@ end
 --- last selected note's end (the unselected notes between them too), from the analysed frames in memory. The notes
 --- outside it stay as they are; the new notes keep the edits of old notes with the same start and end (as K.resplit)
 --- and end up selected. When other edited notes inside it would lose their edits it asks first (as K.resplit). One
---- undo point (K.RESPLIT_STRETCH_UNDO). The item's Separation (data.separation) is not changed: a stretch value is
---- not stored, and a whole-item re-split replaces it.
-K.resplit_stretch = function(sep)
+--- undo point (K.RESPLIT_STRETCH_UNDO). The item's Separation (data.separation) is not changed: each new note stores
+--- `sep` as its own (note.split_sep, see K.note_sep), or none when `clear` (the reset: the notes follow the item
+--- again). A whole-item re-split makes fresh notes without one. When the stretch comes out as the same notes, only
+--- their stored Separation changes (still one undo point), and nothing at all when it is the same too (UC1).
+K.resplit_stretch = function(sep, clear)
   local results = state.results
   if state.is_analyzing or not state.target_take_guid or not state.notes then return end
   if not target_take_exists() then
@@ -17060,18 +17088,10 @@ K.resplit_stretch = function(sep)
   if state.nudge_burst then flush_nudge_burst() end
 
   local old_notes = state.notes
-  local first, last
-  for idx in pairs(state.selected_notes) do
-    if old_notes[idx] then
-      if not first or idx < first then first = idx end
-      if not last or idx > last then last = idx end
-    end
-  end
-  if not first and state.selected_note and old_notes[state.selected_note] then
-    first, last = state.selected_note, state.selected_note
-  end
+  local first, last = K.stretch_range(old_notes)
   if not first then return end
   sep = math.max(K.LIMITS.separation[1], math.min(K.LIMITS.separation[2], tonumber(sep) or state.separation))
+  local own = (not clear) and sep or nil
   local new_notes, split_points, i0, i1
   if results then
     new_notes, split_points, i0, i1 = K.segment_stretch(results, sep, old_notes,
@@ -17092,8 +17112,23 @@ K.resplit_stretch = function(sep)
       if not matched[i] then all_paired = false break end
     end
     if all_paired then
-      -- The same notes again: nothing changes, so no undo point (UC1)
-      set_status(K.STRETCH_UNCHANGED)
+      -- The same notes again: only their stored Separation can change (UC1: none at all when it is the same too)
+      local same = true
+      for _, n in ipairs(old_in) do
+        if K.value_changed(n.split_sep, own) then same = false break end
+      end
+      if same then
+        set_status(K.STRETCH_UNCHANGED)
+        return
+      end
+      for _, n in ipairs(old_in) do n.split_sep = own end
+      local any_edited = false
+      for _, n in ipairs(old_notes) do
+        if is_note_modified(n) then any_edited = true break end
+      end
+      if apply_envelope_to_take(K.RESPLIT_STRETCH_UNDO, not any_edited) then
+        set_status(string.format(K.STRETCH_SAME_NOTES, (own or state.separation) * 100))
+      end
       return
     end
   end
@@ -17103,6 +17138,7 @@ K.resplit_stretch = function(sep)
     for i, n in ipairs(new_notes) do
       if (i < i0 or i > i1) and is_note_modified(n) then any_edited = true break end
     end
+    for i = i0, i1 do new_notes[i].split_sep = own end
     state.notes, state.split_points = new_notes, split_points
     state.analysis_empty = (#new_notes == 0)
     clear_interaction_state(true)   -- note indices changed; the view stays
@@ -17138,6 +17174,81 @@ K.resplit_stretch = function(sep)
       run()
     end,
   })
+end
+
+--- Live preview of a Separation drag (docs/design/pitch-correct-separation-live.md). While the bar's Separation is
+--- held, the canvas shows the notes letting go would give: the selected notes' stretch split again (they show
+--- selected), or, with none selected, the whole item. Only the editing model in memory changes (state.notes,
+--- split_points, selection): the notes from before the press are kept here, nothing is written and no undo point is
+--- made. The canvas follows by itself (its cache compares the notes' identity, and the corrected-pitch curve is
+--- built from state.notes). K.sep_preview_end puts the notes back before the release commits (K.resplit_stretch /
+--- K.resplit compute it again and write it once). `ms`: how long the last preview step took.
+K.sep_preview = nil
+
+--- Start the preview from the notes as they are now; false when there is nothing to preview (no analysed frames,
+--- an analysis running).
+K.sep_preview_begin = function()
+  if K.sep_preview then return true end
+  local results = state.results
+  if state.is_analyzing or not state.notes or not results or #results < 2 then return false end
+  if state.nudge_burst then flush_nudge_burst() end   -- its own undo point, before the notes are swapped
+  local first, last = K.stretch_range(state.notes)
+  local sel = {}
+  for idx, on in pairs(state.selected_notes) do sel[idx] = on end
+  K.sep_preview = {
+    guid = state.target_take_guid, results = results, notes = state.notes, split_points = state.split_points,
+    selected_notes = sel, selected_note = state.selected_note, empty = state.analysis_empty,
+    first = first, last = last, shown = nil, step = nil, ms = nil,
+  }
+  return true
+end
+
+--- Show the split at Separation `sep` (0..1). Recomputed only when the shown percent changes.
+K.sep_preview_update = function(sep)
+  local p = K.sep_preview
+  if not p then return end
+  -- Another item, a new analysis or an undo reload replaced the notes meanwhile: that stays, the preview is over
+  if state.target_take_guid ~= p.guid or state.results ~= p.results
+    or (state.notes ~= p.notes and state.notes ~= p.shown) then
+    K.sep_preview = nil
+    return
+  end
+  local step = math.floor(sep * 100 + 0.5)
+  if step == p.step then return end
+  local t0 = reaper.time_precise()
+  local base, tol_s = p.notes, K.frame_step(p.results)
+  local new_notes, split_points, i0, i1
+  if p.first then
+    new_notes, split_points, i0, i1 = K.segment_stretch(p.results, sep, base, base[p.first].start_time,
+      base[p.last].end_time, p.split_points)
+    if not new_notes then return end
+    local old_in, new_in = {}, {}
+    for i = p.first, p.last do old_in[#old_in + 1] = base[i] end
+    for i = i0, i1 do new_in[#new_in + 1] = new_notes[i] end
+    K.resplit_features(new_in, (K.resplit_match(old_in, new_in, tol_s, is_note_modified)))
+    for i = i0, i1 do new_notes[i].split_sep = sep end
+  else
+    new_notes, split_points = K.segment(p.results, sep)
+    K.resplit_features(new_notes, (K.resplit_match(base, new_notes, tol_s, is_note_modified)))
+  end
+  local sel = {}
+  if p.first then
+    for i = i0, i1 do sel[i] = true end
+  end
+  state.notes, state.split_points = new_notes, split_points
+  state.analysis_empty = (#new_notes == 0)
+  state.selected_notes, state.selected_note = sel, p.first and i0 or nil
+  p.shown, p.step = new_notes, step
+  p.ms = (reaper.time_precise() - t0) * 1000
+end
+
+--- End the preview: the notes from before the press come back (unless something else replaced the preview's).
+K.sep_preview_end = function()
+  local p = K.sep_preview
+  K.sep_preview = nil
+  if not (p and p.shown) or state.notes ~= p.shown then return end
+  state.notes, state.split_points, state.analysis_empty = p.notes, p.split_points, p.empty
+  state.selected_notes, state.selected_note = p.selected_notes, p.selected_note
 end
 
 -------------------------------------------------------------------------------
@@ -18318,6 +18429,7 @@ do
   local BAR_SEP_RESPLIT = "Letting go splits this item's notes again."
   local BAR_SEP_NEXT = "This item's first analysis uses it."
   local BAR_SEP_NOTES = "Splits the selected stretch again: only the notes from the first to the last selected one change."
+  local BAR_SEP_LIVE = "Drag to see the split before you let go."
   -- The named groups of the Values group (K.BAR_GROUP): no caption shows them, so each value's tooltip starts with
   -- its group's name (the hairline separators show where a group ends)
   local BAR_GROUP_NAMES = { notes = "Notes", correction = "Correction", shaping = "Shaping" }
@@ -18413,8 +18525,8 @@ do
   local bar_gesture = { id = nil, target = nil, notes = nil, dead = false }
   -- This item's value of each control (by id) when its press began: a drag that ends there writes nothing (UC1)
   local bar_press = {}
-  -- Separation while its control is held or typed into: the value from before the press (see draw_separation)
-  local bar_sep_before = nil
+  -- Separation while its drag is held (see draw_separation): the value being dragged, and where the press began
+  local bar_sep_live, bar_sep_from = nil, nil
   local function bar_sel_notes()
     local n = 0
     if state.notes then
@@ -19313,33 +19425,69 @@ do
       draw_pill_menu(open_x, open_y)
     end
 
-    --- Separation: this item's value (state.separation mirrors data.separation), shown whatever is selected (it has
-    --- no note level of its own). A drag only moves the value; letting go (or a typed value, or the reset to the
-    --- default, DEFAULTS) stores it as the item's (K.bar_write) and splits the item's notes again, given the value from
-    --- before (K.resplit: it may ask first, and Cancel puts the value back). With notes selected, letting go (or a
-    --- typed value) splits again only their stretch at that value (K.resplit_stretch) and the bar goes back to the
-    --- item's value, which is not changed; the reset splits the stretch again at the item's value. Usable whenever
-    --- there is a target, no analysis runs and no confirmation is open: on an item not analysed yet, its first
-    --- analysis uses it. With notes selected it needs the analysed frames in memory.
+    --- Separation: with notes selected, the value they were split at (K.note_sep: a stretch re-split stores it on
+    --- each note, else the item's), a range when they differ; with none, this item's (state.separation mirrors
+    --- data.separation). While a drag is held the canvas previews the split (K.sep_preview_*: the selected notes'
+    --- stretch, or with none the whole item) and nothing is written; letting go (or a typed value) commits it once:
+    --- with notes selected, only their stretch is split again (K.resplit_stretch), and they keep the value; else the
+    --- item stores it (K.bar_write) and is split again, given the value from before (K.resplit: it may ask first, and
+    --- Cancel puts it back). The reset gives the item the default (DEFAULTS); with notes selected it splits their
+    --- stretch again at the item's value, and they follow the item again. Usable whenever there is a target, no
+    --- analysis runs and no confirmation is open: on an item not analysed yet, its first analysis uses it. With notes
+    --- selected it needs the analysed frames in memory.
     local function draw_separation(spec)
       local key, id = spec.key, "bv_" .. spec.id
       local reason = (state.is_analyzing and BAR_REASON_ANALYZING) or ((not has_target) and BAR_REASON_NO_TARGET)
         or ((sel_n > 0 and not (state.results and #state.results >= 2)) and K.STRETCH_NO_ANALYSIS) or nil
       local disabled = reason ~= nil or state.confirm ~= nil
-      if disabled and bar_sep_before ~= nil then
-        state[key] = bar_sep_before   -- a drag cut short: nothing was stored or split, so the value goes back
-        bar_sep_before = nil
+      if disabled and (bar_sep_live ~= nil or K.sep_preview) then
+        -- A drag cut short: nothing was stored or split, so the notes and the value go back
+        K.sep_preview_end()
+        bar_sep_live, bar_sep_from = nil, nil
       end
 
+      -- What the control shows: the selected notes' lowest and highest value (the first one by time is where a
+      -- drag starts), else this item's; while held, the value being dragged
+      local item_v = state.separation
+      local lo, hi, start_v = item_v, item_v, item_v
+      if sel_n > 0 then
+        lo, hi = math.huge, -math.huge
+        local first_t
+        for i = 1, sel_n do
+          local note = sel_notes[i]
+          local v = K.note_sep(note)
+          if v < lo then lo = v end
+          if v > hi then hi = v end
+          if not first_t or note.start_time < first_t then first_t, start_v = note.start_time, v end
+        end
+      end
+      local function pct(v) return string.format(spec.num, v * spec.scale) end
+      local shown = bar_sep_live or start_v
+      local mixed = bar_sep_live == nil and pct(lo) ~= pct(hi)
       local default = K.item_default(key, state.target_take_guid)
-      local marked = has_target
-        and string.format(spec.num, state[key] * spec.scale) ~= string.format(spec.num, default * spec.scale)
+      -- "*": with notes, one of them holds a value of its own that differs from the item's; else the item's
+      -- differs from the default
+      local marked = false
+      if has_target and sel_n > 0 then
+        for i = 1, sel_n do
+          local own = sel_notes[i].split_sep
+          if own ~= nil and pct(own) ~= pct(item_v) then marked = true break end
+        end
+      elseif has_target then
+        marked = pct(bar_sep_live or item_v) ~= pct(default)
+      end
       reaper.ImGui_BeginDisabled(bctx, disabled)
       reaper.ImGui_PushItemWidth(bctx, s.unit_w[spec.id])
-      local fmt = spec.label .. " " .. spec.num .. (spec.unit:gsub("%%", "%%%%")) .. (marked and (" " .. BAR_OVERRIDE_MARK) or "")
-      local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, state[key] * spec.scale, spec.lo, spec.hi, fmt)
-      local back = K.drag_revert(id, state[key], cancelled)
-      local pressed, active, typed = K.drag_hot.activated, K.drag_hot.active, K.drag_hot.typed
+      local unit = spec.unit:gsub("%%", "%%%%")
+      local mark = marked and (" " .. BAR_OVERRIDE_MARK) or ""
+      local fmt
+      if mixed then
+        fmt = spec.label .. " " .. pct(lo) .. BAR_RANGE_SEP .. pct(hi) .. unit .. mark
+      else
+        fmt = spec.label .. " " .. spec.num .. unit .. mark
+      end
+      local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, shown * spec.scale, spec.lo, spec.hi, fmt)
+      local active, held, typed = K.drag_hot.active, K.drag_hot.held, K.drag_hot.typed
       reaper.ImGui_PopItemWidth(bctx)
       reaper.ImGui_EndDisabled(bctx)
 
@@ -19348,53 +19496,71 @@ do
         return
       end
       local span = spec.hi - spec.lo
-      K.value_fill(bctx, 0, (state[key] * spec.scale - spec.lo) / span, P.accent)
+      if mixed then
+        K.value_fill(bctx, (lo * spec.scale - spec.lo) / span, (hi * spec.scale - spec.lo) / span, P.accent)
+      else
+        K.value_fill(bctx, 0, (shown * spec.scale - spec.lo) / span, P.accent)
+      end
       local what = (sel_n > 0 and BAR_SEP_NOTES) or (has_data and BAR_SEP_RESPLIT) or BAR_SEP_NEXT
-      bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, what .. "\n" .. levels_line(spec, state[key]), BAR_GESTURES))
+      if has_data and state.results and #state.results >= 2 then what = what .. "\n" .. BAR_SEP_LIVE end
+      bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, what .. "\n" .. levels_line(spec, item_v), BAR_GESTURES))
       -- Reset with notes selected splits their stretch again; else it gives the item's default
       local sep_reset_reason = nil
-      if sel_n == 0 and not K.value_changed(state[key], default) then sep_reset_reason = BAR_MENU_RESET_SAME_ITEM end
+      if sel_n == 0 and not K.value_changed(item_v, default) then sep_reset_reason = BAR_MENU_RESET_SAME_ITEM end
       local menu_reset = K.value_menu(bctx, key, sel_n, sep_reset_reason)
 
-      --- The edit is done: store the item's value and split again, once, only when it changed. With notes
-      --- selected: the bar goes back to the item's value (prev) and only their stretch is split again
-      local function commit(prev)
-        bar_sep_before = nil
-        if prev == nil or state[key] == prev then return end
+      --- The edit is done at `val` (the press began at `from`): split again, once, only when it changed. With notes
+      --- selected only their stretch, which keeps the value; else the item stores it and is split again.
+      local function commit(from, val)
+        if from == nil or val == nil or pct(val) == pct(from) then return end
         if sel_n > 0 then
-          local stretch_sep = state[key]
-          state[key] = prev
-          K.resplit_stretch(stretch_sep)
+          K.resplit_stretch(val)
           return
         end
-        K.bar_write(key, state[key], sel_notes, 0)
+        local prev = state.separation
+        K.bar_write(key, val, sel_notes, 0)
         K.resplit(prev)
       end
 
-      if pressed then bar_sep_before = state[key] end
-      if back ~= nil then
-        -- Esc during the drag: the value from before it (or from the reset the same press already committed),
-        -- nothing stored or split
-        if bar_sep_before ~= nil then state[key] = bar_sep_before else state[key] = back end
-        bar_sep_before = nil
-      elseif (reset or menu_reset) and sel_n > 0 then
-        -- The level above the notes is the item: their stretch is split again at the item's value
-        if bar_sep_before ~= nil then state[key] = bar_sep_before end
-        bar_sep_before = nil
-        K.resplit_stretch(state[key])
-        if active then bar_sep_before = state[key] end
-      elseif reset or menu_reset or (changed and typed) then
-        local prev = state[key]
-        state[key] = (reset or menu_reset) and default or v / spec.scale
-        commit(prev)
-        -- Still held (a double-click whose second press goes on into a drag): that drag starts from the value just
-        -- committed, and letting go commits it as its own edit
-        if active then bar_sep_before = state[key] end
+      if cancelled then
+        -- Esc during the drag: the notes and the value from before it, nothing stored or split
+        K.sep_preview_end()
+        bar_sep_live, bar_sep_from = nil, nil
+      elseif reset or menu_reset then
+        K.sep_preview_end()
+        bar_sep_live, bar_sep_from = nil, nil
+        if sel_n > 0 then
+          -- The level above the notes is the item: their stretch is split again at the item's value
+          K.resplit_stretch(item_v, true)
+        elseif K.value_changed(item_v, default) then
+          K.bar_write(key, default, sel_notes, 0)
+          K.resplit(item_v)
+        end
+        -- Still held (a double-click whose second press goes on into a drag): that drag starts on the next frame,
+        -- from the value just committed, and letting go commits it as its own edit
+      elseif changed and typed then
+        K.sep_preview_end()
+        local from = bar_sep_from or start_v
+        bar_sep_live, bar_sep_from = nil, nil
+        commit(from, v / spec.scale)
       else
-        if changed then state[key] = v / spec.scale end
-        if committed then commit(bar_sep_before) end
+        if held and bar_sep_from == nil then bar_sep_from, bar_sep_live = start_v, start_v end
+        if changed and held then
+          bar_sep_live = v / spec.scale
+          if K.sep_preview_begin() then K.sep_preview_update(bar_sep_live) end
+        end
+        if committed then
+          local from, val = bar_sep_from, bar_sep_live
+          K.sep_preview_end()
+          bar_sep_live, bar_sep_from = nil, nil
+          commit(from, val)
+        end
       end
-      if not active then bar_sep_before = nil end   -- the press is over (a click that changed nothing)
+      if not active then
+        -- The press is over (a click that changed nothing, or a drag that ended at its start)
+        if K.sep_preview then K.sep_preview_end() end
+        bar_sep_live, bar_sep_from = nil, nil
+      end
     end
 
     --- Mode: the selected notes' mode (Mixed when they differ), else this item's. A choice is stored on every

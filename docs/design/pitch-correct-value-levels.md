@@ -4,6 +4,7 @@ Target file(s): `Pitch/Fancy_Pitch Correct.lua`
 Archetype(s): main window → Editor / canvas (top bar Values group, redesigned); "Apply to other items" confirm → the window's existing confirm modal (same archetype)
 Status: Approved
 Amended 2026-11-24 after use: captions removed; item reset goes to defaults; the Apply confirm's target radios became a checklist of the pitched items. Amended again 2026-11-24, the user's decision "Always defaults": no starting values; new and re-analysed items start at `DEFAULTS`; Apply writes only the ticked items and is fully undoable.
+Amended 2026-11-28: a stretch re-split now stores its Separation on the notes, and Separation previews live while dragged; see `docs/design/pitch-correct-separation-live.md`, which replaces the "per-note Separation is not stored" decisions here.
 Date: 2026-11-24
 Approver: TheFancyWolf (in chat, 2026-11-24)
 

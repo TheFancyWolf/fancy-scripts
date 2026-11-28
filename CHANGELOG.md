@@ -4,6 +4,9 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.36.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Separation you can see.
+  - **Live preview**: while you drag Separation, the canvas shows the split as it will be, with the corrected-pitch curve, for the selected notes' stretch or, with nothing selected, the whole item. Letting go keeps exactly what you saw, as one undo step. Esc during the drag puts everything back.
+  - **Re-split notes remember their value**: after re-splitting selected notes, the bar keeps showing the value you chose instead of jumping back to the item's. Selecting notes split at different values shows a range (for example 40–60%). Undo, redo and reopening the project keep it. A whole-item re-split gives every note the item's value again, and Reset on selected notes re-splits them at the item's value.
 - **Fancy Pitch Correct v2.35.0 (`Pitch/Fancy_Pitch Correct.lua`)**: select first, then edit.
   - **Values edit the selected notes**: Tighten, Tolerance, Strength and Slide In change only the selected notes (Cmd/Ctrl+A selects all). With nothing selected they are greyed out ("Select notes to edit") and the pill reads "No notes selected".
   - **Mode with nothing selected**: sets how your next edits are made (remembered across items and sessions) and changes no note, with no undo point. With notes selected it changes those notes.

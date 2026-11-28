@@ -3988,7 +3988,11 @@ test("resplit_stretch_keeps_item_value", function() with_write_stubs({}, functio
   st.target_take_guid, st.session_takes["{a}"] = "{a}", data
   st.results, st.notes, st.split_points, st.separation = fr, old, old_splits, 0.2
   st.selected_notes, st.selected_note = { [2] = true }, 2
-  local ok, err = pcall(function() K.resplit_stretch(0.9) end)
+  local own_sep = {}
+  local ok, err = pcall(function()
+    K.resplit_stretch(0.9)
+    own_sep[1], own_sep[2] = K.note_sep(st.notes[1]), K.note_sep(st.notes[2])
+  end)
   local notes, sel, sep, status = st.notes, st.selected_notes, st.separation, st.status.text
   st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
     st.separation, reaper.time_precise, st.status.text = table.unpack(saved, 1, 9)
@@ -4000,6 +4004,12 @@ test("resplit_stretch_keeps_item_value", function() with_write_stubs({}, functio
   eq(sep, 0.2, "bar value unchanged")
   eq(rec.labels[#rec.labels], "Re-split selected notes", "undo label")
   eq(status, "Re-split 1 note into 2.", "status (singular)")
+  eq(notes[2].split_sep, 0.9, "the new notes keep the value")
+  eq(notes[3].split_sep, 0.9, "the new notes keep the value (2)")
+  eq(notes[1].split_sep, nil, "outside: still the item's")
+  eq(own_sep[2], 0.9, "note_sep: its own")
+  eq(own_sep[1], 0.2, "note_sep: the item's")
+  eq(rec.stored.a:find('"split_sep":0.9', 1, true) ~= nil, true, "saved with the take")
 end) end)
 
 -- A stretch at the item's own Separation splits as the item did, also where the stretch is quiet: the silence
@@ -4053,8 +4063,8 @@ test("resplit_stretch_unchanged_no_undo", function() with_write_stubs({}, functi
   st.target_take_guid, st.session_takes["{a}"] = "{a}", data
   st.results, st.notes, st.split_points, st.separation = fr, old, old_splits, 0.2
   st.selected_notes, st.selected_note = { [2] = true }, 2
-  -- the item's own value (Reset with notes selected), and another value that gives the same notes
-  local ok, err = pcall(function() K.resplit_stretch(0.2); K.resplit_stretch(0.25) end)
+  -- the reset with notes selected (the item's value, nothing stored on them): the same notes, nothing to change
+  local ok, err = pcall(function() K.resplit_stretch(0.2, true) end)
   local notes, sel, status = st.notes, st.selected_notes, st.status.text
   st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
     st.separation, reaper.time_precise, st.status.text = table.unpack(saved, 1, 9)
@@ -4064,6 +4074,93 @@ test("resplit_stretch_unchanged_no_undo", function() with_write_stubs({}, functi
   eq(sel[2], true, "the selection stays")
   eq(status, "Nothing to re-split.", "status")
 end) end)
+
+test("resplit_stretch_same_notes_stores_value", function() with_write_stubs({}, function(rec)
+  local st, K = S.state, S.K
+  local fr = stretch_frames(slide_segs(60.6))
+  local old, old_splits = K.segment(fr, 0.2)
+  local data = { guid = "{a}", name = "{a}", notes = old, results = fr, separation = 0.2, item_len = 2,
+    sample_rate = 44100 }
+  local saved = { st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
+    st.separation, reaper.time_precise, st.status.text }
+  reaper.time_precise = function() return 0 end
+  st.target_take_guid, st.session_takes["{a}"] = "{a}", data
+  st.results, st.notes, st.split_points, st.separation = fr, old, old_splits, 0.2
+  st.selected_notes, st.selected_note = { [2] = true }, 2
+  -- a value that gives the same notes: the value is stored on them (one undo point); again: nothing (UC1); the
+  -- reset: they follow the item again (one undo point)
+  local labels, sep_after = {}, {}
+  local ok, err = pcall(function()
+    K.resplit_stretch(0.25); labels[1], sep_after[1] = #rec.labels, old[2].split_sep
+    K.resplit_stretch(0.25); labels[2] = #rec.labels
+    K.resplit_stretch(0.2, true); labels[3], sep_after[3] = #rec.labels, old[2].split_sep
+  end)
+  local notes, status = st.notes, st.status.text
+  st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
+    st.separation, reaper.time_precise, st.status.text = table.unpack(saved, 1, 9)
+  old[2].split_sep = nil
+  if not ok then error(err, 0) end
+  eq(rawequal(notes, old), true, "the notes stay")
+  eq(labels[1], 1, "stored: one undo point"); eq(sep_after[1], 0.25, "stored on the note")
+  eq(rec.labels[1], "Re-split selected notes", "undo label")
+  eq(labels[2], 1, "the same value again: no undo point")
+  eq(labels[3], 2, "reset: one undo point"); eq(sep_after[3], nil, "follows the item again")
+  eq(old[1].split_sep, nil, "outside the stretch untouched")
+  eq(status, "Same notes: Separation 20% stored on them.", "status")
+end) end)
+
+test("sep_preview_shows_and_puts_back", function()
+  local st, K = S.state, S.K
+  local fr = stretch_frames(slide_segs(60.6))
+  local old, old_splits = K.segment(fr, 0.2)
+  K.resplit_features(old, {})
+  local saved = { st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
+    st.separation, st.is_analyzing, st.analysis_empty, reaper.time_precise }
+  reaper.time_precise = function() return 0 end
+  st.target_take_guid, st.is_analyzing = "{a}", false
+  st.results, st.notes, st.split_points, st.separation = fr, old, old_splits, 0.2
+  local sel0 = { [2] = true }
+  st.selected_notes, st.selected_note = sel0, 2
+  local got = {}
+  local ok, err = pcall(function()
+    -- the selected stretch
+    got.began = K.sep_preview_begin()
+    K.sep_preview_update(0.9)
+    got.n, got.sel2, got.sel3, got.sel1 = #st.notes, st.selected_notes[2], st.selected_notes[3], st.selected_notes[1]
+    got.own, got.outside = st.notes[2].split_sep, rawequal(st.notes[1], old[1])
+    local shown = st.notes
+    K.sep_preview_update(0.904)   -- the same percent: not computed again
+    got.same_step = rawequal(st.notes, shown)
+    K.sep_preview_end()
+    got.back, got.back_sel, got.back_splits = rawequal(st.notes, old), st.selected_notes[2] == true and next(st.selected_notes, 2) == nil and st.selected_note == 2,
+      rawequal(st.split_points, old_splits)
+    got.gone = K.sep_preview == nil
+    -- the whole item (nothing selected)
+    st.selected_notes, st.selected_note = {}, nil
+    K.sep_preview_begin()
+    K.sep_preview_update(0.9)
+    got.item_n, got.item_own, got.item_sel = #st.notes, st.notes[2].split_sep, next(st.selected_notes)
+    -- an undo reload replaces the notes meanwhile: that stays
+    local reloaded = {}
+    st.notes = reloaded
+    K.sep_preview_end()
+    got.reload_kept = rawequal(st.notes, reloaded)
+  end)
+  K.sep_preview = nil
+  st.target_take_guid, st.results, st.notes, st.split_points, st.selected_notes, st.selected_note,
+    st.separation, st.is_analyzing, st.analysis_empty, reaper.time_precise = table.unpack(saved, 1, 10)
+  if not ok then error(err, 0) end
+  eq(got.began, true, "began")
+  eq(got.n, 4, "the stretch shows split in two")
+  eq(got.sel2 and got.sel3 and not got.sel1, true, "the preview notes show selected")
+  eq(got.own, 0.9, "they carry the value"); eq(got.outside, true, "outside untouched")
+  eq(got.same_step, true, "recomputed only when the percent changes")
+  eq(got.back and got.back_sel and got.back_splits, true, "end: the notes from before the press come back")
+  eq(got.gone, true, "the preview is over")
+  eq(got.item_n, 4, "whole item split again"); eq(got.item_own, nil, "a whole-item split stores no note value")
+  eq(got.item_sel, nil, "nothing selected")
+  eq(got.reload_kept, true, "a reload during the drag is not undone")
+end)
 
 -- The Values group in three named groups, and the pill menu's reset (task 5) ------------------------------------
 test("hdr_plan_widths_ordered", function()
