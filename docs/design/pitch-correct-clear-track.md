@@ -109,7 +109,7 @@ Clear All Items confirm: unchanged, plus one line after the first: "It also forg
 
 | Region | State | What the user sees | Rule |
 |---|---|---|---|
-| Clear This Track | empty | No item open: the button is disabled, tooltip "Open an item on the track to clear it". Open track has no Pitched Items item and no record: disabled, tooltip "Nothing saved on track "Lead Vox"" | ST6, EP2 |
+| Clear This Track | empty | No item open and no track selected: the button is disabled, tooltip "Open an item or select a track to clear it"; several tracks selected: "Select one track to clear it". Open track has no Pitched Items item and no record: disabled, tooltip "Nothing saved on track "Lead Vox"" | ST6, EP2 |
 | Clear This Track | working | Clearing is immediate (a few items, under 1 s); the status line reports when done | ST3, ST2 |
 | Clear This Track | error | The track or an item went between the click and the confirm: the confirm acts on what is left; if the track is gone, status "This track is no longer in the project" and nothing is written | ST7 |
 | Clear This Track | disabled with reason | While an analysis runs (or a batch holds models): disabled, tooltip `K.REASON_ANALYZING`, as the other two buttons | EP2 |
@@ -139,7 +139,7 @@ Keyboard map: Esc (HC5) is owned innermost first: the confirm cancels; Settings 
 | labels | Clear Data sentence: "Removes the analysis and pitch correction, from the open item, from all the items on its track, or from every item in Pitched Items." |
 | tooltips | Clear This Track (enabled, with items): "Clears the 4 items on "Lead Vox" in Pitched Items and forgets the range and key heard on it" |
 | tooltips | Clear This Track (enabled, record only): "Forgets the range and key heard on "Lead Vox"" |
-| tooltips | disabled: "Open an item on the track to clear it" · "Nothing saved on track "Lead Vox"" · `K.REASON_ANALYZING` (existing) |
+| tooltips | disabled: "Open an item or select a track to clear it" · "Select one track to clear it" · "Nothing saved on track "Lead Vox"" · `K.REASON_ANALYZING` (existing) |
 | empty / error / confirm | title: "Clear track "Lead Vox"?" · primary: "Clear Track" · Cancel: "Cancel" |
 | empty / error / confirm | with items: "This removes 4 items from Pitched Items, deletes their pitch envelope points and clears their saved analysis." / "It also forgets the range and key heard on "Lead Vox". The next analysis listens again." / (when any) "The pitch algorithm of 2 items returns to the project default." |
 | empty / error / confirm | record only: "This forgets the range and key heard on "Lead Vox". The next analysis listens again." / "None of its items are in Pitched Items." / "Undo brings it back." |
@@ -235,4 +235,5 @@ None.
 - Assumption: Clear All Items forgets the records of the tracks of the items it clears, not every track in the project. A track whose items were all cleared earlier keeps its record until Clear This Track is used on it.
 - Assumption: Clear This Track always confirms, even when only the record is cleared and one undo restores it, so the three Clear buttons behave alike.
 - Not in scope: a right-click entry in Pitched Items or the "…" menu for the same action.
+- Revision 2 (2026-11-28, the user after testing): with no item open, Clear This Track acts on the one track selected in REAPER. The open item's track still wins when an item is open. Several selected tracks: disabled, "Select one track to clear it". Help's row reads "Clear every item on the open item's track (or the selected track) and forget the range and key heard on it". The confirm, tooltip and status mention forgetting the range and key only when the track has them saved.
 - HC6 conflicts: None.

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.31.1
+-- @version 2.32.0
 -- @changelog
---   The item name at the top left keeps one width as you switch items, so the controls after it no longer move (the name starts at its left edge; a longer name is shortened, the full name is in its tooltip); the name is shown without its file extension (.wav, .aif, .flac…) there, in the Analysis card's item row and in the Pitched Items list (renaming still edits the full name).
+--   Settings > Clear Data has a new Clear This Track button: it clears every Pitched Items item on the open item's track (or, with no item open, the selected track) and forgets the range and key heard on that track, so the next analysis listens again (it also works when only the range and key are left). Clear All Items now also forgets the range and key of the tracks it clears.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -11712,7 +11712,79 @@ K.remove_takes_from_session = function(guids)
   return n, found_n
 end
 
---- Wipe every item of the session (after the user confirmed) as ONE undo point.
+--- The Pitched Items items (take GUIDs, in list order) whose take is on `track`; empty when none or no track.
+K.track_session_guids = function(track)
+  local list = {}
+  if not track then return list end
+  for _, g in ipairs(state.session_order) do
+    if K.take_track(g) == track then list[#list + 1] = g end
+  end
+  return list
+end
+
+--- The distinct tracks (still in the project) of the items `guids`, in the order first met.
+K.tracks_of_guids = function(guids)
+  local list, seen = {}, {}
+  for _, g in ipairs(guids or {}) do
+    local track = K.take_track(g)
+    if track and not seen[track] and reaper.ValidatePtr2(0, track, "MediaTrack*") then
+      seen[track] = true
+      list[#list + 1] = track
+    end
+  end
+  return list
+end
+
+--- Forget the range and key heard on `track` (its record, stored or waiting to be written). Opens NO undo block: the
+--- caller's is open. The record cache is dropped so the next read finds none.
+K.track_record_forget = function(track)
+  if not track then return end
+  K.track_records_pending[track] = nil
+  reaper.GetSetMediaTrackInfo_String(track, K.TRACK_SCAN_KEY, "", true)
+  state.cache.trackscan = {}
+end
+
+--- Settings > Clear This Track (after the user confirmed), as ONE undo point: every Pitched Items item on `track` is
+--- removed as Remove does (remove_take_core) and the range and key heard on the track are forgotten; the keys picked
+--- for its items not analysed yet go too. The open item, when on that track, stays open at a new item's values.
+--- Returns the items removed and the track's name; nil when the track is no longer in the project (nothing written).
+K.clear_track = function(track)
+  if not (track and reaper.ValidatePtr2(0, track, "MediaTrack*")) then return nil end
+  local name = K.track_label(track)
+  local guids = K.track_session_guids(track)
+  local open_guid, open_name = state.target_take_guid, state.target_take_name
+  local open_here = open_guid ~= nil and K.take_track(open_guid) == track
+  -- Keys picked for items on the track not analysed yet (read before the writes drop the track cache)
+  local picked = {}
+  for guid in pairs(K.pending_key) do
+    if K.take_track(guid) == track then picked[#picked + 1] = guid end
+  end
+  local n = #guids
+
+  reaper.Undo_BeginBlock()
+  -- The open item stays the target: remove_take_core does not switch away from it
+  if open_here then state.target_take_guid = nil end
+  for _, guid in ipairs(guids) do
+    remove_take_core(guid)
+  end
+  if open_here then state.target_take_guid, state.target_take_name = open_guid, open_name end
+  K.track_record_forget(track)
+  for _, guid in ipairs(picked) do K.pending_key[guid] = nil end
+  if open_here then
+    reset_analysis_model()
+    K.adopt_new_item_values()   -- after the record went: its next analysis listens from scratch
+  end
+  if n > 0 then
+    reaper.Undo_EndBlock(string.format("Clear Track: %s (%d %s)", name, n, n == 1 and "Item" or "Items"), -1)
+  else
+    reaper.Undo_EndBlock("Forget Range and Key: " .. name, -1)
+  end
+  note_own_write()
+  return n, name
+end
+
+--- Wipe every item of the session (after the user confirmed) as ONE undo point. The range and key heard on each
+--- track of those items are forgotten in the same block.
 --- Returns the number of items removed.
 local function wipe_entire_session()
   local order_copy = {}
@@ -11721,10 +11793,14 @@ local function wipe_entire_session()
   end
   local n = #order_copy
   if n == 0 then return 0 end
+  local tracks = K.tracks_of_guids(order_copy)
 
   reaper.Undo_BeginBlock()
   for _, guid in ipairs(order_copy) do
     remove_take_core(guid)
+  end
+  for _, track in ipairs(tracks) do
+    if K.track_record(track) then K.track_record_forget(track) end
   end
   -- Every item's envelope was cleared above; only the in-memory analysis is left to drop
   reset_analysis_model()
@@ -11842,6 +11918,15 @@ local function request_wipe_confirm()
     string.format("This removes all %d pitched %s from Pitched Items, deletes their pitch envelope points and clears their saved analysis.",
       n, plural(n, "item", "items")),
   }
+  -- The tracks of those items that remember a range and key (wipe_entire_session forgets them)
+  local heard = 0
+  for _, track in ipairs(K.tracks_of_guids(state.session_order)) do
+    if K.track_record(track) then heard = heard + 1 end
+  end
+  if heard > 0 then
+    lines[#lines + 1] = string.format("It also forgets the range and key heard on %d %s.",
+      heard, plural(heard, "track", "tracks"))
+  end
   if resets > 0 then
     lines[#lines + 1] = string.format("The pitch algorithm of %d %s returns to the project default.",
       resets, plural(resets, "item", "items"))
@@ -12114,6 +12199,92 @@ do
   end
 end
 
+--- Settings > Clear This Track: what it would clear on `track` now: the Pitched Items items on it (GUIDs) and whether
+--- it holds a range and key heard on it. The button's state and its confirm read this.
+K.clear_track_scope = function(track)
+  if not track then return {}, false end
+  return K.track_session_guids(track), K.track_record(track) ~= nil
+end
+
+--- Settings > Clear This Track: the track it acts on: the open item's track, else the one track selected in REAPER.
+--- Returns the track, or nil and why not (several tracks selected, or none and no item open).
+K.clear_track_target = function()
+  local track = K.take_track(state.target_take_guid)
+  if track and reaper.ValidatePtr2(0, track, "MediaTrack*") then return track end
+  local n = reaper.CountSelectedTracks(0)
+  if n == 1 then
+    track = reaper.GetSelectedTrack(0, 0)
+    if track then return track end
+  end
+  if n > 1 then return nil, "Select one track to clear it" end
+  return nil, "Open an item or select a track to clear it"
+end
+
+--- Settings > Clear This Track: confirm before clearing the open item's track (or the selected track) (names the track, the item count and
+--- the pitch-algorithm resets). With items Cmd/Ctrl+Z cannot bring them back to Pitched Items (the red ! line); the
+--- range and key alone come back with one undo. The counts are read again when the user confirms.
+K.request_clear_track_confirm = function()
+  local track = K.clear_track_target()
+  if not track then return end
+  local guids, heard = K.clear_track_scope(track)
+  local n = #guids
+  if n == 0 and not heard then return end
+  local name = K.track_label(track)
+  local lines
+  if n > 0 then
+    lines = {
+      string.format("This removes %d %s from Pitched Items, deletes their pitch envelope points and clears their saved analysis.",
+        n, plural(n, "item", "items")),
+    }
+    if heard then
+      lines[#lines + 1] = string.format("It also forgets the range and key heard on \"%s\". The next analysis listens again.",
+        name)
+    end
+    local resets = count_pitch_mode_resets(guids)
+    if resets > 0 then
+      lines[#lines + 1] = string.format("The pitch algorithm of %d %s returns to the project default.",
+        resets, plural(resets, "item", "items"))
+    end
+  else
+    lines = {
+      string.format("This forgets the range and key heard on \"%s\". The next analysis listens again.", name),
+      "None of its items are in Pitched Items.",
+      "Undo brings it back.",
+    }
+  end
+  -- The title shortens the name with "…" to fit the modal's title bar (the full name is in the body)
+  local L = Theme.layout
+  local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or L.sm
+  local close_w = reaper.ImGui_GetFrameHeight(ctx) or 0
+  local frame_w = reaper.ImGui_CalcTextSize(ctx, "Clear track \"\"?") or 0
+  local room = math.max(L.modal_sm.w - pad_x * 2 - close_w - L.sm - frame_w, 1)
+  request_confirm({
+    id = "clear_track",
+    undoable = n == 0,   -- with items: the list does not re-adopt them after Cmd/Ctrl+Z
+    fit = true,
+    title = string.format("Clear track \"%s\"?", fit_text(ctx, name, room, "regular")),
+    body_lines = lines,
+    confirm_label = "Clear Track",
+    on_confirm = function()
+      local had_record = reaper.ValidatePtr2(0, track, "MediaTrack*") and K.track_record(track) ~= nil
+      local removed, track_name = K.clear_track(track)
+      if not removed then
+        set_status("This track is no longer in the project")
+        return
+      end
+      K.row_sel_reset()
+      if removed > 0 and had_record then
+        set_status(string.format("Cleared %d %s on \"%s\" and forgot its range and key.",
+          removed, plural(removed, "item", "items"), track_name))
+      elseif removed > 0 then
+        set_status(string.format("Cleared %d %s on \"%s\".", removed, plural(removed, "item", "items"), track_name))
+      else
+        set_status(string.format("Forgot the range and key heard on \"%s\". Undo reverts this.", track_name))
+      end
+    end,
+  })
+end
+
 -- Keyboard Shortcuts & Help content: one entry per section, one { key, description } row each; the Shortcuts tab draws
 -- a tile per section, labelled with its title, the key as keycaps (K.keycap_parts) and the description wrapped. The
 -- terms follow the UI labels (Pitched Items, item, Correction Strength, Tighten, Tolerance, Slide In, Separation).
@@ -12203,6 +12374,7 @@ K.INFO_TERMS_TITLE = "Words Used"
 K.INFO_TERMS = {
   { "Reset", "Undo your edits to the notes" },
   { "Clear", "Throw away an item's analysis and pitch correction" },
+  { "Clear This Track", "Clear every item on the open item's track (or the selected track) and forget the range and key heard on it" },
   { "Clear All", "Clear every item and empty Pitched Items" },
   { "Remove", "Take an item off Pitched Items" },
 }
@@ -14456,10 +14628,12 @@ K.APPEARANCE_SECTION = { id = "appearance", rows = {
     end },
 } }
 -- The dim scope text after each Clear & Wipe button (docs/design/pitch-correct-modals.md, revision 2)
--- Settings > Clear Data: its sentence and its two buttons (each opens a confirm)
+-- Settings > Clear Data: its sentence and its three buttons (each opens a confirm;
+-- docs/design/pitch-correct-clear-track.md)
 K.CLEAR_DATA_TITLE = "Clear Data"
-K.CLEAR_DATA_NOTE = "Removes the analysis and pitch correction, from the open item or from every item in Pitched Items."
-K.CLEAR_ITEM_LABEL, K.CLEAR_ALL_LABEL = "Clear This Item", "Clear All Items"
+K.CLEAR_DATA_NOTE = "Removes the analysis and pitch correction, from the open item, from all the items on its track, or"
+  .. " from every item in Pitched Items."
+K.CLEAR_ITEM_LABEL, K.CLEAR_TRACK_LABEL, K.CLEAR_ALL_LABEL = "Clear This Item", "Clear This Track", "Clear All Items"
 
 --- Settings & Audio Engine (docs/design/pitch-correct-modals.md): L.modal_xl wide (capped to the window by
 --- K.fit_modal), tiles in two columns (Pitch shift engine | Appearance & options, Analysis defaults | Item value
@@ -14573,16 +14747,33 @@ local function draw_settings_modal()
   K.gap(S.tile_gap)
 
   -- Clear Data (the user, 2026-11-28: "Clear" and "Wipe" read as the same thing): one sentence under the label, then
-  -- two red-tinted buttons side by side (one under the other when they don't fit). Both open a confirm; a disabled
-  -- one says why in its tooltip only (the user: being disabled says enough)
-  local clear_text, clear_all_text = K.CLEAR_ITEM_LABEL, K.CLEAR_ALL_LABEL
+  -- three red-tinted buttons side by side, scope small to large (each goes under the one before when it doesn't fit).
+  -- Each opens a confirm; a disabled one says why in its tooltip only (the user: being disabled says enough)
+  local clear_text, track_text, clear_all_text = K.CLEAR_ITEM_LABEL, K.CLEAR_TRACK_LABEL, K.CLEAR_ALL_LABEL
   local session_n = #state.session_order
   local clear_reason = (not state.notes or #state.notes == 0) and "No analysis to clear" or nil
   local wipe_reason = (session_n == 0) and "Pitched Items is empty" or nil
-  if locked or K.batch then   -- an analysis owns the open item and, in a batch, holds models of others
-    clear_reason, wipe_reason = K.REASON_ANALYZING, K.REASON_ANALYZING
+  -- Clear This Track: the open item's track, else the one selected track (K.clear_track_target), what it holds now
+  -- (K.clear_track_scope) and the tooltip that says it
+  local open_track, track_reason = K.clear_track_target()
+  local track_tip = nil
+  if open_track then
+    local track_guids, track_heard = K.clear_track_scope(open_track)
+    local track_name = K.track_label(open_track)
+    local track_n = #track_guids
+    if track_n > 0 then
+      track_tip = string.format("Clears the %d %s on \"%s\" in Pitched Items%s", track_n, plural(track_n, "item", "items"),
+        track_name, track_heard and " and forgets the range and key heard on it" or "")
+    elseif track_heard then
+      track_tip = string.format("Forgets the range and key heard on \"%s\"", track_name)
+    else
+      track_reason = string.format("Nothing saved on track \"%s\"", track_name)
+    end
   end
-  local clear_clicked, wipe_clicked = false, false
+  if locked or K.batch then   -- an analysis owns the open item and, in a batch, holds models of others
+    clear_reason, track_reason, wipe_reason = K.REASON_ANALYZING, K.REASON_ANALYZING, K.REASON_ANALYZING
+  end
+  local clear_clicked, track_clicked, wipe_clicked = false, false, false
   local t = K.tile_begin("settings_danger", { w = body_w, label = K.CLEAR_DATA_TITLE, danger = true })
   if t.open then
     K.tile_note(K.CLEAR_DATA_NOTE, t.inner_w)
@@ -14598,13 +14789,24 @@ local function draw_settings_modal()
       end
       return clicked and reason == nil
     end
+    -- The next button goes on the same line as the one before only when it fits in the tile
+    local line_w = 0
+    local function next_button(text)
+      local w = K.footer_btn_w(text)
+      if line_w + S.btn_gap + w <= t.inner_w then
+        reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
+        line_w = line_w + S.btn_gap + w
+      else
+        K.gap(S.row_gap)
+        line_w = w
+      end
+    end
     clear_clicked = danger_button(clear_text, "reset_take", clear_reason,
       "Discards the analysis and the pitch envelope points of the open item")
-    if K.footer_btn_w(clear_text) + S.btn_gap + K.footer_btn_w(clear_all_text) <= t.inner_w then
-      reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
-    else
-      K.gap(S.row_gap)
-    end
+    line_w = K.footer_btn_w(clear_text)
+    next_button(track_text)
+    track_clicked = danger_button(track_text, "clear_track", track_reason, track_tip)
+    next_button(clear_all_text)
     wipe_clicked = danger_button(clear_all_text, "reset_all", wipe_reason,
       string.format("Removes all %d items from Pitched Items and clears their pitch envelopes and saved analysis",
         session_n))
@@ -14626,6 +14828,9 @@ local function draw_settings_modal()
   elseif clear_clicked then
     reaper.ImGui_CloseCurrentPopup(ctx)
     request_clear_confirm()
+  elseif track_clicked then
+    reaper.ImGui_CloseCurrentPopup(ctx)
+    K.request_clear_track_confirm()
   elseif wipe_clicked then
     reaper.ImGui_CloseCurrentPopup(ctx)
     request_wipe_confirm()

@@ -4,6 +4,9 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.32.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a way to forget a track's range and key.
+  - **Clear This Track**: Settings > Clear Data has a third button between Clear This Item and Clear All Items. It clears every item on the open item's track (with no item open: the track selected in REAPER) from Pitched Items (analysis and pitch envelope points) and forgets the range and key heard on that track, so the next analysis listens from scratch. It still works when no item on the track is left and only the range and key remain. Your Track Default is not touched.
+  - **Clear All Items** now also forgets the range and key of the tracks it clears; its confirm says how many.
 - **Fancy Pitch Correct v2.31.1 (`Pitch/Fancy_Pitch Correct.lua`)**: a steadier top bar.
   - **Fixed-width item name**: the item name at the top left keeps one width as you switch items, so Key, Scale and the controls after them stay put. The name starts at the box's left edge. A longer name is shortened; its tooltip has the full name.
   - **No file extension**: the item name is shown without its file extension ("Lead Vox", not "Lead Vox.wav") at the top left, in the Analysis card's item row and in the Pitched Items list. Renaming an item still edits its full name.
