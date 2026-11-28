@@ -541,9 +541,33 @@ K.set_pitch_algorithm = function(idx)
   state.pitchmode_value = entry.value
 end
 
--- The value keys an item holds (data.overrides[key]; Separation is data.separation). A new item, and an item analysed
--- again, starts at the script's DEFAULTS for every one of them (K.new_item_values)
-K.ITEM_KEYS = { "separation", "correct_mode", "tighten", "tolerance", "retune_speed", "slide_in" }
+-- The value keys a default holds (System / Track Default, Settings > Item Value Defaults). Only Separation is also an
+-- item value (data.separation); the others are a note's starting values (K.starting_value). Mode is not a default:
+-- the editing mode decides it (docs/design/pitch-correct-selection-first.md)
+K.ITEM_KEYS = { "separation", "tighten", "tolerance", "retune_speed", "slide_in" }
+
+-- The values a note holds of its own, all copied into it on its first edit (K.note_stamp)
+K.CORRECTION_KEYS = { "correct_mode", "tighten", "tolerance", "retune_speed", "slide_in" }
+
+-- The editing mode: the mode a note takes on its first edit, set by Mode with nothing selected. ExtState, every
+-- project, never part of an undo point. 0 Natural, 1 Classic, 2 Hard; anything else reads as Natural.
+K.EDIT_MODE_EXT = "pitch_edit_mode"
+K.edit_mode = 0
+
+K.edit_mode_load = function()
+  local raw = reaper.GetExtState("FancyScripts", K.EDIT_MODE_EXT)
+  K.edit_mode = (raw == "1" and 1) or (raw == "2" and 2) or 0
+end
+K.edit_mode_load()
+
+--- The editing mode: 0, 1 or 2.
+K.edit_mode_get = function() return K.edit_mode end
+
+--- Set the editing mode to `v` (0, 1 or 2; anything else is Natural) and remember it.
+K.edit_mode_set = function(v)
+  K.edit_mode = (v == 1 or v == 2) and v or 0
+  reaper.SetExtState("FancyScripts", K.EDIT_MODE_EXT, tostring(K.edit_mode), true)
+end
 
 -- The key picked in the bar on an item not analysed yet, before its first analysis: [take guid] = { key_idx,
 -- scale_idx }. Its absence is "not set": the item shows its track's key, else the default (K.new_item_key), and its
@@ -885,11 +909,12 @@ K.key_tooltip = function(data, guid, key_idx, scale_idx, scale_user)
     .. (rel ~= "" and ("\n\n" .. rel) or "")
 end
 
---- The item's own value of `key`, or nil (Separation is stored beside the notes, the others in data.overrides).
+--- The item's own value of `key`, or nil. Only Separation has an item level (stored beside the notes); values
+--- stored on items by earlier versions (data.overrides) are ignored.
 K.item_value = function(data, key)
   if not data then return nil end
   if key == "separation" then return data.separation end
-  return data.overrides and data.overrides[key]
+  return nil
 end
 
 --- The values a new item `guid` starts with: its default of every value key (K.item_default: its track's, else the
@@ -907,17 +932,7 @@ end
 --- that holds no values, get them here. Returns true when it filled one.
 K.item_seed = function(data)
   local start, filled = K.new_item_values(data.guid), false
-  for _, key in ipairs(K.ITEM_KEYS) do
-    if K.item_value(data, key) == nil then
-      if key == "separation" then
-        data.separation = start.separation
-      else
-        data.overrides = data.overrides or {}
-        data.overrides[key] = start[key]
-      end
-      filled = true
-    end
-  end
+  if data.separation == nil then data.separation, filled = start.separation, true end
   -- No key: its track's, else the default (K.key_resolve)
   if data.key_idx == nil then
     local k, sc, from_track, user = K.key_resolve(data.guid)
@@ -969,8 +984,8 @@ K.item_reset_values = function(data)
   end
 end
 
---- Resolve an effective value: the note's own, else the target item's, else its default (K.item_default: an item
---- not analysed yet, or not seeded).
+--- Resolve an effective value: the note's own, else (Separation only) the target item's, else its starting value
+--- (K.starting_value: the editing mode for Mode, the item's default for the others).
 local function get_effective(note, key)
   if note and note.controls and note.controls[key] ~= nil then
     return note.controls[key]
@@ -979,7 +994,7 @@ local function get_effective(note, key)
     local v = K.item_value(state.session_takes[state.target_take_guid], key)
     if v ~= nil then return v end
   end
-  return (K.item_default(key, state.target_take_guid))
+  return K.starting_value(key, state.target_take_guid)
 end
 
 --- Returns the override level for display: "note" (the note has its own), "item" (the item differs from its
@@ -1707,6 +1722,13 @@ K.item_default = function(key, guid)
   local sv = K.sys_defaults[key]
   if sv ~= nil then return sv, "system" end
   return DEFAULTS[key], "factory"
+end
+
+--- The value a note of item `guid` starts with on its first edit: the editing mode for Mode, else the item's default
+--- (K.item_default).
+K.starting_value = function(key, guid)
+  if key == "correct_mode" then return K.edit_mode_get() end
+  return (K.item_default(key, guid))
 end
 
 --- GUID string of a take, or nil.
@@ -4433,10 +4455,25 @@ local function is_note_modified(note)
     or K.points_offsets(note) ~= nil
 end
 
---- True when the correction reaches `note`: it has controls and is not bypassed. Every note the item's values
---- reach, edited or not (is_note_modified stays for display, reset and re-split matching).
+--- True when the correction reaches `note`: it has controls, is not bypassed and has been edited. A note nobody
+--- edited is left as sung.
 K.note_reached = function(note)
-  return note ~= nil and note.controls ~= nil and not note.controls.bypassed
+  return note ~= nil and note.controls ~= nil and not note.controls.bypassed and is_note_modified(note)
+end
+
+--- A note's first edit: every correction value it has no value of its own for becomes its starting value
+--- (K.starting_value), so a later change of a default or of the editing mode never changes it. Only an edited,
+--- not bypassed note is stamped. True when a value was written. Called by apply_envelope_to_take, inside the edit's
+--- undo block.
+K.note_stamp = function(note, guid)
+  if not (note and note.controls) or note.controls.bypassed or not is_note_modified(note) then return false end
+  local wrote = false
+  for _, key in ipairs(K.CORRECTION_KEYS) do
+    if note.controls[key] == nil then
+      note.controls[key], wrote = K.starting_value(key, guid), true
+    end
+  end
+  return wrote
 end
 
 -- Forward declaration; will be set after apply_envelope_to_take is defined
@@ -4469,7 +4506,6 @@ K.take_json = function(data)
     key_from_track = data.key_from_track or nil,   -- the key was found on the item's track (the Key combo says so)
     key_source = K.key_source_valid(data.key_source),   -- where its first analysis took the key (K.item_key_source)
     separation = data.separation,   -- the Separation the notes were split at (see K.follow_resplit_undo)
-    overrides = data.overrides or nil,
     analysis = data.analysis,   -- the values the analysis ran with (K.analysis_values)
   }
   if data.notes then
@@ -6135,6 +6171,7 @@ local function apply_envelope_to_take(undo_desc, keep_pitch_mode, flush_records,
   local guid = state.target_take_guid
   local data = guid and state.session_takes[guid]
   if data and state.notes then data.notes = state.notes end
+  for _, note in ipairs(state.notes or {}) do K.note_stamp(note, guid) end
 
   reaper.Undo_BeginBlock()
   state.undo_open = true

@@ -915,17 +915,7 @@ local function natural_corpus()
   local half = join_note(0.1, 0.4, 60, 0.3)
   half.controls.retune_speed = 0.5
   solo("strength_50_note", wobbly(half, 0.5, 8))
-  local saved
-  add("strength_50_item", { wobbly(join_note(0.1, 0.4, 60, 0.3), 0.5, 8) }, 10,
-    function()
-      saved = { S.state.target_take_guid, S.state.session_takes["{T}"] }
-      S.state.target_take_guid = "{T}"
-      S.state.session_takes["{T}"] = { overrides = { retune_speed = 0.5 } }
-    end,
-    function()
-      S.state.target_take_guid, S.state.session_takes["{T}"] = saved[1], saved[2]
-    end)
-  cases[#cases].notes[1].controls.retune_speed = nil
+  -- (strength_50_item, an item-level Strength, is gone with the item level: selection-first design)
 
   local a, b = slid_pair(0.04)
   add("joined_pair", { a, wobbly(b, 0.6, 8) }, 10)
@@ -1108,9 +1098,12 @@ test("natural_same_numbers", function()
     end
   end
   local n_want = 0
-  for _ in pairs(fx.cases) do n_want = n_want + 1 end
+  for name in pairs(fx.cases) do
+    -- strength_50_item recorded an item-level Strength, gone with the item level (selection-first design)
+    if name ~= "strength_50_item" then n_want = n_want + 1 end
+  end
   eq(seen, n_want, "every recorded case is in the corpus")
-  if seen < 20 then error("only " .. seen .. " cases") end
+  if seen < 19 then error("only " .. seen .. " cases") end
 end)
 
 test("natural_same_numbers_real", function()
@@ -1249,18 +1242,16 @@ test("mode_value_and_note_mode", function()
   local untouched = untouched_note(0.5)
   eq(S.K.mode_value(moved), 0); eq(S.K.note_mode(moved), nil)
   with_item_mode(1, function()
-    eq(S.K.mode_value(nil), 1, "the item's")
-    eq(S.K.note_mode(moved), "classic", "edited note takes the item's mode")
-    eq(S.K.note_mode(untouched), "classic", "the item's mode reaches an untouched note too")
-    moved.controls.correct_mode = 0
-    eq(S.K.note_mode(moved), nil, "its own Natural wins")
-    moved.controls.correct_mode = 2
-    eq(S.K.note_mode(moved), "hard")
-    moved.controls.bypassed = true
-    eq(S.K.note_mode(moved), nil, "bypassed")
+    eq(S.K.mode_value(nil), 0, "an item's stored mode is ignored: the editing mode")
+    eq(S.K.note_mode(moved), nil, "the item's mode does not reach an edited note")
+    eq(S.K.note_mode(untouched), nil, "nor an untouched one")
   end)
-  with_item_mode(7, function() eq(S.K.mode_value(nil), 0, "a bad item mode is Natural") end)
-  with_item_mode("2", function() eq(S.K.mode_value(nil), 0, "an item mode stored as a string is Natural") end)
+  moved.controls.correct_mode = 0
+  eq(S.K.note_mode(moved), nil, "its own Natural")
+  moved.controls.correct_mode = 2
+  eq(S.K.note_mode(moved), "hard")
+  moved.controls.bypassed = true
+  eq(S.K.note_mode(moved), nil, "bypassed")
   untouched.controls.correct_mode = 1
   eq(S.K.note_mode(untouched), "classic", "choosing a mode is an edit")
 end)
@@ -1474,13 +1465,16 @@ test("build_mode_note_at_item_edges", function() chromatic(function()
   eq(#build.points, 0, "a note without frames writes nothing")
 end) end)
 
-test("build_item_mode_reaches_every_note", function() chromatic(function()
-  with_item_mode(2, function()
+test("build_editing_mode_reaches_edited_notes_only", function() chromatic(function()
+  S.K.edit_mode_set(2)
+  local ok, err = pcall(function()
     local moved, untouched = mode_note(0.1, 0.3, 60.3, 60.3, { center_pitch = 61.3 }), mode_note(1, 0.3, 60.3, 60.3)
     S.K.correction_build({ moved, untouched }, 10)
     near(moved.frame_shifts[1], 61 - 60.3, 1e-9, "Hard, around where it was moved")
-    near(untouched.frame_shifts[1], 60 - 60.3, 1e-9, "the untouched note is Hard too")
+    near(untouched.frame_shifts and untouched.frame_shifts[1] or 0, 0, 1e-9, "the untouched note is left as sung")
   end)
+  S.K.edit_mode_set(0)
+  if not ok then error(err, 0) end
 end) end)
 
 local function sorted_by_time(points)
@@ -1553,11 +1547,105 @@ test("build_mode_note_at_item_end_has_no_shared_time", function() chromatic(func
   no_close_points(build.points, "note past the item end")
 end) end)
 
+-- Select first, then edit (docs/design/pitch-correct-selection-first.md)
+test("edit_mode_bad_ext_is_natural", function()
+  for _, raw in ipairs({ "7", "abc", "", "1.5" }) do
+    local s = load_script({ pitch_edit_mode = raw })
+    eq(s.K.edit_mode_get(), 0, "ext " .. raw)
+  end
+  ext_asked.pitch_def_correct_mode = nil
+  eq(load_script({ pitch_edit_mode = "2" }).K.edit_mode_get(), 2)
+  eq(ext_asked.pitch_def_correct_mode, nil, "Mode is no longer a default")
+end)
+
+test("unedited_note_is_not_corrected", function() chromatic(function()
+  S.K.edit_mode_set(2)
+  local untouched = mode_note(1, 0.3, 60.3, 60.3)
+  local ok, err = pcall(function()
+    eq(S.K.note_reached(untouched), false)
+    S.K.correction_build({ untouched }, 10)
+    near(untouched.frame_shifts and untouched.frame_shifts[1] or 0, 0, 1e-9, "left as sung")
+  end)
+  S.K.edit_mode_set(0)
+  if not ok then error(err, 0) end
+end) end)
+
+test("stamp_copies_starting_values", function()
+  S.K.edit_mode_set(1)
+  local ok, err = pcall(function()
+    local n = untouched_note(0.1); n.controls.center_pitch = 61   -- pitch moved, no own values
+    eq(S.K.note_stamp(n, nil), true)
+    eq(n.controls.correct_mode, 1, "the editing mode")
+    for _, k in ipairs({ "tighten", "tolerance", "retune_speed", "slide_in" }) do
+      eq(n.controls[k], (S.K.item_default(k, nil)), k)
+    end
+    eq(S.K.note_stamp(n, nil), false, "already stamped")
+    eq(S.K.note_stamp(untouched_note(0.5), nil), false, "unedited notes are not stamped")
+    local by = untouched_note(0.9); by.controls.center_pitch = 61; by.controls.bypassed = true
+    eq(S.K.note_stamp(by, nil), false, "bypassed notes are not stamped")
+  end)
+  S.K.edit_mode_set(0)
+  if not ok then error(err, 0) end
+end)
+
+test("stamp_survives_edit_mode_change", function()
+  S.K.edit_mode_set(2)
+  local n = untouched_note(0.1); n.controls.center_pitch = 61
+  S.K.note_stamp(n, nil)
+  S.K.edit_mode_set(0)
+  S.K.note_stamp(n, nil)
+  eq(S.K.mode_value(n), 2, "an edited note keeps its mode")
+end)
+
+test("stamp_fills_a_moved_note", function()
+  local n = untouched_note(0.1); n.controls.center_pitch = 61; n.controls.tighten = 0.4
+  S.K.note_stamp(n, nil)
+  eq(n.controls.tighten, 0.4, "its own value stays")
+  eq(n.controls.tolerance, (S.K.item_default("tolerance", nil)), "the rest filled")
+  eq(n.controls.correct_mode, 0, "the editing mode, Natural")
+end)
+
+test("split_unedited_stays_unedited", function()
+  local c = S.K.controls_carry(untouched_note(0.5).controls)
+  eq(S.K.controls_edited(c), false)
+end)
+
+test("mode_value_follows_the_editing_mode", function()
+  S.K.edit_mode_set(1)
+  local untouched, own = untouched_note(0.5), untouched_note(0.9)
+  own.controls.correct_mode = 2
+  local r1, r2, r3 = S.K.mode_value(nil), S.K.mode_value(untouched), S.K.mode_value(own)
+  S.K.edit_mode_set(0)
+  eq(r1, 1, "nothing selected: the editing mode"); eq(r2, 1, "an unedited note shows the editing mode")
+  eq(r3, 2, "its own mode")
+  eq(S.K.note_mode(untouched), nil, "but an unedited note is not corrected")
+end)
+
+test("item_overrides_are_ignored", function()
+  do
+    local data = { guid = "{OV}", notes = {}, results = {}, overrides = { tighten = 0.8, correct_mode = 2 } }
+    eq(S.K.item_value(data, "tighten"), nil, "no item Tighten")
+    eq(S.K.item_value(data, "correct_mode"), nil, "no item mode")
+    data.separation = 0.7
+    eq(S.K.item_value(data, "separation"), 0.7, "Separation keeps its item level")
+    eq(S.K.take_json(data):find("overrides", 1, true), nil, "nothing saved")
+  end
+end)
+
+test("mode_is_not_an_item_key", function()
+  for _, k in ipairs(S.K.ITEM_KEYS) do eq(k ~= "correct_mode", true) end
+  eq(#S.K.CORRECTION_KEYS, 5)
+end)
+
 test("mode_note_count", function()
   local a, b, c = join_note(0.1, 0.3, 60, 0.3), join_note(0.5, 0.3, 60, 0.3), untouched_note(0.9)
   a.controls.correct_mode = 1
   eq(S.K.mode_note_count({ a, b, c }), 1)
-  with_item_mode(2, function() eq(S.K.mode_note_count({ a, b, c }), 3, "the item's mode reaches every note") end)
+  with_item_mode(2, function() eq(S.K.mode_note_count({ a, b, c }), 1, "the item's mode is ignored") end)
+  S.K.edit_mode_set(2)
+  local n = S.K.mode_note_count({ a, b, c })
+  S.K.edit_mode_set(0)
+  eq(n, 2, "an edited note with no mode yet takes the editing mode; an unedited one is not corrected")
   eq(S.K.mode_note_count({}), 0)
 end)
 
@@ -2919,8 +3007,9 @@ local function analysed_before(guid)
   for k, v in pairs(ITEM_VALS) do ov[k] = v end
   return { guid = guid, name = guid, overrides = ov, separation = 0.8, key_idx = 5, scale_idx = 3, notes = {}, results = {} }
 end
-local function check_defaults(data, what)
-  for _, k in ipairs(S.K.ITEM_KEYS) do eq(S.K.item_value(data, k), S.DEFAULTS[k], what .. ": " .. k .. " at its default") end
+local function check_defaults(data, what)   -- only Separation is an item value (selection-first design)
+  eq(S.K.item_value(data, "separation"), S.DEFAULTS.separation, what .. ": separation at its default")
+  for _, k in ipairs(S.K.CORRECTION_KEYS) do eq(S.K.item_value(data, k), nil, what .. ": no item " .. k) end
 end
 
 test("reanalyse_resets_the_values_and_keeps_key_and_scale", function()
@@ -3205,11 +3294,8 @@ test("item_seed_fills_all_with_the_defaults", function()
   local K = S.K
   local data = {}
   eq(K.item_seed(data), true, "first seed fills")
-  for _, key in ipairs(K.ITEM_KEYS) do
-    local v = (key == "separation") and data.separation or (data.overrides and data.overrides[key])
-    if v == nil then error("missing " .. key) end
-    eq(v, S.DEFAULTS[key], key)
-  end
+  eq(data.separation, S.DEFAULTS.separation, "separation")
+  eq(data.overrides, nil, "no item correction values")
   -- no key and no track: the default C Chromatic
   eq(data.key_idx, C_KEY, "key_idx: C")
   eq(data.scale_idx, CHROMATIC, "scale_idx: Chromatic")
@@ -3238,7 +3324,7 @@ test("new_item_ignores_old_starting_values_in_extstate", function()
   eq(ext_asked.pitch_scale_hand_idx, nil)
   local data = { notes = {}, results = {} }
   K.item_seed(data)
-  for _, key in ipairs(K.ITEM_KEYS) do eq(K.item_value(data, key), D[key], "a new item's " .. key) end
+  eq(K.item_value(data, "separation"), D.separation, "a new item's separation")
   eq(data.key_idx, C_KEY, "no key found: the default, not a stored one"); eq(data.scale_idx, CHROMATIC)
   eq(T.get_effective(nil, "tighten"), D.tighten, "nothing open: the default")
 end)
@@ -3336,13 +3422,13 @@ test("item_seed_uses_track_default", function()
   with_track('{"tolerance":12,"separation":0.7}', { correct_mode = 2 }, function()
     local data = { guid = "{t}" }
     K.item_seed(data)
-    eq(data.overrides.tolerance, 12); eq(data.separation, 0.7); eq(data.overrides.correct_mode, 2)
-    eq(data.overrides.tighten, D.tighten)
+    eq(data.separation, 0.7); eq(data.overrides, nil)
+    eq(K.starting_value("tolerance", "{t}"), 12, "a note's first edit starts at the track default")
+    eq(K.starting_value("tighten", "{t}"), D.tighten)
+    eq(K.starting_value("correct_mode", "{t}"), K.edit_mode_get(), "Mode is the editing mode, not a default")
     eq(K.item_off_defaults(data), 0, "at its own defaults")
-    data.overrides.tolerance = D.tolerance
+    data.separation = D.separation
     eq(K.item_off_defaults(data), 1, "the factory value differs from the track's")
-    K.item_reset_values(data)
-    eq(data.overrides.tolerance, 12, "reset goes to the track default")
   end)
 end)
 
@@ -3501,31 +3587,37 @@ local function wobbly_untouched(t0)   -- an unedited note whose body wobbles (so
   return wobbly(untouched_note(t0 or 0.1, 0.4, 60), nil, nil)
 end
 
-test("item_tighten_reaches_unedited", function()
+local function wobbly_edited(t0)   -- the same note with a Tighten 30% of its own (so it is corrected)
+  local n = wobbly_untouched(t0)
+  n.controls.tighten, n.controls.tolerance = 0.3, 0
+  return n
+end
+
+test("item_tighten_does_not_reach_unedited", function()   -- selection-first: an unedited note is left as sung
   with_item({ tighten = 1, tolerance = 0 }, function()
     local n = wobbly_untouched()
     local build = S.K.correction_build({ n }, 10)
-    if #build.points == 0 then error("the unedited note is not corrected") end
-    local a, b = S.K.note_body(n)
-    for i = a, b do near(n.frames[i].note + n.frame_shifts[i], 60, 1e-9, "flat at frame " .. i) end
+    eq(#build.points, 0, "no correction")
+    for i = 1, #n.frames do near(n.frame_shifts[i] or 0, 0, 1e-12, "as sung at frame " .. i) end
   end)
+end)
+
+test("note_tighten_flattens_its_note", function()
+  local n = wobbly_untouched()
+  n.controls.tighten, n.controls.tolerance = 1, 0
+  S.K.correction_build({ n }, 10)
+  local a, b = S.K.note_body(n)
+  for i = a, b do near(n.frames[i].note + n.frame_shifts[i], 60, 1e-9, "flat at frame " .. i) end
 end)
 
 test("note_zero_survives_load", function()
   local ctrl = {}
   S.K.controls_load(ctrl, { tighten = 0 })
   eq(ctrl.tighten, 0, "0 is a value of its own")
-  with_item({ tighten = 0.4, tolerance = 0 }, function()
-    local n = wobbly_untouched()
-    n.controls.tighten = ctrl.tighten
-    S.K.correction_build({ n }, 10)
-    for i = 1, #n.frames do near(n.frame_shifts[i], 0, 1e-12, "as sung at frame " .. i) end
-    local follows = wobbly_untouched()
-    S.K.correction_build({ follows }, 10)
-    local moved = false
-    for i = 1, #follows.frames do if math.abs(follows.frame_shifts[i]) > 1e-6 then moved = true end end
-    eq(moved, true, "a note without its own Tighten takes the item's")
-  end)
+  local n = wobbly_untouched()
+  n.controls.tighten, n.controls.tolerance = ctrl.tighten, 0
+  S.K.correction_build({ n }, 10)
+  for i = 1, #n.frames do near(n.frame_shifts[i], 0, 1e-12, "as sung at frame " .. i) end
 end)
 
 test("bypassed_untouched", function()
@@ -3538,9 +3630,9 @@ test("bypassed_untouched", function()
   end)
 end)
 
-test("item_mode_reaches_unedited", function()
+test("item_mode_does_not_reach_unedited", function()
   with_item_mode(2, function()
-    eq(S.K.note_mode(untouched_note(0.5)), "hard")
+    eq(S.K.note_mode(untouched_note(0.5)), nil, "an unedited note is left as sung")
     local b = untouched_note(0.9)
     b.controls.bypassed = true
     eq(S.K.note_mode(b), nil, "bypassed")
@@ -3567,31 +3659,32 @@ test("fresh_item_as_sung", function()
   if not ok then error(err, 0) end
 end)
 
-test("item_slide_in_reaches_unedited", function()
-  with_item({ slide_in = 1 }, function()
-    local n = slide_note(1, nil)
-    n.controls.center_pitch, n.controls.retune_speed = 60, nil
-    S.K.correction_build({ n }, 1)
-    local target = n.frames[7].note + n.frame_shifts[7]
-    for i = 1, 6 do near(n.frames[i].note + n.frame_shifts[i], target, 1e-9, "frame " .. i) end
-  end)
+test("note_slide_in_applies", function()
+  local n = slide_note(1, nil)
+  n.controls.center_pitch, n.controls.retune_speed, n.controls.slide_in = 60, nil, 1
+  S.K.correction_build({ n }, 1)
+  local target = n.frames[7].note + n.frame_shifts[7]
+  for i = 1, 6 do near(n.frames[i].note + n.frame_shifts[i], target, 1e-9, "frame " .. i) end
 end)
 
 test("merge_tighten_effective", function()
-  with_item({ tighten = 1 }, function()
-    local a, b = join_note(0.1, 0.3, 60, 0), join_note(0.4, 0.3, 60, 0)
-    a.controls.tighten = 0.5
-    near(S.K.controls_merge({ a, b }).tighten, 0.75, 1e-9, "the other note's is the item's")
-    a.controls.tighten = nil
-    eq(S.K.controls_merge({ a, b }).tighten, nil, "no own value: the merged note follows the item")
-    a.controls.tighten = 0
-    near(S.K.controls_merge({ a, b }).tighten, 0.5, 1e-9, "an own 0 counts")
-  end)
+  local a, b = join_note(0.1, 0.3, 60, 0), join_note(0.4, 0.3, 60, 0)
+  a.controls.tighten = 0.5
+  near(S.K.controls_merge({ a, b }).tighten, 0.5 * 0.5 + 0.5 * S.DEFAULTS.tighten, 1e-9,
+    "the other note's is its starting value")
+  a.controls.tighten = nil
+  eq(S.K.controls_merge({ a, b }).tighten, nil, "no own value: none")
+  a.controls.tighten, b.controls.tighten = 0, 1
+  near(S.K.controls_merge({ a, b }).tighten, 0.5, 1e-9, "an own 0 counts")
 end)
 
-test("mode_unused_item_level", function()
-  with_item_mode(2, function() eq(S.K.mode_unused("tighten", {}, 0), "hard", "the item's mode, nothing selected") end)
-  with_item_mode(1, function() eq(S.K.mode_unused("tolerance", {}, 0), "mode") end)
+test("mode_unused_editing_mode", function()
+  S.K.edit_mode_set(2)
+  local r2 = S.K.mode_unused("tighten", {}, 0)
+  S.K.edit_mode_set(1)
+  local r1 = S.K.mode_unused("tolerance", {}, 0)
+  S.K.edit_mode_set(0)
+  eq(r2, "hard", "the editing mode, nothing selected"); eq(r1, "mode")
   eq(S.K.mode_unused("tighten", {}, 0), nil, "Natural uses it")
 end)
 
@@ -4011,7 +4104,7 @@ test("write_take_envelope_keeps_the_old_envelope_when_the_build_fails", function
   local pitchmode_set = false
   reaper.SetMediaItemTakeInfo_Value = function() pitchmode_set = true end
   K.correction_build = function() error("bad note") end
-  local data = { notes = { { start_time = 0, end_time = 1, avg_note = 60, controls = { center_pitch = 60 } } } }
+  local data = { notes = { { start_time = 0, end_time = 1, avg_note = 60, controls = { center_pitch = 60.5 } } } }
   local ok, err = pcall(K.write_take_envelope, "{a}", data, false)
   K.correction_build, reaper.SetMediaItemTakeInfo_Value = saved_build, nil
   eq(ok, false, "the error is passed on"); eq(tostring(err):find("bad note", 1, true) ~= nil, true)
@@ -4366,18 +4459,17 @@ local function with_point_stubs(fn)
   end)
 end
 
-test("batch_writes_the_correction_of_kept_item_values", function() with_point_stubs(function(rec, pts, modes)
+test("batch_writes_the_correction_of_edited_notes", function() with_point_stubs(function(rec, pts, modes)
   local K, st = S.K, S.state
   local data = { guid = "{a}", name = "A", results = {}, item_len = 10, sample_rate = 44100,
-    notes = { wobbly_untouched(0.1) } }
+    notes = { wobbly_edited(0.1) } }
   K.item_seed(data)
-  data.overrides.tighten, data.overrides.tolerance = 0.3, 0   -- the item kept its own Tighten 30%
   local written = K.batch_write({ { guid = "{a}", data = data, json = K.take_json(data), empty = false } })
   eq(#written, 1); eq(rec.begin, 1, "one undo block"); eq(rec.labels[1], "Analyze Pitch (1 item)")
   eq(st.undo_open, false)
   local moved = false
   for _, p in ipairs(pts.env_a or {}) do if math.abs(p.val) > 1e-6 then moved = true end end
-  eq(moved, true, "the item's Tighten corrects its note: the envelope holds the correction")
+  eq(moved, true, "the note's Tighten corrects it: the envelope holds the correction")
   eq(K.envelope_check("{a}"), false, "the envelope is what the model and the item's values produce: not Outdated")
   eq(rec.stored.a, written[1].json, "the model is stored with the text the batch prepared")
   eq(#modes, 0, "the take's pitch mode is left alone, as for a single analysis")
@@ -4414,7 +4506,7 @@ end
 test("batch_leaves_out_an_item_whose_correction_cannot_be_built", function() with_point_stubs(function(rec, pts)
   local K, st = S.K, S.state
   local d = done2()
-  d[1].data.notes = { wobbly_untouched(0.1) }; K.item_seed(d[1].data)
+  d[1].data.notes = { wobbly_edited(0.1) }; K.item_seed(d[1].data)
   local written, said, looked = batch_write_failing(d)
   eq(#written, 1, "only b is written"); eq(written[1].guid, "{b}"); eq(rec.stored.a, nil, "a left as it was")
   eq(looked.a, nil, "a's envelope is not created, shown or switched on"); eq(pts.env_a, nil, "nor cleared")
@@ -4425,7 +4517,7 @@ end) end)
 test("batch_with_no_buildable_item_makes_no_undo_point", function() with_point_stubs(function(rec)
   local K, st = S.K, S.state
   local d = done2()
-  for _, e in ipairs(d) do e.data.notes = { wobbly_untouched(0.1) }; K.item_seed(e.data) end
+  for _, e in ipairs(d) do e.data.notes = { wobbly_edited(0.1) }; K.item_seed(e.data) end
   local written, _, looked = batch_write_failing(d)
   eq(#written, 0); eq(rec.begin, 0, "no undo block"); eq(#rec.labels, 0, "no undo point")
   eq(looked.a, nil); eq(looked.b, nil); eq(st.undo_open, false)
@@ -4439,8 +4531,7 @@ test("batch_carries_on_when_a_write_raises", function() with_point_stubs(functio
   reaper.ShowConsoleMsg = function(msg) said = msg end
   local d = done2()
   for _, e in ipairs(d) do
-    e.data.notes = { wobbly_untouched(0.1) }; K.item_seed(e.data); e.data.overrides.tighten = 0.3
-    e.data.overrides.tolerance = 0; e.json = K.take_json(e.data)
+    e.data.notes = { wobbly_edited(0.1) }; K.item_seed(e.data); e.json = K.take_json(e.data)
   end
   local ok, written = pcall(K.batch_write, d)
   reaper.ShowConsoleMsg = nil
