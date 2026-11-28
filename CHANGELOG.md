@@ -4,6 +4,14 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.35.0 (`Pitch/Fancy_Pitch Correct.lua`)**: select first, then edit.
+  - **Values edit the selected notes**: Tighten, Tolerance, Strength and Slide In change only the selected notes (Cmd/Ctrl+A selects all). With nothing selected they are greyed out ("Select notes to edit") and the pill reads "No notes selected".
+  - **Mode with nothing selected**: sets how your next edits are made (remembered across items and sessions) and changes no note, with no undo point. With notes selected it changes those notes.
+  - **Only edited notes are corrected**: a note you have not touched stays as sung. On its first edit (pitch drag, nudge, Snap, Quantize, pitch points, a value or Mode) it takes its starting values (the editing mode, then the track default, the system default or the factory value) and keeps them, so changing a default later never retunes it.
+  - **Reset** on selected notes goes back to the starting value.
+  - **Apply to Other Items** gives Key, Scale and Separation only. **Set as System / Track Default** saves the values the selected notes share (values they differ on are skipped and named) plus the item's Separation. Mode is no longer a saved default, and Settings > Item Value Defaults has no Mode field.
+  - **Removed**: Reset Item to Defaults (Cmd/Ctrl+A, then Reset does the same on purpose).
+  - **Note**: values stored on items by earlier versions are ignored. Analyse again.
 - **Fancy Pitch Correct v2.34.0 (`Pitch/Fancy_Pitch Correct.lua`)**: tidier right-click menus.
   - **Note menu**: shorter. Bypass (B) and Reset to Original Pitch (R) with their keys on the right, then Add Pitch Point Here and Reset Pitch Points, then the note's values, then its name ("C4 +0¢ · In Scale") on the last line. Snap, Quantize, Split, Merge and Cursor stay on the note action bar.
   - **Bypass for the whole selection**: Bypass in the note menu acts on every selected note, the same as B, and shows a checkmark when they are all bypassed. It closes the menu like the other commands.

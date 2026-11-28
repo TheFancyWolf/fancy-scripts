@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.34.0
+-- @version 2.35.0
 -- @changelog
---   Tidier right-click menus. The note menu is shorter: Bypass and Reset with their keys, the pitch point entries, the note's values as label | value | ↺ rows like Settings, then the note's name. Bypass in the menu acts on every selected note, like B. The Range box gets a menu (Find Range and Key Again, Analyze). Clear Track Default moves to Settings. The other menus are shorter and in Title Case, a greyed entry says why in its tooltip, the Pitched Items menu has one Remove entry that follows your selection, and clicking a Pitched Items row scrolls the arrange view to its item.
+--   Select first, then edit. Tighten, Tolerance, Strength and Slide In change only the selected notes (Cmd/Ctrl+A selects all); with nothing selected they are greyed out. With nothing selected, Mode sets how your next edits are made and changes no note. A note is corrected only once you edit it, and keeps the values it started with. Apply to Other Items gives Key, Scale and Separation. Set as System / Track Default saves the values the selected notes share. Mode is no longer a saved default. Reset Item to Defaults is gone. Values stored on items by earlier versions are ignored: analyse again.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -1976,7 +1976,7 @@ K.TOLERANCE_IDLE_TIP = "Not used yet: raise Tighten first."
 -- The note menu's value tooltips: what a change reaches, the gestures
 K.CM_SCOPE_NOTE = "Changes this note."
 K.CM_SCOPE_NOTES = "Changes the %d selected notes."
-K.CM_GESTURES = string.format("Drag to change (%s-drag: fine). Double-click: back to the item's value. "
+K.CM_GESTURES = string.format("Drag to change (%s-drag: fine). Double-click: back to the default. "
   .. "%s-click: type a value.", K.MOD_LABEL, K.MOD_LABEL)
 
 K.SCRUB_PX = 6     -- hold C + wheel: the edit cursor moves this many pixels of the current view per notch
@@ -3838,7 +3838,7 @@ end
 --   merge    what a merged note gets: "weighted" = the merged notes' average by length, "first" = the first note's
 --   edited   when the value makes its note count as edited: "positive" = above 0; "set" = stored at all (an
 --            override that equals the item's value still counts)
--- nil means "follow the item" (get_effective); every value, 0 included, is a value of the note's own.
+-- nil means "not set yet" (get_effective: its starting value); every value, 0 included, is a value of the note's own.
 -------------------------------------------------------------------------------
 K.NOTE_CONTROLS = {
   { key = "tighten",       merge = "weighted", edited = "set" },   -- 0 (as sung) .. 1 (a flat line)
@@ -3858,7 +3858,7 @@ K.controls_carry = function(old_ctrl)
 end
 
 --- The values of the note merged from `notes` (in time order); it is not bypassed. A weighted value is the
---- average by length of each note's value in force (its own, else the item's); nil (follow the item) when no
+--- average by length of each note's value in force (its own, else its starting value); nil when no
 --- merged note had one of its own.
 K.controls_merge = function(notes)
   local out = { bypassed = false }
@@ -5781,7 +5781,7 @@ end
 
 --- Why the control `key` does nothing for the `n` notes in `notes`: "mode" (the mode does not use it), "hard" or
 --- "classic" (Tighten only: that mode ignores it); nil when it works for at least one note. With no notes (n = 0)
---- it is the item's value, judged by the item's mode.
+--- it is judged by the editing mode.
 K.mode_unused = function(key, notes, n)
   local all1, all2, none0 = true, true, true
   for i = 1, math.max(1, n) do
@@ -6041,7 +6041,7 @@ end
 
 --- The correction K.write_take_envelope writes for the model `data` of the take `guid`, built with `guid` standing in
 --- as the target (get_effective and K.item_scale read the target's item values from state.session_takes[guid]): nil
---- when it reaches no note (all bypassed, or none: the item's values reach unedited notes too). Raises when it cannot
+--- when it reaches no note (all bypassed or unedited, or none). Raises when it cannot
 --- be built; the target comes back either way.
 K.take_correction = function(guid, data, item_len)
   local any_reached = false
