@@ -3688,18 +3688,7 @@ test("mode_unused_editing_mode", function()
   eq(S.K.mode_unused("tighten", {}, 0), nil, "Natural uses it")
 end)
 
-test("mode_own_and_status", function()
-  local own, moved, untouched = join_note(0.1, 0.3, 60, 0.3), join_note(0.5, 0.3, 60, 0.3), untouched_note(0.9)
-  own.controls.correct_mode = 0
-  local byp = untouched_note(1.3)
-  byp.controls.correct_mode, byp.controls.bypassed = 1, true
-  eq(S.K.mode_own_count({ own, moved, untouched, byp }), 1, "notes with a mode of their own, not bypassed")
-  eq(S.K.mode_item_status(0, 0), "Mode: Natural for this item. Every note uses it")
-  eq(S.K.mode_item_status(1, 12), "Mode: Classic for this item (12 notes with their own mode)")
-  eq(S.K.mode_item_status(2, 1), "Mode: Hard for this item (1 note with its own mode)")
-end)
-
--- The bar edits this item or the notes; its values never reach ExtState (value levels, Task 3) ---------------------
+-- The bar edits the selected notes; with nothing selected only Mode (the editing mode) and Separation write
 local function with_no_project(fn)   -- runs fn where an envelope write finds no take (it says so and writes nothing)
   local saved = { reaper.time_precise, reaper.CountMediaItems }
   reaper.time_precise = function() return 0 end
@@ -3709,10 +3698,10 @@ local function with_no_project(fn)   -- runs fn where an envelope write finds no
   if not ok then error(err, 0) end
 end
 
-test("reset_item_to_default", function()
+test("reset_nothing_selected_writes_nothing", function()
   with_no_project(function() with_item({ tolerance = 30 }, function()
-    eq(type(S.K.reset_target("tolerance", {}, 0)), "boolean", "returns a boolean")
-    eq(S.state.session_takes["{IV}"].overrides.tolerance, S.DEFAULTS.tolerance, "the item's value")
+    eq(S.K.reset_target("tolerance", {}, 0), false, "no item value to reset")
+    eq(S.state.session_takes["{IV}"].overrides.tolerance, 30, "old item data untouched")
   end) end)
 end)
 
@@ -3722,55 +3711,74 @@ test("value_defaults_are_the_users", function()
   eq(D.correct_mode, 0, "Natural")
 end)
 
-test("reset_item_at_default_no_undo", function() with_write_stubs({}, function(rec)
+test("reset_notes_to_starting_value_one_undo", function() with_write_stubs({}, function(rec)
   local st = S.state
   local saved = { st.target_take_guid, st.notes, reaper.time_precise }
   reaper.time_precise = function() return 0 end
-  local data = { guid = "{a}", name = "{a}", notes = {}, results = {}, item_len = 1, sample_rate = 48000,
-    overrides = { tolerance = S.DEFAULTS.tolerance, tighten = 0.3 } }
-  st.target_take_guid, st.session_takes["{a}"], st.notes = "{a}", data, {}
+  local n = join_note(0.1, 0.3, 60, 0.3)
+  n.controls.tolerance, n.controls.tighten = S.DEFAULTS.tolerance, 0.3
+  local data = { guid = "{a}", name = "{a}", notes = { n }, results = {}, item_len = 1, sample_rate = 48000 }
+  st.target_take_guid, st.session_takes["{a}"], st.notes = "{a}", data, data.notes
   local ok, err = pcall(function()
-    eq(S.K.reset_target("tolerance", {}, 0), false, "already at the default")
+    eq(S.K.reset_reason("tolerance", { n }, 1), "Already at the default")
+    eq(S.K.reset_target("tolerance", { n }, 1), false, "already at the default")
     eq(#rec.labels, 0, "no undo point")
-    eq(S.K.reset_target("tighten", {}, 0), true, "written")
-    eq(data.overrides.tighten, S.DEFAULTS.tighten, "Tighten to its default")
-    eq(#rec.labels, 1, "a reset that changes the value: one undo point"); eq(rec.labels[1], "Reset Tighten")
+    eq(S.K.reset_reason("tighten", { n }, 1), nil)
+    eq(S.K.reset_target("tighten", { n }, 1), true, "written")
+    eq(n.controls.tighten, S.DEFAULTS.tighten, "Tighten to its starting value, kept as the note's own")
+    eq(#rec.labels, 1, "one undo point"); eq(rec.labels[1], "Reset Tighten")
   end)
   st.target_take_guid, st.notes, reaper.time_precise = saved[1], saved[2], saved[3]
   if not ok then error(err, 0) end
 end) end)
 
-test("reset_notes_to_item", function()
+test("reset_notes_to_starting_value", function()
   with_no_project(function() with_item({ tolerance = 30 }, function()
     local a, b = { controls = { tolerance = 5 } }, { controls = { tolerance = 9, tighten = 0 } }
     S.K.reset_target("tolerance", { a, b }, 2)
-    eq(a.controls.tolerance, nil, "first note follows the item")
-    eq(b.controls.tolerance, nil, "second note follows the item")
+    eq(a.controls.tolerance, S.DEFAULTS.tolerance, "first note at its starting value")
+    eq(b.controls.tolerance, S.DEFAULTS.tolerance, "second note too")
     eq(b.controls.tighten, 0, "other values kept")
-    eq(S.state.session_takes["{IV}"].overrides.tolerance, 30, "the item's value is untouched")
   end) end)
 end)
 
-test("bar_values_write_no_extstate", function()
+test("bar_write_nothing_selected", function()
   local K = S.K
-  local saves, ext = 0, 0
+  local saves, ext = 0, {}
   local save, set_ext, sep = K.save_settings, reaper.SetExtState, S.state.separation
   K.save_settings = function() saves = saves + 1 end
-  reaper.SetExtState = function() ext = ext + 1 end
-  local ok, err = pcall(with_no_project, function() with_item({ tolerance = 8 }, function()
+  reaper.SetExtState = function(_, key) ext[#ext + 1] = key end
+  local ok, err = pcall(with_no_project, function() with_item({}, function()
     local data = S.state.session_takes["{IV}"]
+    local n = untouched_note(0.1)
+    S.state.notes = { n }
     K.bar_write("tolerance", 20, {}, 0)
-    eq(data.overrides.tolerance, 20, "the item's value")
-    K.bar_write("correct_mode", 0, {}, 0)
-    eq(data.overrides.correct_mode, 0, "Natural is stored as the item's mode")
+    eq(data.overrides and data.overrides.tolerance, nil, "no item value")
+    eq(n.controls.tolerance, nil, "no note changed")
+    K.bar_write("correct_mode", 2, {}, 0)
+    eq(K.edit_mode_get(), 2, "Mode with nothing selected sets the editing mode")
+    eq(n.controls.correct_mode, nil, "and changes no note")
     K.bar_write("separation", 0.7, {}, 0)
     eq(data.separation, 0.7, "the item's Separation")
-    K.reset_target("tolerance", {}, 0)
+    eq(K.reset_target("correct_mode", {}, 0), true, "Mode's reset: Natural")
+    eq(K.edit_mode_get(), 0)
   end) end)
   K.save_settings, reaper.SetExtState, S.state.separation = save, set_ext, sep
+  K.edit_mode = 0
   if not ok then error(err, 0) end
   eq(saves, 0, "K.save_settings calls")
-  eq(ext, 0, "SetExtState calls")
+  for _, key in ipairs(ext) do eq(key, "pitch_edit_mode", "only the editing mode reaches ExtState") end
+  eq(#ext, 2)
+end)
+
+test("bar_value_reason_nothing_selected", function()
+  local r = S.K.bar_value_reason
+  eq(r("tighten", 0, nil):find("Select notes to edit", 1, true) ~= nil, true)
+  eq(r("retune_speed", 0, nil) ~= nil, true); eq(r("tolerance", 0, nil) ~= nil, true); eq(r("slide_in", 0, nil) ~= nil, true)
+  eq(r("correct_mode", 0, nil), nil, "Mode stays usable")
+  eq(r("separation", 0, nil), nil, "Separation stays usable")
+  eq(r("tighten", 2, nil), nil)
+  eq(r("tighten", 2, "Analyze an item first"), "Analyze an item first")
 end)
 
 test("bar_write_note_zero", function()
@@ -3786,8 +3794,7 @@ end)
 
 test("star_mark_means_differs_from_the_default", function()
   with_item({ tolerance = S.DEFAULTS.tolerance, tighten = 0.4 }, function()
-    eq(S.get_override_level(nil, "tolerance"), "default", "at the default: no mark")
-    eq(S.get_override_level(nil, "tighten"), "item", "differs from the default: the mark")
+    eq(S.get_override_level(nil, "tighten"), "default", "no item level any more: no mark")
     eq(S.get_override_level({ controls = { tighten = 0.1 } }, "tighten"), "note", "a note's own value")
   end)
 end)

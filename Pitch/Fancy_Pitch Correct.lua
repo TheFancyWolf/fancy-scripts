@@ -5797,23 +5797,6 @@ K.mode_note_count = function(notes)
   return n
 end
 
---- How many of `notes` keep a mode of their own (not bypassed): the notes the item's mode does not reach.
-K.mode_own_count = function(notes)
-  local n = 0
-  for _, note in ipairs(notes or {}) do
-    if K.note_reached(note) and note.controls.correct_mode ~= nil then n = n + 1 end
-  end
-  return n
-end
-
---- The status message of a change of the item's mode to `mode` (0, 1 or 2); `count` notes keep their own mode.
-K.mode_item_status = function(mode, count)
-  local name = K.MODES[(mode or 0) + 1] or K.MODES[1]
-  if count == 0 then return string.format("Mode: %s for this item. Every note uses it", name) end
-  return string.format("Mode: %s for this item (%d %s)", name, count,
-    count == 1 and "note with its own mode" or "notes with their own mode")
-end
-
 --- Why the control `key` does nothing for the `n` notes in `notes`: "mode" (the mode does not use it), "hard" or
 --- "classic" (Tighten only: that mode ignores it); nil when it works for at least one note. With no notes (n = 0)
 --- it is the item's value, judged by the item's mode.
@@ -18356,20 +18339,22 @@ do
   local BAR_NO_VALUE = "\xE2\x80\x93"
   local BAR_RANGE_SEP = "\xE2\x80\x93"   -- between the lowest and highest value of a mixed selection
   -- The selection pill: what a drag in the bar changes
-  local BAR_PILL_NONE, BAR_PILL_ONE, BAR_PILL_MANY = "This item", "1 note", "%d notes"
-  local BAR_PILL_TIP_NONE = "Your edits change this item only.\n\nSelect notes to change just those notes.\n\nClick or right-click: apply to other items, save as a default."
+  local BAR_PILL_NONE, BAR_PILL_ONE, BAR_PILL_MANY = "No notes selected", "1 note", "%d notes"
+  local BAR_PILL_TIP_NONE = string.format("Select notes to edit their values (%s+A selects all).\n\nMode sets how your next edits are made. Separation splits this item's notes again.\n\nClick or right-click: apply to other items, save as a default.",
+    K.MOD_LABEL)
   local BAR_PILL_TIP_NOTES = "Your edits change the selected notes.\n\nEsc goes back to this item.\n\nClick or right-click: apply to other items, save as a default."
   -- Why the controls are disabled (the tooltips say it; the canvas pill carries the state)
   local BAR_REASON_ANALYZING = "Wait for the analysis to finish"
   local BAR_REASON_NO_TARGET = "Select an audio item"
   local BAR_REASON_NOT_ANALYZED = "Analyze an item first"
+  local BAR_REASON_SELECT = string.format("Select notes to edit (%s+A selects all)", K.MOD_LABEL)
   local BAR_HINT_SELECT_NOTE = "Select a note to edit it"
   local BAR_HINT_OUTDATED = "Outdated: this item's envelope is from other settings. Edit a note to rewrite it."
   -- What a drag changes, by its target (a line of every value tooltip), the levels, and the gestures
   local BAR_SCOPE_ITEM = "Changes this item."
   local BAR_SCOPE_NOTE = "Changes the selected note."
   local BAR_SCOPE_NOTES = "Changes the %d selected notes; each keeps its difference from the others."
-  local BAR_LEVELS = "Default: %s. This item: %s."
+  local BAR_LEVELS = "Default: %s."
   -- After the default in BAR_LEVELS: where it comes from (K.item_default); the factory one has no tag
   local BAR_LEVEL_TAG = { track = " (track)", system = " (system)" }
   local BAR_GESTURES = string.format("Drag to change (%s-drag: fine). Double-click: reset. %s-click: type a value. Right-click: more.",
@@ -18380,9 +18365,10 @@ do
   local BAR_MODE = {
     title = "Mode",
     tip = K.MODE_TIP,
-    scope_item = "Changes this item: every note without its own mode.",
-    scope_note = "Changes the selected note.",
-    scope_notes = "Changes the %d selected notes.",
+    scope_item = "Mode for your next edits. Notes you have not edited stay as sung.",
+    next_status = "Next edits use %s",
+    scope_note = "Mode of the selected notes.",
+    scope_notes = "Mode of the selected notes.",
     mixed = "Mixed",
     unused = K.MODE_UNUSED_TIP,
   }
@@ -18397,12 +18383,11 @@ do
   -- The pill's menu (see draw_pill)
   local BAR_PILL_MENU = {
     apply = "Apply to Other Items\xE2\x80\xA6",
-    reset = "Reset Item to Defaults",
-    reset_none = "Already at the defaults",
+    about = "Values edit selected notes. Mode sets how your next edit is made; Separation re-splits this item.",
   }
   -- The right-click menu of a value (K.value_menu); a disabled entry's reason is in its tooltip
-  local BAR_MENU_RESET_ITEM, BAR_MENU_RESET_NOTES = "Reset to Default", "Reset to Item Value"
-  local BAR_MENU_RESET_SAME_ITEM, BAR_MENU_RESET_SAME_NOTES = "Already at the default", "Already at the item's value"
+  local BAR_MENU_RESET_ITEM, BAR_MENU_RESET_NOTES = "Reset to Default", "Reset to Default"
+  local BAR_MENU_RESET_SAME_ITEM, BAR_MENU_RESET_SAME_NOTES = "Already at the default", "Already at the default"
   local BAR_MENU_APPLY = "Apply to Other Items\xE2\x80\xA6"
   local BAR_MENU_APPLY_NONE = "No other pitched items"
 
@@ -18530,14 +18515,23 @@ do
       for i = 1, sel_n do sel_notes[i].controls[key] = v end
       return
     end
-    local data = state.target_take_guid and state.session_takes[state.target_take_guid]
-    if key == "separation" then
+    -- Nothing selected: Mode sets the editing mode (no note changes), Separation is this item's; the other values
+    -- need a selection (K.bar_value_reason) and write nothing
+    if key == "correct_mode" then
+      K.edit_mode_set(v)
+    elseif key == "separation" then
+      local data = state.target_take_guid and state.session_takes[state.target_take_guid]
       state.separation = v
       if data then data.separation = v end
-    elseif data then
-      data.overrides = data.overrides or {}
-      data.overrides[key] = v
     end
+  end
+
+  --- Why the bar's control of `key` cannot be used now (nil = it can): `inspector_reason` first (analysing, no item,
+  --- not analysed), then, with nothing selected (`sel_n` 0), every correction value but Mode needs a selection.
+  K.bar_value_reason = function(key, sel_n, inspector_reason)
+    if inspector_reason then return inspector_reason end
+    if sel_n == 0 and key ~= "correct_mode" and key ~= "separation" then return BAR_REASON_SELECT end
+    return nil
   end
 
   --- Reset `key` (double-click, or the right-click menu): the `sel_n` selected notes lose their own value (they
@@ -18546,21 +18540,17 @@ do
   --- is reset by draw_separation (a re-split).
   K.reset_target = function(key, sel_notes, sel_n)
     state.bar_edit = nil
+    if sel_n == 0 then
+      -- Mode: the editing mode back to Natural (no note changes, no undo point); nothing else has an item value here
+      if key ~= "correct_mode" or K.edit_mode_get() == 0 then return false end
+      K.edit_mode_set(0)
+      return true
+    end
     local changed = false
-    if sel_n > 0 then
-      for i = 1, sel_n do
-        local ctrl = sel_notes[i].controls
-        if ctrl[key] ~= nil then ctrl[key], changed = nil, true end
-      end
-    else
-      local data = state.target_take_guid and state.session_takes[state.target_take_guid]
-      if not data then return false end
-      local default, now = K.item_default(key, state.target_take_guid), K.item_value(data, key)
-      if now == nil then now = default end
-      if default ~= nil and K.value_changed(now, default) then
-        K.bar_write(key, default, sel_notes, 0)
-        changed = true
-      end
+    for i = 1, sel_n do
+      local note = sel_notes[i]
+      local start = K.starting_value(key, state.target_take_guid)
+      if K.value_changed(get_effective(note, key), start) then note.controls[key], changed = start, true end
     end
     if not changed then return false end
     return apply_envelope_to_take("Reset " .. (PARAM_LABELS[key] or key)) == true
@@ -18570,17 +18560,14 @@ do
   --- selected notes have no value of their own, or (none selected) this item is at its default already.
   K.reset_reason = function(key, sel_notes, sel_n)
     if sel_n > 0 then
+      local start = K.starting_value(key, state.target_take_guid)
       for i = 1, sel_n do
-        if sel_notes[i].controls[key] ~= nil then return nil end
+        if K.value_changed(get_effective(sel_notes[i], key), start) then return nil end
       end
       return BAR_MENU_RESET_SAME_NOTES
     end
-    local data = state.target_take_guid and state.session_takes[state.target_take_guid]
-    if not data then return BAR_REASON_NOT_ANALYZED end
-    local default, now = K.item_default(key, state.target_take_guid), K.item_value(data, key)
-    if now == nil then now = default end
-    if default ~= nil and K.value_changed(now, default) then return nil end
-    return BAR_MENU_RESET_SAME_ITEM
+    if key == "correct_mode" then return (K.edit_mode_get() == 0) and BAR_MENU_RESET_SAME_ITEM or nil end
+    return K.bar_value_reason(key, 0, nil) or BAR_MENU_RESET_SAME_ITEM
   end
 
   --- The right-click menu of the value `key` (call right after its control): reset (to the item's value with notes
@@ -19080,9 +19067,12 @@ do
         view.marked = get_override_level(nil, key) == "item"
           and differs(item_v, (tonumber((K.item_default(key, state.target_take_guid))) or 0) * spec.scale)
       end
-      if inspector_reason then
-        view.disabled, view.reason = true, inspector_reason
-        view.blank = not (has_target and has_data)
+      local reason = K.bar_value_reason(key, sel_n, inspector_reason)
+      if reason then
+        view.disabled, view.reason = true, reason
+        -- No value to show: nothing analysed, or nothing selected (a value belongs to the notes)
+        view.blank = not (has_target and has_data) or (not inspector_reason and sel_n == 0)
+        if view.blank then view.marked = false end
       end
       return view
     end
@@ -19101,10 +19091,10 @@ do
     end
 
     --- The last line of a value's tooltip: its default (with where it comes from) and this item's (stored units).
-    local function levels_line(spec, item_raw)
+    local function levels_line(spec)
       local function text(raw) return string.format(spec.num, (tonumber(raw) or 0) * spec.scale) .. spec.unit end
       local d, level = K.item_default(spec.key, state.target_take_guid)
-      return string.format(BAR_LEVELS, text(d) .. (BAR_LEVEL_TAG[level] or ""), text(item_raw))
+      return string.format(BAR_LEVELS, text(d) .. (BAR_LEVEL_TAG[level] or ""))
     end
 
     --- Tooltip for the item just drawn, gated on the hover delay. A disabled item passes
@@ -19195,7 +19185,7 @@ do
       local idle = K.tip(unused and BAR_MODE.unused[unused],
         (key == "tolerance" and unused ~= "mode" and tolerance_idle()) and BAR_TOLERANCE_IDLE or nil)
       bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, idle,
-        scope .. "\n" .. levels_line(spec, get_effective(nil, key)), BAR_GESTURES))
+        scope .. "\n" .. levels_line(spec), BAR_GESTURES))
       if dead then return end
 
       if hovered or active then
@@ -19303,13 +19293,13 @@ do
       if not reaper.ImGui_BeginPopup(bctx, "##bar_pill_menu") then return end
       -- HC5: Esc closes this menu (innermost)
       if reaper.ImGui_Shortcut(bctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(bctx) end
+      if sel_n == 0 then
+        reaper.ImGui_TextDisabled(bctx, BAR_PILL_MENU.about)
+        reaper.ImGui_Separator(bctx)
+      end
       K.apply_menu_item(bctx, BAR_PILL_MENU.apply, nil)
       reaper.ImGui_Separator(bctx)
       K.default_menu_items(bctx, nil)
-      reaper.ImGui_Separator(bctx)
-      local reset_reason = inspector_reason or (not take_data and BAR_REASON_NOT_ANALYZED)
-        or ((K.item_off_defaults(take_data) == 0) and BAR_PILL_MENU.reset_none) or nil
-      if K.menu_entry(bctx, BAR_PILL_MENU.reset .. "###menu_reset_item", reset_reason) then K.reset_item_all() end
       reaper.ImGui_EndPopup(bctx)
     end
 
@@ -19422,7 +19412,7 @@ do
     local function draw_mode()
       local idx
       if sel_n == 0 then
-        idx = K.mode_value(nil) + 1
+        idx = K.edit_mode_get() + 1
       else
         idx = K.mode_value(sel_notes[1]) + 1
         for i = 2, sel_n do
@@ -19431,24 +19421,23 @@ do
       end
       local scope = (sel_n == 0) and BAR_MODE.scope_item or (sel_n == 1) and BAR_MODE.scope_note
         or string.format(BAR_MODE.scope_notes, sel_n)
-      local function mode_name(raw) return K.MODES[(tonumber(raw) or 0) + 1] or K.MODES[1] end
-      local mode_d, mode_level = K.item_default("correct_mode", state.target_take_guid)
-      local levels = string.format(BAR_LEVELS, mode_name(mode_d) .. (BAR_LEVEL_TAG[mode_level] or ""),
-        mode_name(get_effective(nil, "correct_mode")))
       local choice, changed = Theme.combo(bctx, "##bar_mode", K.MODES, idx, {
         w = s.unit_w.mode, placeholder = BAR_MODE.mixed, disabled = inspector_reason ~= nil,
-        tooltip = K.tip(group_tip("mode", BAR_MODE.title), BAR_MODE.tip, inspector_reason or (scope .. "\n" .. levels)),
+        tooltip = K.tip(group_tip("mode", BAR_MODE.title), BAR_MODE.tip, inspector_reason or scope),
       })
       if inspector_reason then return end
       if K.value_menu(bctx, "correct_mode", sel_n, K.reset_reason("correct_mode", sel_notes, sel_n)) then
         if K.reset_target("correct_mode", sel_notes, sel_n) and sel_n == 0 then
-          set_status(K.mode_item_status(K.mode_value(nil), K.mode_own_count(state.notes)))
+          set_status(string.format(BAR_MODE.next_status, K.MODES[1]))
         end
       end
       if not changed or choice == idx or not take_data then return end
       K.bar_write("correct_mode", choice - 1, sel_notes, sel_n)
-      if apply_envelope_to_take("Set Mode") and sel_n == 0 then
-        set_status(K.mode_item_status(choice - 1, K.mode_own_count(state.notes)))
+      if sel_n == 0 then
+        -- The editing mode: no note changes, so no envelope write and no undo point
+        set_status(string.format(BAR_MODE.next_status, K.MODES[choice] or K.MODES[1]))
+      else
+        apply_envelope_to_take("Set Mode")
       end
     end
 
