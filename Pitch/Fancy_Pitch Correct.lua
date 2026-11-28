@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.31.0
+-- @version 2.31.1
 -- @changelog
---   With no audio item selected the note window shows a small picture and "Select an audio item" in place of the Analysis card and its unused settings; a MIDI item or one without audio is named there in yellow; once an item is selected the card opens with an item row: a waveform thumbnail in the track colour, the item name in large bold (in full on hover when shortened) and its track, start and length, and the card's title is just "Analyze" or "Re-analyze".
+--   The item name at the top left keeps one width as you switch items, so the controls after it no longer move (the name starts at its left edge; a longer name is shortened, the full name is in its tooltip); the name is shown without its file extension (.wav, .aif, .flac…) there, in the Analysis card's item row and in the Pitched Items list (renaming still edits the full name).
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -4545,6 +4545,20 @@ K.live_take_name = function(take, fallback)
   local name = take and reaper.GetTakeName(take) or nil
   if name and name ~= "" then return name end
   return fallback or "Item"
+end
+
+-- Media file extensions K.display_name drops from a take name (REAPER names a take after its file: "Vox.wav")
+K.MEDIA_EXTENSIONS = { wav = true, wave = true, aif = true, aiff = true, aifc = true, flac = true, mp3 = true,
+  ogg = true, opus = true, m4a = true, mp4 = true, mov = true, caf = true, w64 = true, rf64 = true, bwf = true,
+  wv = true, ape = true, wma = true, mid = true, midi = true, rx2 = true }
+
+--- A take name as the UI shows it: without a media file extension at the end ("Lead Vox.wav" -> "Lead Vox").
+--- A name that is only an extension, or ends in anything else, is kept as it is.
+K.display_name = function(name)
+  if not name then return name end
+  local stem, ext = name:match("^(.-)%.(%w+)$")
+  if stem and stem:match("%S") and K.MEDIA_EXTENSIONS[ext:lower()] then return stem end
+  return name
 end
 
 local function load_take_data(take, raw)
@@ -12549,7 +12563,7 @@ K.draw_items_body = function(sidebar_ctx)
         reaper.ImGui_SetCursorPos(sidebar_ctx, name_x, line_y)
         local full_name = data.name or "Item"
         local name_font = is_active and Theme.push_font(sidebar_ctx, fonts.default_bold)
-        local sel_text = fit_text(sidebar_ctx, full_name, name_w, is_active and "bold" or "regular")
+        local sel_text = fit_text(sidebar_ctx, K.display_name(full_name), name_w, is_active and "bold" or "regular")
         local name_col = (is_missing and dim_col) or P.text
         reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_Text(), name_col)
         -- The row card draws its own hover fill: the selectable adds none (an opaque P.hover would cover the
@@ -16152,6 +16166,7 @@ K.form_card_item_row = function(take, item, name, w)
 
   -- The name: the hover area has a fixed ID (HI6); the full name on hover only when it is shortened
   pushed = Theme.push_font(ctx, fonts.large_bold)
+  name = K.display_name(name)
   local shown = fit_text(ctx, name, text_w, "form_card_item")
   reaper.ImGui_DrawList_AddText(dl, text_x, y, K.styled(P.text), shown)
   Theme.pop_font(ctx, pushed)
@@ -17346,6 +17361,7 @@ local measure_header_static, hdr_min_content_w, hdr_fit_text, draw_header
 
 do
   local HDR_NO_TARGET_TEXT = "No Audio Item"
+  local HDR_BADGE_WIDTH_TEXT = "Lead Vocal Comp 12"   -- sizes the fixed-width item badge (measure_header_static)
   local HDR_ELLIPSIS = "…"
   -- Why Analyze / Reset are disabled (in the More popup, beside the item)
   local HDR_REASON_NO_TARGET = K.REASON_NO_TARGET
@@ -17441,6 +17457,9 @@ do
     s.range_w = hdr_max_text_w(range_texts) + s.pad_x
     s.no_target_w = hdr_text_w(HDR_NO_TARGET_TEXT) + s.pad_x  -- the badge never plans narrower than this
     s.badge_min_w = hdr_text_w(HDR_ELLIPSIS) + s.pad_x
+    -- The item badge is always this wide (room allowing), so switching items never moves the controls after it;
+    -- a longer name is shortened (the full name is in the tooltip)
+    s.badge_fixed_w = math.max(s.no_target_w, hdr_text_w(HDR_BADGE_WIDTH_TEXT) + s.pad_x)
     -- More, Panel, Close: the real gaps between them (see hdr_draw_right)
     s.right_w = s.more_w + L.sm + s.close_sz + L.lg + s.close_sz
     -- The Values units (see TOP BAR CONTROLS): s.bar.unit_w[id]
@@ -17608,10 +17627,12 @@ do
 
   local function hdr_draw_target_badge(hs)
     local P, s = hs.P, hs.s
+    -- The badge is a fixed width (s.badge_fixed_w): its name starts at the left, like every other item name
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ButtonTextAlign(), 0, 0.5)
     if hs.has_target then
       local track_col = get_target_track_color(hs.target_take, hs.target_item)
       local badge_bg = track_col or (hs.has_notes and P.well or Theme.with_alpha(P.yellow, 0.25))   -- analysed: a quiet tag
-      Theme.badge(ctx, hdr_fit_text(state.target_take_name, hs.badge_w - s.pad_x), {
+      Theme.badge(ctx, hdr_fit_text(K.display_name(state.target_take_name), hs.badge_w - s.pad_x), {
         id = "target",
         bg = badge_bg,
         text_color = Theme.label_on(badge_bg),
@@ -17633,6 +17654,7 @@ do
         tooltip = state.selection_issue or "Select an audio item in REAPER to pitch-correct.",
       })
     end
+    reaper.ImGui_PopStyleVar(ctx)
   end
 
   --- The right-click menu of the Key and Scale combos (call right after the combo): Apply Key to other items…
@@ -17871,8 +17893,7 @@ do
     has_notes = has_notes and true or false
     local avail_w = reaper.ImGui_GetContentRegionAvail(ctx) - right_margin
 
-    local badge_text = has_target and state.target_take_name or HDR_NO_TARGET_TEXT
-    local plan, badge_w = hdr_choose_plan(s, avail_w, hdr_text_w(badge_text) + s.pad_x)
+    local plan, badge_w = hdr_choose_plan(s, avail_w, s.badge_fixed_w)
 
     local reset_sel_n = has_notes and count_selected_notes() or 0
     local reset_note_n = has_notes and #state.notes or 0

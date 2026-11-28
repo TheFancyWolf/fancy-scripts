@@ -4,6 +4,9 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.31.1 (`Pitch/Fancy_Pitch Correct.lua`)**: a steadier top bar.
+  - **Fixed-width item name**: the item name at the top left keeps one width as you switch items, so Key, Scale and the controls after them stay put. The name starts at the box's left edge. A longer name is shortened; its tooltip has the full name.
+  - **No file extension**: the item name is shown without its file extension ("Lead Vox", not "Lead Vox.wav") at the top left, in the Analysis card's item row and in the Pitched Items list. Renaming an item still edits its full name.
 - **Fancy Pitch Correct v2.31.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a clearer start with nothing selected.
   - **Empty note window**: with no audio item selected, the note window no longer shows the "Analyze an item" card with settings that do nothing yet. It dims the note window and shows a small picture of an item being clicked in the arrange view, "Select an audio item", and "Click one or more items in the arrange view." Deselect an item that was never analysed and this comes back. Select two or more items and the batch card shows as before.
   - **Why it isn't picked up**: when the selected item is MIDI or has no audio, the empty note window says so in yellow.
