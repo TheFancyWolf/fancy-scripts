@@ -4,6 +4,12 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.31.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a clearer start with nothing selected.
+  - **Empty note window**: with no audio item selected, the note window no longer shows the "Analyze an item" card with settings that do nothing yet. It dims the note window and shows a small picture of an item being clicked in the arrange view, "Select an audio item", and "Click one or more items in the arrange view." Deselect an item that was never analysed and this comes back. Select two or more items and the batch card shows as before.
+  - **Why it isn't picked up**: when the selected item is MIDI or has no audio, the empty note window says so in yellow.
+  - **Small windows**: in a narrow or short docker the picture is left out.
+  - **Item row**: once an item is selected, the Analysis card opens with the item itself: a small waveform in the track colour, the item name in large bold (the full name on hover when it's shortened), and the track, start and length. The card's title is now just "Analyze" or "Re-analyze".
+  - **Notes while analysing**: the Analysis card's Notes tile shows "–" until the count is known, instead of "waiting" or "finding…" (the line above the tiles already says what is running).
 - **Fancy Pitch Correct v2.30.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a redesigned Analysis card.
   - **Result tiles**: Vocal Range, Key and Notes sit in three tiles with large values, so you can read the result at a glance.
   - **Keyboard**: under the tiles, a two-octave keyboard lights the range that was sung and marks the notes of the key with yellow dots, and the root with a green one.

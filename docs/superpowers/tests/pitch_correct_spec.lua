@@ -4096,6 +4096,9 @@ test("confirm_consequence_cached", function()
     ImGui_GetWindowPos = function() return 0, 0 end,
     ImGui_Viewport_GetPos = function() return 0, 0 end,
     ImGui_Viewport_GetSize = function() return 800, 600 end,
+    ImGui_WindowFlags_NoResize = function() return 4 end,
+    ImGui_WindowFlags_NoScrollbar = function() return 1 end,
+    ImGui_WindowFlags_NoScrollWithMouse = function() return 2 end,
   }
   for k, v in pairs(stubs) do reaper[k] = v end
   local calls = 0
@@ -4630,7 +4633,7 @@ test("reanalyze_card_drops_the_values_line", function() with_write_stubs({}, fun
     eq(shows, true); eq(menu, true, "asked from the menu: Cancel and Esc")
     local m = K.form_card_model({ peek = { n = 1, skipped = 0 }, menu = menu, has_target = true, name = "A",
       has_notes = true, edited = 1 })
-    eq(m.title, "Re-analyze A"); eq(m.label, "Re-Analyze"); eq(m.cancel, true); eq(m.safe, false)
+    eq(m.title, "Re-analyze", "the item row names it"); eq(m.label, "Re-Analyze"); eq(m.cancel, true); eq(m.safe, false)
     eq(#m.notes, 2, "revision 2: no \"values go back to the defaults\" line")
     eq(m.notes[1], "This replaces the detected notes and discards your edits to 1 note.")
     eq(m.notes[2], "Undo restores them once the analysis has finished.")
@@ -4738,6 +4741,9 @@ test("confirm_sized_to_its_content_resizes_once_before_it_begins", function()
   local stubs = {
     ImGui_IsPopupOpen = function() return true end,
     ImGui_BeginPopupModal = function() return true, true end,
+    ImGui_WindowFlags_NoResize = function() return 4 end,
+    ImGui_WindowFlags_NoScrollbar = function() return 1 end,
+    ImGui_WindowFlags_NoScrollWithMouse = function() return 2 end,
     ImGui_BeginChild = function() return true end,
     ImGui_GetWindowSize = function() return 560, 480 end,
     ImGui_GetWindowPos = function() return 100, 50 end,
@@ -5040,7 +5046,7 @@ test("form_card_menu_form_is_a_copy", function()
     eq(K.form_card_form(m, true) ~= f, true, "another open item: a copy of its form")
     local m4 = K.form_card_model({ peek = { n = 1 }, menu = true, has_target = true, name = "Lead Vox",
       has_notes = true, edited = 4 })
-    eq(m4.title, "Re-analyze Lead Vox"); eq(m4.label, "Re-Analyze")
+    eq(m4.title, "Re-analyze"); eq(m4.label, "Re-Analyze")
     eq(#m4.notes, 2)
     eq(m4.notes[1], "This replaces the detected notes and discards your edits to 4 notes.")
     eq(m4.notes[2], "Undo restores them once the analysis has finished.")
@@ -5143,6 +5149,9 @@ local function confirm_with_enter(req)
     ImGui_Shortcut = function(_, key) return key == enter end,
     ImGui_IsPopupOpen = function(_, name) return name ~= "" end,   -- the modal is open, nothing over it
     ImGui_BeginPopupModal = function() return true, true end,
+    ImGui_WindowFlags_NoResize = function() return 4 end,
+    ImGui_WindowFlags_NoScrollbar = function() return 1 end,
+    ImGui_WindowFlags_NoScrollWithMouse = function() return 2 end,
     ImGui_BeginChild = function() return true end,
     ImGui_BeginTable = function() return false end,
     ImGui_GetWindowSize = function() return 560, 480 end,
@@ -5255,7 +5264,7 @@ test("request_analyze_card_only_on_analysed_items", function()
     eq(K.form_card_menu ~= nil, true, "an analysed item always gets the card")
     local m = K.form_card_model({ peek = { n = 1 }, menu = true, has_target = true, name = "Lead Vox",
       has_notes = true, edited = 0 })
-    eq(m.title, "Re-analyze Lead Vox"); eq(#m.notes, 0, "nothing edited: the form alone")
+    eq(m.title, "Re-analyze"); eq(#m.notes, 0, "nothing edited: the form alone")
     local form = K.form_card_form(m, true)
     eq(form.values.min_freq, 250, "seeded from the item")
     eq(form ~= st.analysis_form, true)
@@ -5274,7 +5283,7 @@ test("form_card_start_single_analyses_the_open_item", function()
     st.analysis_form = K.form_new("{z}", nil)
     K.form_card_menu = nil
     local m = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "Lead Vox", edited = 0 })
-    eq(m.title, "Analyze Lead Vox"); eq(m.label, "Analyze Item"); eq(m.safe, true); eq(m.cancel, false)
+    eq(m.title, "Analyze"); eq(m.label, "Analyze Item"); eq(m.safe, true); eq(m.cancel, false)
     local form = K.form_card_form(m, true)
     eq(form, st.analysis_form, "not analysed: the card edits the item's own form")
     reaper.CountMediaItems = function() return 0 end
@@ -5296,7 +5305,7 @@ test("form_card_model_follows_the_selection", function()
   local C = K.FORM_CARD_COPY
   local single = K.form_card_model({ peek = { n = 1, skipped = 0, target_in = true }, has_target = true,
     name = "Lead Vox", edited = 0 })
-  eq(single.batch, false); eq(single.title, "Analyze Lead Vox"); eq(single.label, "Analyze Item")
+  eq(single.batch, false); eq(single.title, C.title_single, "a verb: the item row names the item"); eq(single.label, "Analyze Item")
   eq(single.tip, C.tip_single); eq(single.list, nil, "one item: no ITEMS tile"); eq(single.reason, nil)
   local three = K.form_card_model({ peek = { n = 3, skipped = 2, target_in = false, takes = {}, rows = { {}, {}, {} } },
     has_target = true, name = "Lead Vox", edited = 5 })
@@ -5306,20 +5315,54 @@ test("form_card_model_follows_the_selection", function()
   eq(three.safe, true, "the open item's edits are not the batch's")
   local one_skipped = K.form_card_model({ peek = { n = 2, skipped = 1, target_in = true, takes = {} }, has_target = true })
   eq(one_skipped.info_lines[1], "1 other selected item is skipped."); eq(#one_skipped.info_lines, 1)
-  local none = K.form_card_model({ peek = { n = 0, skipped = 0 }, has_target = false })
-  eq(none.title, C.no_target_title); eq(none.reason, K.FORM_COPY.no_target); eq(none.info_lines[1], K.FORM_COPY.no_target)
+  eq(C.title_single, "Analyze"); eq(C.title_again, "Re-analyze")
+  local none = K.form_card_model({ peek = { n = 0, skipped = 0 }, has_target = false, busy = true })
+  eq(none.title, C.title_single); eq(none.reason, C.busy, "no item open: the card shows only while something runs")
+  eq(#none.info_lines, 0, "no \"select an item\" line: the empty canvas says that")
   local empty = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "V", no_notes = true })
-  eq(empty.title, "Re-analyze V"); eq(empty.label, "Re-Analyze"); eq(empty.info_lines[1], C.no_notes); eq(empty.safe, true)
+  eq(empty.title, C.title_again); eq(empty.label, "Re-Analyze"); eq(empty.info_lines[1], C.no_notes); eq(empty.safe, true)
   local busy = K.form_card_model({ peek = { n = 1 }, has_target = true, name = "V", busy = true })
   eq(busy.reason, C.busy, "disabled with its reason while analysing")
-  eq(K.form_card_model({ peek = { n = 1 }, has_target = true, name = "", edited = 0 }).title, "Analyze this item")
+  eq(K.form_card_model({ peek = { n = 1 }, has_target = true, name = "", edited = 0 }).title, "Analyze")
+end)
+
+test("empty_canvas_replaces_the_card_with_no_item_open", function()
+  local K, st = S.K, S.state
+  local saved = { st.notes, st.results, st.is_analyzing, st.analysis_empty, st.target_take_guid, st.frame,
+    K.batch_peek, K.batch, st.pre }
+  local ok, err = pcall(function()
+    st.notes, st.results, st.is_analyzing, st.analysis_empty = nil, {}, false, false
+    st.target_take_guid, st.frame, K.batch, st.pre = nil, { guid = nil, take = nil, item = nil }, nil, nil
+    K.form_card_menu = nil
+    local n = 0
+    K.batch_peek = function() return { n = n, skipped = 0, takes = {}, rows = {} } end
+    eq(K.canvas_empty_shows(), true, "nothing selected: the empty state")
+    eq((K.form_card_shows()), false, "and no card")
+    n = 1
+    eq(K.canvas_empty_shows(), true, "one item selected but not open (MIDI / no audio): the empty state too")
+    n = 2
+    eq(K.canvas_empty_shows(), false, "two audio items: the batch card")
+    eq((K.form_card_shows()), true)
+    n = 0
+    st.is_analyzing = true
+    eq(K.canvas_empty_shows(), false, "something runs: never the empty state")
+    st.is_analyzing = false
+    st.target_take_guid, st.frame = "{a}", { guid = "{a}", take = "a", item = "i" }
+    eq(K.canvas_empty_shows(), false, "an item open: its card")
+    eq((K.form_card_shows()), true)
+  end)
+  K.form_card_menu = nil
+  st.notes, st.results, st.is_analyzing, st.analysis_empty, st.target_take_guid, st.frame,
+    K.batch_peek, K.batch, st.pre = table.unpack(saved, 1, 9)
+  if not ok then error(err, 0) end
 end)
 
 test("form_card_opens_and_closes", function()
   local K, st = S.K, S.state
-  local saved = { st.notes, st.results, st.is_analyzing, st.analysis_empty }
+  local saved = { st.notes, st.results, st.is_analyzing, st.analysis_empty, st.target_take_guid, st.frame }
   local ok, err = pcall(function()
     st.notes, st.results, st.is_analyzing, st.analysis_empty = { { avg_note = 60 } }, { { time = 0 } }, false, false
+    st.target_take_guid, st.frame = "{a}", { guid = "{a}", take = "a", item = "i" }   -- an item is open
     K.form_card_menu = nil
     local shows, menu = K.form_card_shows()
     eq(shows, false, "an analysed item: its notes, no card"); eq(menu, false)
@@ -5346,7 +5389,7 @@ test("form_card_opens_and_closes", function()
     eq(K.form_card_close(), false, "Esc goes on to the next layer")
   end)
   K.form_card_menu = nil
-  st.notes, st.results, st.is_analyzing, st.analysis_empty = table.unpack(saved, 1, 4)
+  st.notes, st.results, st.is_analyzing, st.analysis_empty, st.target_take_guid, st.frame = table.unpack(saved, 1, 6)
   if not ok then error(err, 0) end
 end)
 
@@ -8363,8 +8406,8 @@ test("card_text_builders", function()
   eq(lo, 36); eq(hi, 84, "a wide range widens it")
   eq(K.card_keyboard_span({ rows = {} }), nil)
   eq(K.hz_to_st(440), 69); eq(K.hz_to_st(0), nil)
-  eq(K.card_notes_value({ phase = "listen" }), "waiting")
-  eq(K.card_notes_value({ phase = "notes" }), "finding\xE2\x80\xA6")
+  eq(K.card_notes_value({ phase = "listen" }), "\xE2\x80\x93")
+  eq(K.card_notes_value({ phase = "notes" }), "\xE2\x80\x93")
   eq(K.card_notes_value({ phase = "done", count = 31 }), "31")
   eq(K.card_notes_value({ phase = "done", count = 0 }), "None")
   local lines = K.card_lines({ skipped = 2, total = 12, track = "Test" })
@@ -8394,14 +8437,14 @@ test("card_follows_a_single_analysis", function()
     eq(type(c), "table", "the card opens"); eq(c.kind, "single"); eq(c.phase, "listen")
     eq(c.title, "Analyzing tk_a"); eq(c.step, "Listening to track \"V _ Main\"\xE2\x80\xA6")
     eq(card_row("Vocal Range").value, "listening\xE2\x80\xA6"); eq(card_row("Key").value, "listening\xE2\x80\xA6")
-    eq(card_row("Notes").value, "waiting"); eq(card_row("Vocal Range").dim, true)
+    eq(card_row("Notes").value, "\xE2\x80\x93"); eq(card_row("Vocal Range").dim, true)
     eq(c.guid, "{a}")
     while st.pre do K.analysis_tick(); K.card_update() end
     eq(c.phase, "notes"); eq(c.step, "Finding notes\xE2\x80\xA6")
     eq(card_row("Vocal Range").value, "A3 \xE2\x80\x93 A3", "found by this run's own listening pass")
     local rec = K.track_record("tr")
     eq(card_row("Key").value, K.key_text(rec.key_idx, rec.scale_idx))
-    eq(card_row("Notes").value, "finding\xE2\x80\xA6")
+    eq(card_row("Notes").value, "\xE2\x80\x93")
     near(c.progress, K.analysis_progress(), 1e-12)
     card_run_out()
     eq(K.card, c, "still open at the end"); eq(c.phase, "done"); eq(c.title, "Analysis Complete"); eq(c.step, "tk_a")

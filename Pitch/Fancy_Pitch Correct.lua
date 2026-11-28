@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.30.0
+-- @version 2.31.0
 -- @changelog
---   Analysis card redesigned: Vocal Range, Key and Notes in three tiles, a keyboard that lights the sung range and marks the notes of the key (its root in green), and an ⓘ in the title bar that says where the range and key came from; when two keys with different notes fit about equally well, the Key tile shows both behind ‹ › arrows and an amber "2 fit" badge, and Done keeps the one shown; a relative major / minor (the same notes) is no longer offered as a close call; every popup takes the same look: a darker body with lighter tiles for each group, one accent main button, red-tinted actions that can't be undone, and a ↺ on each setting that lights up when it differs from its default; Settings lays its groups out in two columns and lets you edit the Item Value Defaults directly; Help has a Shortcuts tab with a filter and a plain-language How it works tab.
+--   With no audio item selected the note window shows a small picture and "Select an audio item" in place of the Analysis card and its unused settings; a MIDI item or one without audio is named there in yellow; once an item is selected the card opens with an item row: a waveform thumbnail in the track colour, the item name in large bold (in full on hover when shortened) and its track, start and length, and the card's title is just "Analyze" or "Re-analyze".
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -3306,11 +3306,11 @@ K.hz_to_st = function(hz)
   return math.floor(69 + 12 * math.log(hz / 440, 2) + 0.5)
 end
 
---- The Notes tile's value: waiting while the track is heard, then finding, then the count ("None": K.card_warnings
---- says what to try).
+--- The Notes tile's value: a dash until the count is known (the step line above the tiles says what is running),
+--- then the count ("None": K.card_warnings says what to try).
+K.CARD_NOTES_PENDING = "\xE2\x80\x93"
 K.card_notes_value = function(info)
-  if info.phase == "listen" then return "waiting" end
-  if info.phase ~= "done" then return "finding\xE2\x80\xA6" end
+  if info.phase ~= "done" then return K.CARD_NOTES_PENDING end
   if (info.count or 0) > 0 then return tostring(info.count) end
   return "None"
 end
@@ -9242,10 +9242,12 @@ local function draw_graph(draw_ctx, w, h)
   end
 
   -- The analysis card (K.form_card_draw): its dim layer over the whole canvas and the card centred on it, drawn
-  -- over whatever the canvas shows (the note rows of an empty canvas, or an analysed item's notes)
+  -- over whatever the canvas shows (the note rows of an empty canvas, or an analysed item's notes). With no item
+  -- open, the empty state in its place (K.canvas_empty_draw: no dim layer, nothing to click)
   local function card_draw()
     if not card_shows then
       K.form_card_ui = nil   -- measured afresh the next time it shows
+      if K.canvas_empty_shows() then K.canvas_empty_draw(draw_list, K.canvas_rect) end
       return
     end
     buttons_used = true
@@ -11567,6 +11569,33 @@ local function script_set_pitch_mode(take)
   return current ~= nil and current == state.pitchmode_value
 end
 
+--- Nothing open any more: the target, its notes and its view are dropped and the canvas shows its empty state
+--- (K.canvas_empty_draw). The next item starts at a new item's values.
+K.close_target = function()
+  state.target_take_guid = nil
+  state.target_take_name = nil
+  state.results = {}
+  state.notes = nil
+  state.analysis_empty = false
+  state.selected_note = nil
+  state.selected_notes = {}
+  state.hovered_note = nil
+  state.drag = nil
+  state.marquee = nil
+  state.point_drag = nil
+  state.context_point = nil
+  state.hovered_point = nil
+  state.point_ghost = nil
+  state.points_hover_note = nil
+  state.points_zoom_hint = false
+  K.reset_view()
+  state.start_time = nil
+  state.end_time = nil
+  state.item_len = nil
+  state.sample_rate = nil
+  K.adopt_new_item_values()
+end
+
 --- Remove one item from Pitched Items and clear the script's data on it. Writes to REAPER but opens no
 --- undo block: the caller owns it (remove_take_from_session for one item, wipe_entire_session for all).
 --- Returns the item name and whether the item was found in the project.
@@ -11632,28 +11661,7 @@ local function remove_take_core(guid)
       local next_take = resolve_take_by_guid(next_guid)
       switch_active_target(next_guid, next_take)
     else
-      state.target_take_guid = nil
-      state.target_take_name = nil
-      state.results = {}
-      state.notes = nil
-      state.analysis_empty = false
-      state.selected_note = nil
-      state.selected_notes = {}
-      state.hovered_note = nil
-      state.drag = nil
-      state.marquee = nil
-      state.point_drag = nil
-      state.context_point = nil
-      state.hovered_point = nil
-      state.point_ghost = nil
-      state.points_hover_note = nil
-      state.points_zoom_hint = false
-      K.reset_view()
-      state.start_time = nil
-      state.end_time = nil
-      state.item_len = nil
-      state.sample_rate = nil
-      K.adopt_new_item_values()   -- nothing open: the next item starts at a new item's values
+      K.close_target()
     end
   end
 
@@ -13539,7 +13547,6 @@ end
 K.FORM_COPY = {
   save = "Save as Default",
   save_tip = "Use these values for every new analysis",
-  no_target = "Select an audio item in REAPER to analyze it.",
 }
 
 --- What the analysis card's form is measured with in the font pushed now (kept per font size, not measured every
@@ -13693,9 +13700,10 @@ K.empty_canvas = function()
   return shows, shows and #state.results > 0 and not running
 end
 
---- The form the analysis card shows on its own (K.form_card_form): the open item's (state.analysis_form), or, with
---- no item to analyse, a form of
---- the defaults that is shown disabled with why. A batch without an open item gets a form of its own, kept here
+--- The form the analysis card shows on its own (K.form_card_form): the open item's (state.analysis_form). With no
+--- item open the canvas shows its empty state instead (K.canvas_empty_shows): the card shows there only while
+--- something runs, over a form of the defaults locked with K.LOCKED_REASON. A batch without an open item gets a form
+--- of its own, kept here
 --- (never in state.analysis_form) until there is an open item again. While an analysis runs: a form of the values it
 --- runs with (state.analysis_params: a Re-Analyze from "…" or a batch may run with others than the open
 --- form's), locked with K.LOCKED_REASON. Returns the form and the reason (nil when it can be edited).
@@ -13720,7 +13728,7 @@ K.canvas_form = function(has_target, is_batch)
     K.canvas_batch_form = K.canvas_batch_form or K.form_new("batch", nil)
     return K.canvas_batch_form, nil
   end
-  return K.form_new(nil, nil), K.FORM_COPY.no_target
+  return K.form_new(nil, nil), K.LOCKED_REASON
 end
 
 --- The note under the Item Value Defaults tile's label.
@@ -14026,9 +14034,9 @@ K.tile_begin = function(id, opts)
     local h = math.max(K.tile_h[id] or 0, opts.min_h or 0)
     if h > 0 then
       local L0 = Theme.layout
-      reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + w, t.y0 + h, P.card, L0.rounding)
+      reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + w, t.y0 + h, K.styled(P.card), L0.rounding)
       if t.danger then
-        reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + L0.xs, t.y0 + h, P.red, L0.rounding,
+        reaper.ImGui_DrawList_AddRectFilled(dl, t.x0, t.y0, t.x0 + L0.xs, t.y0 + h, K.styled(P.red), L0.rounding,
           reaper.ImGui_DrawFlags_RoundCornersLeft())
       end
     end
@@ -14181,10 +14189,10 @@ K.confirm_warning_draw = function()
   local dl = reaper.ImGui_GetWindowDrawList(ctx)
   if x and y and dl then
     local cx, cy = x + hs, y + hs
-    reaper.ImGui_DrawList_AddCircleFilled(dl, cx, cy, hs, P.red)
+    reaper.ImGui_DrawList_AddCircleFilled(dl, cx, cy, hs, K.styled(P.red))   -- faded with the confirm's hidden frames
     local pushed = Theme.push_font(ctx, fonts.default_bold)
     local gw = (reaper.ImGui_CalcTextSize(ctx, "!")) or 0
-    reaper.ImGui_DrawList_AddText(dl, cx - gw * 0.5, y, Theme.label_on(P.red), "!")
+    reaper.ImGui_DrawList_AddText(dl, cx - gw * 0.5, y, K.styled(Theme.label_on(P.red)), "!")
     if pushed then Theme.pop_font(ctx, pushed) end
   end
 end
@@ -15107,7 +15115,11 @@ K.confirm_draw = function(c, host, gone)
     c.fit_hidden_frames = (c.fit_hidden_frames or 0) + 1
     reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_Alpha(), 0)
   end
-  local visible, open = K.begin_modal(popup_name, true, reaper.ImGui_WindowFlags_NoResize())
+  -- No scrollbar of its own: the body scrolls inside it and the footer is pinned. ImGui decides a window's scrollbar
+  -- from last frame's content, so on the frame a confirm sized to its content shrinks it took a scrollbar's width for
+  -- one frame and the text wrapped narrower, then back: the text jumped as it opened (seen in REAPER 2026-11-28)
+  local visible, open = K.begin_modal(popup_name, true, reaper.ImGui_WindowFlags_NoResize()
+    | reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse())
   local confirmed = false
   local confirm_label = (cons and cons.confirm_label) or c.confirm_label
   local blocked = cons and cons.reason or nil
@@ -15538,6 +15550,12 @@ K.card_by_track_draw = function(c, w, P, L)
   K.tile_end(t)
 end
 
+--- `col` (RGBA) with the style's alpha applied, as ImGui's own widgets draw: for draw-list paints inside a window
+--- that may be faded (the analysis card's unmeasured frame, K.FORM_CARD_HIDDEN_ALPHA).
+K.styled = function(col)
+  return reaper.ImGui_GetColorEx(ctx, col) or col
+end
+
 K.FORM_CARD_HIDDEN_ALPHA = 0.01   -- the unmeasured first frame: as good as invisible, but not 0 (see K.form_card_draw)
 
 --- The analysis card's dim layer over the canvas `rect` (the modal scrim's colour), the canvas only.
@@ -15864,7 +15882,8 @@ end
 --- Set by "…" > Re-Analyze… / Analyze Selected Items (N)… over an analysed item (K.form_card_open): the card then
 --- shows over the item's notes until Cancel, Esc or the analysis starts. { form = the card's copy of the open item's
 --- form (made again when the open item changes), batch_form = the card's own batch form, from the defaults }.
---- nil: the card shows only on its own, over an item with nothing to edit (K.empty_canvas).
+--- nil: the card shows only on its own, over an item with nothing to edit (K.empty_canvas); with no item open the
+--- canvas shows its empty state instead (K.canvas_empty_shows).
 K.form_card_menu = nil
 -- What the card measured last frame (K.form_card_draw): { content_h = its body's content, extra = everything but the
 -- body (title strip, padding, footer) }. nil: not measured yet (the card is drawn see-through for that frame)
@@ -15873,7 +15892,8 @@ K.form_card_ui = nil
 K.FORM_CARD_MARGIN = Theme.layout.lg
 
 K.FORM_CARD_COPY = {
-  no_target_title = "Analyze an item",
+  title_single = "Analyze",        -- the title strip over one item not analysed yet ...
+  title_again = "Re-analyze",      -- ... and over one analysed (the item row names it, K.form_card_item_row)
   no_notes = "No pitched notes found. Try another Vocal Range or Detection Mode.",
   has_notes = "Has notes",
   tip_single = "Detect the pitch of the selected audio item",
@@ -15907,7 +15927,15 @@ end
 K.form_card_shows = function()
   local menu = K.form_card_menu ~= nil and K.form_card_has_notes() and not K.form_card_busy()
   if K.form_card_menu and not menu then K.form_card_menu = nil end
-  return menu or K.empty_canvas() == true, menu
+  return menu or (K.empty_canvas() == true and not K.canvas_empty_shows()), menu
+end
+
+--- True when the canvas shows its empty state (K.canvas_empty_draw) in place of the analysis card: no item open,
+--- fewer than two audio items selected (two or more: the batch card) and nothing running
+--- (docs/design/pitch-correct-empty-state.md, ST6).
+K.canvas_empty_shows = function()
+  if K.frame_target() ~= nil or K.form_card_busy() then return false end
+  return (K.form_card_peek(reaper.time_precise() or 0).n or 0) < 2
 end
 
 --- HC5: Esc closes the card first when it was asked from "…" (the canvas's innermost layer). Returns true when it did.
@@ -15953,9 +15981,10 @@ K.form_card_peek = function(now)
 end
 
 --- What the analysis card says and offers now. Pure. a = { peek (K.form_card_peek's answer), menu (asked from "…"),
---- has_target (an open item), name (its take name), has_notes (it holds notes), no_notes (analysed, no pitched note
---- found), edited (its edited notes), busy (K.form_card_busy) }. Two or more audio items selected: a batch over
---- them; else the open item. Returns { batch, n, title, label (the primary), tip (its tooltip), info_lines (text
+--- has_target (an open item), has_notes (it holds notes), no_notes (analysed, no pitched note found), edited (its
+--- edited notes), busy (K.form_card_busy) }. Two or more audio items selected: a batch over them; else the open item
+--- (named by the item row, K.form_card_item_row, not the title). With no item open the card shows only while
+--- something runs (K.canvas_empty_shows), so it is disabled with C.busy then. Returns { batch, n, title, label (the primary), tip (its tooltip), info_lines (text
 --- above the form), list (the ITEMS tile's rows, a batch only), notes (amber notes: what is lost, the undo line),
 --- safe (nothing the user made is lost: the accent primary, and Enter runs it), reason (why it cannot start now,
 --- nil: it can), cancel (Cancel shows: asked from "…"), edited }.
@@ -15982,10 +16011,9 @@ K.form_card_model = function(a)
       m.safe = false
     end
     m.list = peek.rows
-  elseif a.has_target then
-    local name = (a.name and a.name ~= "") and a.name or "this item"
+  else
     local analysed = a.has_notes or a.no_notes
-    m.title = string.format(analysed and "Re-analyze %s" or "Analyze %s", name)
+    m.title = analysed and C.title_again or C.title_single
     m.label = analysed and "Re-Analyze" or "Analyze Item"
     m.tip = C.tip_single
     if a.no_notes then m.info_lines[1] = C.no_notes end
@@ -15994,10 +16022,6 @@ K.form_card_model = function(a)
         C.restores }
       m.safe = false
     end
-  else
-    m.title, m.label, m.tip = C.no_target_title, "Analyze Item", C.tip_single
-    m.info_lines[1] = K.FORM_COPY.no_target
-    m.reason = K.FORM_COPY.no_target
   end
   if a.busy then m.reason = C.busy end
   return m
@@ -16054,6 +16078,267 @@ K.form_card_start = function(m, values)
   end
 end
 
+--- The item row's thumbnail is this many times as wide as it is tall (docs/design/pitch-correct-empty-state.md)
+K.ITEM_THUMB_ASPECT = 1.5
+-- The thumbnail's columns (K.item_thumb_cols): { wave, gen, n, hi = {}, lo = {} }, kept until the peaks or the
+-- column count change (an item holds up to K.WAVE_MAX_SAMPLES peaks: never walked every frame)
+K.item_thumb = nil
+
+--- The take's waveform (K.take_wave) as `n` columns, each the highest and lowest peak in its stretch as fractions of
+--- the item's peak (-1 .. 1). Returns hi, lo (arrays 1 .. n), or nil while there are no peaks (not built yet, a
+--- silent item): the thumbnail is then the empty frame.
+K.item_thumb_cols = function(take, item, n)
+  local wave = K.take_wave(take, item)
+  n = math.floor(n)
+  if not wave or n < 1 then return nil end
+  local t = K.item_thumb
+  if t and t.wave == wave and t.gen == wave.gen and t.n == n then return t.hi, t.lo end
+  t = { wave = wave, gen = wave.gen, n = n, hi = {}, lo = {} }
+  local buf, got, total, peak = wave.buf, wave.n, wave.total, wave.peak
+  for c = 1, n do
+    local i0 = math.floor((c - 1) * got / n) + 1
+    local i1 = math.max(i0, math.floor(c * got / n))
+    if i1 > got then i1 = got end
+    local hi, lo = 0, 0
+    for i = i0, i1 do
+      local a, b = buf[i], buf[total + i]
+      if a > hi then hi = a end
+      if b < lo then lo = b end
+    end
+    t.hi[c], t.lo[c] = hi / peak, lo / peak
+  end
+  K.item_thumb = t
+  return t.hi, t.lo
+end
+
+--- The analysis card's item row (docs/design/pitch-correct-empty-state.md, option 1), `w` wide at the cursor: a
+--- thumbnail of the take's peaks (P.well, the waveform in the track colour or P.accent; as tall as the two text
+--- lines, K.ITEM_THUMB_ASPECT times as wide), L.sm, then the item name in large bold (shortened, the full name in a
+--- tooltip, ##form_card_item) over the meta line in small P.text_dim: a swatch of the track colour (when the track
+--- has one), the track name · start · length (REAPER's ruler formats), the length dropped first, then the start.
+--- Display only. One item (a Dummy over the whole row), so the card's block spacing follows it.
+K.form_card_item_row = function(take, item, name, w)
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+  if not (dl and x and y and take and item) then return end
+  if not name or name == "" then name = reaper.GetTakeName(take) or "Item" end
+
+  local pushed = Theme.push_font(ctx, fonts.large_bold)
+  local name_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  Theme.pop_font(ctx, pushed)
+  pushed = Theme.push_font(ctx, fonts.small)
+  local meta_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+  Theme.pop_font(ctx, pushed)
+  local thumb_h = name_h + meta_h
+  local thumb_w = math.floor(thumb_h * K.ITEM_THUMB_ASPECT + 0.5)
+  local text_x = x + thumb_w + L.sm
+  local text_w = math.max(1, w - thumb_w - L.sm)
+  local track_col = get_target_track_color(take, item)
+
+  -- The thumbnail: the well, then one min / max line per pixel column inside it
+  reaper.ImGui_DrawList_AddRectFilled(dl, x, y, x + thumb_w, y + thumb_h, K.styled(P.well), L.rounding)
+  local inner_w = thumb_w - L.xs * 2
+  local hi, lo = K.item_thumb_cols(take, item, inner_w)
+  if hi then
+    local wave_col = track_col or P.accent
+    local mid, half = y + thumb_h * 0.5, thumb_h * 0.5 - L.xs
+    for c = 1, #hi do
+      local cx = x + L.xs + c - 0.5
+      reaper.ImGui_DrawList_AddLine(dl, cx, mid - hi[c] * half, cx, mid - lo[c] * half, K.styled(wave_col), L.border)
+    end
+  end
+
+  -- The name: the hover area has a fixed ID (HI6); the full name on hover only when it is shortened
+  pushed = Theme.push_font(ctx, fonts.large_bold)
+  local shown = fit_text(ctx, name, text_w, "form_card_item")
+  reaper.ImGui_DrawList_AddText(dl, text_x, y, K.styled(P.text), shown)
+  Theme.pop_font(ctx, pushed)
+  reaper.ImGui_SetCursorScreenPos(ctx, text_x, y)
+  reaper.ImGui_InvisibleButton(ctx, "##form_card_item", text_w, math.max(name_h, 1))
+  if shown ~= name and reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+    Theme.tooltip(ctx, name)
+  end
+
+  -- The meta line: [swatch] track · start · length, shortened from the right (the track name stays)
+  local track = reaper.GetMediaItem_Track(item)
+  local track_name = ""
+  if track then
+    local _, tn = reaper.GetTrackName(track)
+    track_name = tn or ""
+  end
+  local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION") or 0
+  local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH") or 0
+  local at = reaper.format_timestr_pos(pos, "", -1) or ""
+  local long = reaper.format_timestr_len(len, "", pos, -1) or ""
+  local meta_y = y + name_h
+  local meta_x = text_x
+  if track_col then
+    local sw = L.md
+    local sy = meta_y + (meta_h - sw) * 0.5
+    reaper.ImGui_DrawList_AddRectFilled(dl, meta_x, sy, meta_x + sw, sy + sw, K.styled(track_col), L.rounding)
+    meta_x = meta_x + sw + L.sm
+  end
+  local meta_w = math.max(1, text_x + text_w - meta_x)
+  pushed = Theme.push_font(ctx, fonts.small)
+  local parts = {}
+  for _, part in ipairs({ track_name, at, long }) do
+    if part ~= "" then parts[#parts + 1] = part end
+  end
+  local meta = ""
+  for k = #parts, 1, -1 do
+    local candidate = table.concat(parts, " · ", 1, k)
+    if k == 1 or ((reaper.ImGui_CalcTextSize(ctx, candidate)) or 0) <= meta_w then
+      meta = fit_text(ctx, candidate, meta_w, "form_card_meta")
+      break
+    end
+  end
+  reaper.ImGui_DrawList_AddText(dl, meta_x, meta_y, K.styled(P.text_dim), meta)
+  Theme.pop_font(ctx, pushed)
+
+  -- The row as one item for the layout
+  reaper.ImGui_SetCursorScreenPos(ctx, x, y)
+  reaper.ImGui_Dummy(ctx, math.max(w, 1), math.max(thumb_h, 1))
+end
+
+-- The canvas's empty state (docs/design/pitch-correct-empty-state.md, option A). Its copy:
+K.EMPTY_COPY = {
+  heading = "Select an audio item",
+  line_1 = "Click one or more items in the arrange view.",
+}
+-- Its picture as drawn in the mockup's 260 x 92 view box: two arrange lanes, a grey item on each, the selected item
+-- (its waveform a fixed polyline) and the pointer (its outline, and the convex parts that fill it)
+K.EMPTY_PIC = {
+  box = { 260, 92 },
+  lanes = { { 0, 6, 260, 42 }, { 0, 46, 260, 82 } },
+  items = { { 12, 10, 82, 38 }, { 176, 50, 246, 78 } },
+  selected = { 96, 10, 206, 38 },
+  wave = { 100, 24, 104, 19, 108, 29, 112, 16, 116, 31, 120, 21, 124, 27, 128, 14, 132, 33, 136, 20, 140, 28,
+    144, 17, 148, 30, 152, 22, 156, 26, 160, 15, 164, 32, 168, 19, 172, 29, 176, 22, 180, 26, 184, 18, 188, 30,
+    192, 21, 196, 26, 202, 24 },
+  pointer = { 170, 30, 192, 49, 182, 49, 187, 61, 182, 63, 177, 51, 170, 58 },   -- clockwise (anti-aliased fill)
+  pointer_parts = { { 170, 30, 177, 51, 170, 58 }, { 170, 30, 192, 49, 177, 51 }, { 177, 51, 182, 49, 187, 61, 182, 63 } },
+}
+-- The picture's size: K.EMPTY_PIC_W times the large font size wide, K.EMPTY_PIC_H times its width tall
+K.EMPTY_PIC_W = 16
+K.EMPTY_PIC_H = 0.36
+-- The grey items' waveform: the selected item's shape in P.text_dim at this opacity, so they read as items too
+K.EMPTY_PIC_GHOST = 0.35
+
+--- The picture of the empty state at (x, y), pw x ph (screen), on `dl`: lanes P.panel, other items P.btn_h with the
+--- same waveform faint in P.text_dim (K.EMPTY_PIC_GHOST), the
+--- selected item P.accent_e with a P.accent outline and waveform (CL2: it differs by its outline too), the pointer
+--- P.text outlined in P.bg.
+K.empty_pic_draw = function(dl, x, y, pw, ph)
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local pic = K.EMPTY_PIC
+  local sx, sy = pw / pic.box[1], ph / pic.box[2]
+  local function rect(r, col, fill)
+    local x0, y0, x1, y1 = x + r[1] * sx, y + r[2] * sy, x + r[3] * sx, y + r[4] * sy
+    if fill then
+      reaper.ImGui_DrawList_AddRectFilled(dl, x0, y0, x1, y1, col, L.rounding)
+    else
+      reaper.ImGui_DrawList_AddRect(dl, x0, y0, x1, y1, col, L.rounding, 0, L.border)
+    end
+  end
+  local function points(list)
+    local arr = reaper.new_array(#list)
+    for i = 1, #list, 2 do
+      arr[i], arr[i + 1] = x + list[i] * sx, y + list[i + 1] * sy
+    end
+    return arr
+  end
+  -- The selected item's waveform fitted into the item rect r (view-box units)
+  local function wave_in(r)
+    local s0 = pic.selected
+    local fx, fy = (r[3] - r[1]) / (s0[3] - s0[1]), (r[4] - r[2]) / (s0[4] - s0[2])
+    local out = {}
+    for i = 1, #pic.wave, 2 do
+      out[i] = r[1] + (pic.wave[i] - s0[1]) * fx
+      out[i + 1] = r[2] + (pic.wave[i + 1] - s0[2]) * fy
+    end
+    return out
+  end
+  for _, r in ipairs(pic.lanes) do rect(r, P.panel, true) end
+  local ghost = Theme.with_alpha(P.text_dim, K.EMPTY_PIC_GHOST)
+  for _, r in ipairs(pic.items) do
+    rect(r, P.btn_h, true)
+    reaper.ImGui_DrawList_AddPolyline(dl, points(wave_in(r)), ghost, 0, L.border)
+  end
+  rect(pic.selected, P.accent_e, true)
+  rect(pic.selected, P.accent, false)
+  reaper.ImGui_DrawList_AddPolyline(dl, points(pic.wave), P.accent, 0, L.border)
+  if reaper.ImGui_DrawList_AddConcavePolyFilled then
+    reaper.ImGui_DrawList_AddConcavePolyFilled(dl, points(pic.pointer), P.text)
+  else
+    for _, part in ipairs(pic.pointer_parts) do
+      reaper.ImGui_DrawList_AddConvexPolyFilled(dl, points(part), P.text)
+    end
+  end
+  reaper.ImGui_DrawList_AddPolyline(dl, points(pic.pointer), P.bg, reaper.ImGui_DrawFlags_Closed(), L.border)
+end
+
+--- The canvas's empty state on `draw_list`, centred on `rect` ({ x, y, w, h }, screen), over the card's dim layer: the
+--- picture (K.empty_pic_draw), L.sm, the heading (large bold, P.text), then each line wrapped and centred, L.xs
+--- apart: the selection's issue in P.yellow (state.selection_issue: MIDI / no audio, ST7) and the instruction
+--- (P.text_dim). L.lg margins: the picture goes when the canvas is too narrow or too short for it. Display only.
+K.canvas_empty_draw = function(draw_list, rect)
+  if not (draw_list and rect) then return end
+  local P = Theme.get_palette()
+  local L = Theme.layout
+  local C = K.EMPTY_COPY
+  local wrap_w = math.max(1, rect.w - L.lg * 2)
+  local issue = state.selection_issue
+  -- The dim layer over the canvas, as behind the analysis card and the other modals
+  K.form_card_dim(draw_list, rect)
+  local full = { { C.heading, fonts.large_bold, P.text } }
+  if issue and issue ~= "" then full[#full + 1] = { issue, fonts.default, P.yellow } end
+  local first_line = #full + 1
+  full[#full + 1] = { C.line_1, fonts.default, P.text_dim }
+
+  -- Each block's lines and their height (a block's lines and the blocks are L.xs apart)
+  local function lay(blocks)
+    local rows, h = {}, 0
+    for _, b in ipairs(blocks) do
+      local pushed = Theme.push_font(ctx, b[2])
+      local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
+      Theme.pop_font(ctx, pushed)
+      for _, line in ipairs(K.text_wrap_lines(b[1], wrap_w, b[2])) do
+        if #rows > 0 then h = h + L.xs end
+        rows[#rows + 1] = { text = line.text, font = b[2], col = b[3], h = line_h }
+        h = h + line_h
+      end
+    end
+    return rows, h
+  end
+  local rows, text_h = lay(full)
+  local pw = Theme.font_sizes.large * K.EMPTY_PIC_W
+  local ph = math.floor(pw * K.EMPTY_PIC_H + 0.5)
+  local pic = rect.w >= pw + L.lg * 2 and rect.h >= ph + L.sm + text_h + L.lg * 2
+  if not pic and text_h + L.lg * 2 > rect.h then
+    rows, text_h = lay({ full[1], full[first_line] })
+  end
+  local total_h = text_h + (pic and (ph + L.sm) or 0)
+  local y = math.floor(rect.y + (rect.h - total_h) * 0.5)
+
+  reaper.ImGui_DrawList_PushClipRect(draw_list, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, true)
+  if pic then
+    K.empty_pic_draw(draw_list, math.floor(rect.x + (rect.w - pw) * 0.5), y, pw, ph)
+    y = y + ph + L.sm
+  end
+  for i, row in ipairs(rows) do
+    if i > 1 then y = y + L.xs end
+    local pushed = Theme.push_font(ctx, row.font)
+    local tw = (reaper.ImGui_CalcTextSize(ctx, row.text)) or 0
+    reaper.ImGui_DrawList_AddText(draw_list, math.floor(rect.x + (rect.w - tw) * 0.5), y, row.col, row.text)
+    Theme.pop_font(ctx, pushed)
+    y = y + row.h
+  end
+  reaper.ImGui_DrawList_PopClipRect(draw_list)
+end
+
 --- The analysis card (K.form_card_model) on the canvas `rect` ({ x, y, w, h }, screen; its draw list `draw_list`):
 --- a dim layer in the modal scrim's colour over the canvas only, then the card centred on it and held inside it
 --- (K.card_center), drawn like a modal in a child window so its widgets work: the title strip (P.title, the title in
@@ -16067,13 +16352,13 @@ K.form_card_draw = function(draw_list, rect, menu)
   local P = Theme.get_palette()
   local L = Theme.layout
   local S = K.MODAL_SPACE
-  local target_take = K.frame_target()
+  local target_take, target_item = K.frame_target()
   local has_target = target_take ~= nil
   local has_notes = K.form_card_has_notes()
   local _, no_notes = K.empty_canvas()
   local m = K.form_card_model({
     peek = K.form_card_peek(reaper.time_precise()), menu = menu, has_target = has_target,
-    name = state.target_take_name, has_notes = has_notes, no_notes = no_notes,
+    has_notes = has_notes, no_notes = no_notes,
     edited = has_notes and count_modified_notes() or 0, busy = K.form_card_busy(),
   })
   local form, why = K.form_card_form(m, has_target)
@@ -16121,6 +16406,10 @@ K.form_card_draw = function(draw_list, rect, menu)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), P.border)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), S.body_pad, S.body_pad)
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ChildRounding(), L.rounding)
+  -- What the card paints on its draw lists (the title strip, the tiles, the item row) goes through K.styled, so the
+  -- alpha above fades it too: unfaded it showed at full strength on the unmeasured frame, at the top of the canvas
+  -- (the card is canvas-tall until measured), a pop from the top (seen in REAPER 2026-11-28). Not a clip rect: a
+  -- clipped child window is skipped, so the card was never measured and never showed.
   local card_open = reaper.ImGui_BeginChild(ctx, "##form_card", w, card_h, reaper.ImGui_ChildFlags_Borders(),
     reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse())
   -- Taken by BeginChild: the frame's padding, rounding and border; the widgets inside keep the theme's own
@@ -16136,9 +16425,9 @@ K.form_card_draw = function(draw_list, rect, menu)
       local line_h = reaper.ImGui_GetTextLineHeight(ctx) or 0
       local shown = fit_text(ctx, m.title, math.max(ww - pad_x * 2, 1), "form_card_title")
       reaper.ImGui_DrawList_PushClipRect(dl, wx, wy, wx + ww, wy + title_h, false)
-      reaper.ImGui_DrawList_AddRectFilled(dl, wx + L.border, wy + L.border, wx + ww - L.border, wy + title_h, P.title,
-        L.rounding, reaper.ImGui_DrawFlags_RoundCornersTop())
-      reaper.ImGui_DrawList_AddText(dl, wx + pad_x, wy + (title_h - line_h) * 0.5, P.text_dim, shown)
+      reaper.ImGui_DrawList_AddRectFilled(dl, wx + L.border, wy + L.border, wx + ww - L.border, wy + title_h,
+        K.styled(P.title), L.rounding, reaper.ImGui_DrawFlags_RoundCornersTop())
+      reaper.ImGui_DrawList_AddText(dl, wx + pad_x, wy + (title_h - line_h) * 0.5, K.styled(P.text_dim), shown)
       reaper.ImGui_DrawList_PopClipRect(dl)
       if shown ~= m.title and reaper.ImGui_IsWindowHovered(ctx)
          and reaper.ImGui_IsMouseHoveringRect(ctx, wx, wy, wx + ww, wy + title_h, false) then
@@ -16158,6 +16447,11 @@ K.form_card_draw = function(draw_list, rect, menu)
       local function block(g)
         if not first then K.gap(g or S.block_gap) end
         first = false
+      end
+      -- One item: the item row first, naming it (a batch lists its items in the ITEMS tile)
+      if not m.batch and has_target and target_item then
+        block()
+        K.form_card_item_row(target_take, target_item, state.target_take_name, body_w)
       end
       if why == K.LOCKED_REASON then
         block()
@@ -18838,6 +19132,16 @@ local function loop_body()
       end
       local sel_changed = (cur_guid ~= state.last_seen_sel_guid)
       state.last_seen_sel_guid = cur_guid
+
+      -- An open item that was never analysed is only open because it was selected: once nothing (or no audio item)
+      -- is selected it closes and the canvas shows its empty state again (docs/design/pitch-correct-empty-state.md).
+      -- An analysed item stays open, so its notes can still be edited with nothing selected.
+      local open_guid = state.target_take_guid
+      if not cur_guid and sel_changed and open_guid and not state.pre
+         and not state.session_takes[open_guid] and #state.results == 0 and not state.analysis_empty then
+        K.status_release()
+        K.close_target()
+      end
 
       if cur_guid and cur_guid ~= state.target_take_guid then
         local target_lost = state.target_take_guid ~= nil
