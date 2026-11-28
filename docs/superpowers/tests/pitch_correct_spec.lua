@@ -1548,6 +1548,11 @@ test("build_mode_note_at_item_end_has_no_shared_time", function() chromatic(func
 end) end)
 
 -- Select first, then edit (docs/design/pitch-correct-selection-first.md)
+local function note_with_vals(vals)   -- an edited note holding `vals` as its own values
+  local n = join_note(0.1, 0.3, 60, 0.3)
+  for k, v in pairs(vals) do n.controls[k] = v end
+  return n
+end
 test("edit_mode_bad_ext_is_natural", function()
   for _, raw in ipairs({ "7", "abc", "", "1.5" }) do
     local s = load_script({ pitch_edit_mode = raw })
@@ -1582,7 +1587,8 @@ test("stamp_copies_starting_values", function()
     eq(S.K.note_stamp(n, nil), false, "already stamped")
     eq(S.K.note_stamp(untouched_note(0.5), nil), false, "unedited notes are not stamped")
     local by = untouched_note(0.9); by.controls.center_pitch = 61; by.controls.bypassed = true
-    eq(S.K.note_stamp(by, nil), false, "bypassed notes are not stamped")
+    eq(S.K.note_stamp(by, nil), true, "a bypassed edited note is stamped too (it keeps its values for later)")
+    eq(by.controls.correct_mode, 1)
   end)
   S.K.edit_mode_set(0)
   if not ok then error(err, 0) end
@@ -1603,6 +1609,37 @@ test("stamp_fills_a_moved_note", function()
   eq(n.controls.tighten, 0.4, "its own value stays")
   eq(n.controls.tolerance, (S.K.item_default("tolerance", nil)), "the rest filled")
   eq(n.controls.correct_mode, 0, "the editing mode, Natural")
+end)
+
+test("note_menu_reset_lights_only_off_the_starting_value", function()
+  local a, b = note_with_vals({ tighten = S.DEFAULTS.tighten }), note_with_vals({ tighten = S.DEFAULTS.tighten })
+  eq(S.K.targets_off_start({ a, b }, "tighten", nil), false, "at the starting value: the reset is dim")
+  eq(S.K.targets_reset({ a, b }, "tighten", nil), false, "and does nothing")
+  b.controls.tighten = 0.7
+  eq(S.K.targets_off_start({ a, b }, "tighten", nil), true)
+  eq(S.K.targets_reset({ a, b }, "tighten", nil), true)
+  eq(b.controls.tighten, S.DEFAULTS.tighten, "back to the starting value, kept as its own")
+end)
+
+test("merge_takes_values_from_the_first_edited_note", function()
+  local plain, hard = untouched_note(0.1), note_with_vals({ correct_mode = 2, tolerance = 30 })
+  local m = S.K.controls_merge({ plain, hard })
+  eq(m.correct_mode, 2, "the edited note's mode, not the unedited first one's")
+  eq(m.tolerance, 30)
+  eq(S.K.controls_merge({ untouched_note(0.1), untouched_note(0.5) }).correct_mode, nil, "none edited: none")
+end)
+
+test("no_item_value_copy_left", function()
+  local function check(text, where)
+    local low = text:lower()
+    for _, bad in ipairs({ "item's value", "reset this item", "this item to defaults", "goes back to this item" }) do
+      eq(low:find(bad, 1, true), nil, where .. ": " .. text)
+    end
+  end
+  check(S.K.CM_GESTURES, "CM_GESTURES")
+  for _, sec in ipairs(S.K.INFO_SECTIONS) do
+    for _, row in ipairs(sec.rows) do check(row[1] .. " " .. row[2], "Info") end
+  end
 end)
 
 test("split_unedited_stays_unedited", function()
@@ -3510,6 +3547,22 @@ test("set_track_default_one_undo", function()
   end)
 end)
 
+test("set_track_default_names_what_it_skipped", function()
+  local K = S.K
+  with_track("{}", nil, function()
+    with_open_notes({ note_with({ tolerance = 15, tighten = 0.2 }), note_with({ tolerance = 15, tighten = 0.6 }) }, 0.5,
+      function()
+        reaper.Undo_BeginBlock, reaper.Undo_EndBlock = function() end, function() end
+        local ok = K.set_track_default({ "tolerance", "tighten" })
+        reaper.Undo_BeginBlock, reaper.Undo_EndBlock = nil, nil
+        eq(ok, true)
+        eq(S.state.status.text:find("Skipped (the selected notes differ): Tighten", 1, true) ~= nil, true,
+          "status: " .. S.state.status.text)
+        eq(K.track_defaults("track_t").tighten, nil, "the differing value is not saved")
+      end)
+  end)
+end)
+
 test("sys_default_request_saves_on_confirm", function()
   local K = S.K
   with_track(nil, nil, function(ext)
@@ -3518,7 +3571,7 @@ test("sys_default_request_saves_on_confirm", function()
       eq(K.default_reason({ "tolerance" }, "system"), nil)
       local req = K.sys_default_request({ "tolerance" })
       eq(req.title, "Make Tolerance 15\xC2\xA2 your System Default?")
-      eq(req.body_lines[1], "New analyses on tracks without a Track Default start with: Tolerance 15\xC2\xA2 (was Tolerance 8\xC2\xA2).")
+      eq(req.body_lines[1], "Notes you edit from now on, on tracks without a Track Default, start with: Tolerance 15\xC2\xA2 (was Tolerance 8\xC2\xA2).")
       eq(next(ext), nil, "nothing saved before the confirm")
       req.on_confirm()
       eq(ext.pitch_def_tolerance, "15"); eq(K.sys_defaults.tolerance, 15)

@@ -3862,7 +3862,11 @@ end
 --- merged note had one of its own.
 K.controls_merge = function(notes)
   local out = { bypassed = false }
+  -- The single values come from the first edited note (an unedited one holds none), else the first note
   local first = notes[1] and notes[1].controls
+  for _, n in ipairs(notes) do
+    if n.controls and K.is_note_modified and K.is_note_modified(n) then first = n.controls break end
+  end
   local total = 0
   for _, n in ipairs(notes) do total = total + (n.end_time - n.start_time) end
   for _, d in ipairs(K.NOTE_CONTROLS) do
@@ -4437,6 +4441,28 @@ local function is_note_modified(note)
     or K.points_offsets(note) ~= nil
 end
 
+K.is_note_modified = is_note_modified
+
+--- True when any of `targets` (notes) shows a `key` value other than its starting value (K.starting_value for item
+--- `guid`): what a reset to the starting value would change.
+K.targets_off_start = function(targets, key, guid)
+  local start = K.starting_value(key, guid)
+  for _, o in ipairs(targets) do
+    if K.value_changed(get_effective(o, key), start) then return true end
+  end
+  return false
+end
+
+--- Set `key` of every one of `targets` to its starting value (kept as the note's own). True when one changed; the
+--- caller writes the envelope (one undo point).
+K.targets_reset = function(targets, key, guid)
+  local start, changed = K.starting_value(key, guid), false
+  for _, o in ipairs(targets) do
+    if K.value_changed(get_effective(o, key), start) then o.controls[key], changed = start, true end
+  end
+  return changed
+end
+
 --- True when the correction reaches `note`: it has controls, is not bypassed and has been edited. A note nobody
 --- edited is left as sung.
 K.note_reached = function(note)
@@ -4444,11 +4470,11 @@ K.note_reached = function(note)
 end
 
 --- A note's first edit: every correction value it has no value of its own for becomes its starting value
---- (K.starting_value), so a later change of a default or of the editing mode never changes it. Only an edited,
---- not bypassed note is stamped. True when a value was written. Called by apply_envelope_to_take, inside the edit's
+--- (K.starting_value), so a later change of a default or of the editing mode never changes it. Only an edited
+--- note is stamped (a bypassed one too: it keeps its values for when the bypass goes). True when a value was written. Called by apply_envelope_to_take, inside the edit's
 --- undo block.
 K.note_stamp = function(note, guid)
-  if not (note and note.controls) or note.controls.bypassed or not is_note_modified(note) then return false end
+  if not (note and note.controls) or not is_note_modified(note) then return false end
   local wrote = false
   for _, key in ipairs(K.CORRECTION_KEYS) do
     if note.controls[key] == nil then
@@ -11235,12 +11261,10 @@ local function draw_graph(draw_ctx, w, h)
           if o ~= note then targets[#targets + 1] = o end
         end
       end
-      --- Whether a note the value rows write to has its own `key` (the row's accent edge and lit \xE2\x86\xBA)
+      --- Whether a note the value rows write to is off its starting value for `key` (the row's accent edge and lit
+      --- \xE2\x86\xBA)
       local function own_value(key)
-        for _, o in ipairs(targets) do
-          if o.controls[key] ~= nil then return true end
-        end
-        return false
+        return K.targets_off_start(targets, key, state.target_take_guid)
       end
       --- One menu entry with its key in the shortcut column and, disabled, its reason in the tooltip (EP2)
       --- The key is right-aligned at the menu's right edge (where the value rows' \xE2\x86\xBA end): MenuItem still gets it,
@@ -11331,15 +11355,12 @@ local function draw_graph(draw_ctx, w, h)
       local CM_LABELS = { "Mode", "Tighten", "Tolerance", "Strength", "Slide In" }
       local lay = K.menu_rows_layout(draw_ctx, CM_LABELS, Theme.calc_combo_width(draw_ctx, K.MODES))
       local scope = spread_n > 1 and string.format(K.CM_SCOPE_NOTES, spread_n) or K.CM_SCOPE_NOTE
-      local RESET_LIT, RESET_DIM = "Back to the item's value.", "Uses the item's value."
+      local RESET_LIT, RESET_DIM = "Back to the starting value.", "At the starting value."
 
-      --- Drop `key` from every note the rows write to (the \xE2\x86\xBA and the double-click): one undo point when one had it
+      --- Every note the rows write to back to its starting value of `key` (the \xE2\x86\xBA and the double-click): one undo
+      --- point when one changed
       local function drop_own(key, undo_label)
-        local had = false
-        for _, o in ipairs(targets) do
-          if o.controls[key] ~= nil then o.controls[key], had = nil, true end
-        end
-        if had then apply_envelope_to_take(undo_label) end
+        if K.targets_reset(targets, key, state.target_take_guid) then apply_envelope_to_take(undo_label) end
       end
 
       -- Mode: a choice is written to every note the rows write to, as one undo point. Choosing what every one already
@@ -11397,7 +11418,7 @@ local function draw_graph(draw_ctx, w, h)
           end })
         local edit = state.context_edit
         if reset or icon_reset then
-          -- Double-click or \xE2\x86\xBA: drop the notes' own value so they follow the item again (one undo point)
+          -- Double-click or \xE2\x86\xBA: the notes back to their starting value (one undo point)
           if edit and edit.key == key then state.context_edit = nil end
           drop_own(key, "Reset " .. name)
           return
@@ -12393,9 +12414,9 @@ K.INFO_SECTIONS = {
     { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Edit", 4, "Bypass note" } },
     { "R / Backspace / Delete", "Reset note(s) to original detected pitch", panel = { "Edit", 3, "Reset pitch", "R" } },
     { "Right-click a note", "Note menu: bypass, reset, pitch points, values", panel = { "Edit", 9, "Note menu", "Right-click" } },
-    { "Click the pill", "Apply values to other items, or reset this item to defaults" },
+    { "Click the pill", "Apply Key, Scale and Separation to other items, or save as a default" },
     { "Right-click a top bar value", "Reset, or apply it to other items" },
-    { "Double-click a value", "Back to the item's value (notes) or the default (item)" },
+    { "Double-click a value", "Back to the starting value (selected notes)" },
     { K.MOD_LABEL .. "-click a value", "Type a number" },
     { "Hover or drag a setting", "Shows on the notes where it acts" },
     { "Note action bar (under the selected note)", "Snap · Quantize · Cursor · Split · Merge (S / Q / C / X / M)" },
@@ -14027,7 +14048,7 @@ K.canvas_form = function(has_target, is_batch)
 end
 
 --- The note under the Item Value Defaults tile's label.
-K.ITEM_DEFAULTS_NOTE = "New analyses start with these, unless the item's track has a Track Default."
+K.ITEM_DEFAULTS_NOTE = "A note starts with these on its first edit, unless the item's track has a Track Default."
 
 --- Settings > Restore Factory Defaults…: ask, then forget every System Default (outside the undo history). Track
 --- Defaults are not touched.
@@ -18263,7 +18284,7 @@ do
   local BAR_PILL_NONE, BAR_PILL_ONE, BAR_PILL_MANY = "No notes selected", "1 note", "%d notes"
   local BAR_PILL_TIP_NONE = string.format("Select notes to edit their values (%s+A selects all).\n\nMode sets how your next edits are made. Separation splits this item's notes again.\n\nClick or right-click: apply to other items, save as a default.",
     K.MOD_LABEL)
-  local BAR_PILL_TIP_NOTES = "Your edits change the selected notes.\n\nEsc goes back to this item.\n\nClick or right-click: apply to other items, save as a default."
+  local BAR_PILL_TIP_NOTES = "Your edits change the selected notes.\n\nEsc clears the selection.\n\nClick or right-click: apply to other items, save as a default."
   -- Why the controls are disabled (the tooltips say it; the canvas pill carries the state)
   local BAR_REASON_ANALYZING = "Wait for the analysis to finish"
   local BAR_REASON_NO_TARGET = "Select an audio item"
@@ -18467,13 +18488,9 @@ do
       K.edit_mode_set(0)
       return true
     end
-    local changed = false
-    for i = 1, sel_n do
-      local note = sel_notes[i]
-      local start = K.starting_value(key, state.target_take_guid)
-      if K.value_changed(get_effective(note, key), start) then note.controls[key], changed = start, true end
-    end
-    if not changed then return false end
+    local targets = {}
+    for i = 1, sel_n do targets[i] = sel_notes[i] end
+    if not K.targets_reset(targets, key, state.target_take_guid) then return false end
     return apply_envelope_to_take("Reset " .. (PARAM_LABELS[key] or key)) == true
   end
 
@@ -18481,10 +18498,9 @@ do
   --- selected notes have no value of their own, or (none selected) this item is at its default already.
   K.reset_reason = function(key, sel_notes, sel_n)
     if sel_n > 0 then
-      local start = K.starting_value(key, state.target_take_guid)
-      for i = 1, sel_n do
-        if K.value_changed(get_effective(sel_notes[i], key), start) then return nil end
-      end
+      local targets = {}
+      for i = 1, sel_n do targets[i] = sel_notes[i] end
+      if K.targets_off_start(targets, key, state.target_take_guid) then return nil end
       return BAR_MENU_RESET_SAME_NOTES
     end
     if key == "correct_mode" then return (K.edit_mode_get() == 0) and BAR_MENU_RESET_SAME_ITEM or nil end
@@ -18597,8 +18613,8 @@ do
     skipped = "Skipped (the selected notes differ): %s",
     differ = "The selected notes differ on every value",
     sys_title_one = "Make %s your System Default?",
-    sys_body = "New analyses on tracks without a Track Default start with: %s.",
-    sys_keep = "Items already analyzed keep their values. Restore Factory Defaults in Settings brings back the factory values.",
+    sys_body = "Notes you edit from now on, on tracks without a Track Default, start with: %s.",
+    sys_keep = "Notes already edited keep their values. Restore Factory Defaults in Settings brings back the factory values.",
     sys_confirm = "Set as System Default",
     sys_done = "System default saved: %s.",
     track_done = "Track default of %s: %s (Undo reverts it).",
@@ -18729,7 +18745,7 @@ do
   K.set_track_default = function(keys)
     keys = keys or DEFAULT_ALL_KEYS
     if K.default_reason(keys, "track") then return false end
-    local src, saved = default_source(keys)
+    local src, saved, skipped = default_source(keys)
     keys = saved
     local track, name = default_track()
     local t = {}
@@ -18738,7 +18754,13 @@ do
     local undo = (#keys == 1) and string.format(DEFAULT_COPY.undo_set_one, APPLY_LABEL[keys[1]] or keys[1])
       or DEFAULT_COPY.undo_set_all
     track_default_write(track, t, undo)
-    set_status(string.format(DEFAULT_COPY.track_done, name, K.apply_values_line(src, keys)))
+    local msg = string.format(DEFAULT_COPY.track_done, name, K.apply_values_line(src, keys))
+    if #skipped > 0 then
+      local names = {}
+      for i, key in ipairs(skipped) do names[i] = APPLY_LABEL[key] or PARAM_LABELS[key] or key end
+      msg = msg .. " " .. string.format(DEFAULT_COPY.skipped, table.concat(names, ", ")) .. "."
+    end
+    set_status(msg)
     return true
   end
 
