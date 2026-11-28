@@ -3458,13 +3458,43 @@ local function with_open_t(overrides, sep, fn)
   if not ok then error(err, 0) end
 end
 
+-- The open item {t} with the notes `notes` (all selected) and Separation `sep`, while fn runs
+local function with_open_notes(notes, sep, fn)
+  local st = S.state
+  local saved = { st.notes, st.selected_notes, st.selected_note }
+  st.notes, st.selected_notes, st.selected_note = notes, {}, nil
+  for i in ipairs(notes) do st.selected_notes[i] = true end
+  local ok, err = pcall(with_open_t, nil, sep, fn)
+  st.notes, st.selected_notes, st.selected_note = saved[1], saved[2], saved[3]
+  if not ok then error(err, 0) end
+end
+
+local function note_with(vals)   -- an edited note holding `vals` as its own values
+  local n = join_note(0.1, 0.3, 60, 0.3)
+  for k, v in pairs(vals) do n.controls[k] = v end
+  return n
+end
+
+test("default_source_notes_agree_and_differ", function()
+  local K = S.K
+  local a = note_with({ tolerance = 12, tighten = 0.2 })
+  local b = note_with({ tolerance = 12, tighten = 0.6 })
+  with_open_t(nil, 0.5, function()
+    local v, skipped = K.default_source_notes({ "separation", "tolerance", "tighten" }, { a, b }, 2)
+    eq(v.tolerance, 12, "agreeing value saved"); eq(v.separation, 0.5, "the item's Separation")
+    eq(v.tighten, nil, "differing value not saved"); eq(#skipped, 1); eq(skipped[1], "tighten")
+    local v0, s0 = K.default_source_notes({ "separation", "tolerance" }, {}, 0)
+    eq(v0.separation, 0.5); eq(v0.tolerance, nil, "nothing selected: no correction value"); eq(#s0, 0)
+  end)
+end)
+
 test("set_track_default_one_undo", function()
   local K = S.K
   with_track('{"tighten":0.2}', nil, function(_, track_json)
     local labels = {}
     reaper.Undo_BeginBlock = function() end
     reaper.Undo_EndBlock = function(label) labels[#labels + 1] = label end
-    with_open_t({ tolerance = 15, tighten = 0.5, correct_mode = 1, retune_speed = 1, slide_in = 0 }, 0.6, function()
+    with_open_notes({ note_with({ tolerance = 15, tighten = 0.5, correct_mode = 1, retune_speed = 1, slide_in = 0 }) }, 0.6, function()
       eq(K.set_track_default({ "tolerance" }), true)
       eq(labels[1], "Set Tolerance as track default", "one undo point")
       local t = S.K.track_defaults("track_t")
@@ -3483,7 +3513,7 @@ end)
 test("sys_default_request_saves_on_confirm", function()
   local K = S.K
   with_track(nil, nil, function(ext)
-    with_open_t({ tolerance = 15, tighten = 0, correct_mode = 0, retune_speed = 1, slide_in = 0 }, 0.5, function()
+    with_open_notes({ note_with({ tolerance = 15, tighten = 0, correct_mode = 0, retune_speed = 1, slide_in = 0 }) }, 0.5, function()
       eq(K.default_reason({ "tighten" }, "system"), "Already the system default", "equals the factory value")
       eq(K.default_reason({ "tolerance" }, "system"), nil)
       local req = K.sys_default_request({ "tolerance" })
@@ -3496,6 +3526,19 @@ test("sys_default_request_saves_on_confirm", function()
       eq(K.sys_defaults_changed(), 1)
       K.sys_defaults_clear()
       eq(ext.pitch_def_tolerance, "deleted"); eq(K.sys_defaults_changed(), 0)
+    end)
+    -- Two selected notes that differ on Tighten: it is skipped, and the confirm says so
+    with_open_notes({ note_with({ tolerance = 15, tighten = 0.2 }), note_with({ tolerance = 15, tighten = 0.6 }) }, 0.5,
+      function()
+        local req = K.sys_default_request({ "tolerance", "tighten" })
+        local found = false
+        for _, l in ipairs(req.body_lines) do if l == "Skipped (the selected notes differ): Tighten" then found = true end end
+        eq(found, true, "skipped values named")
+        eq(K.default_reason({ "tighten" }, "system"), "The selected notes differ on every value")
+      end)
+    -- Nothing selected: only Separation can be saved
+    with_open_notes({}, 0.5, function()
+      eq(K.default_reason({ "tolerance" }, "track"):find("Select notes to edit", 1, true) ~= nil, true)
     end)
   end)
 end)
@@ -3516,14 +3559,14 @@ test("sys_default_write_one_value", function()
     eq(K.sys_default_write("tolerance", 999), true, "clamped to its limits")
     eq(K.sys_defaults.tolerance, K.LIMITS.tolerance[2])
     eq(K.sys_default_write("tighten", 1.7), true); eq(K.sys_defaults.tighten, 1, "a share is held to 0..1")
-    eq(K.sys_default_write("correct_mode", 3), false, "Mode is 0, 1 or 2")
-    eq(K.sys_default_write("correct_mode", 2), true); eq(ext.pitch_def_correct_mode, "2")
+    eq(K.sys_default_write("correct_mode", 2), false, "Mode is not a default (the editing mode decides it)")
+    eq(ext.pitch_def_correct_mode, nil)
     eq(K.sys_default_write("tolerance", 0 / 0), false, "NaN refused")
     eq(K.sys_default_write("tolerance", "abc"), false, "not a number")
     eq(K.sys_default_write("threshold", 0.2), false, "not an item value")
     eq(ext.pitch_def_threshold, nil)
     eq(K.sys_default_write("tolerance", D.tolerance), true, "back to the factory value (a reset)")
-    eq(K.sys_default_differs("tolerance"), false); eq(K.sys_defaults_changed(), 2, "tighten and mode still differ")
+    eq(K.sys_default_differs("tolerance"), false); eq(K.sys_defaults_changed(), 1, "tighten still differs")
     K.sys_defaults_clear()
   end)
 end)
@@ -4020,60 +4063,23 @@ test("hdr_plan_widths_ordered", function()
   if not ok then error(err, 0) end
 end)
 
-test("reset_item_all_counts", function()
-  local K, D = S.K, S.DEFAULTS
-  local data = { separation = D.separation, key_idx = 3, scale_idx = 2, overrides = {} }
-  for _, key in ipairs(K.ITEM_KEYS) do
-    if key ~= "separation" then data.overrides[key] = D[key] end
-  end
-  eq(K.item_off_defaults(data), 0, "at the defaults")
-  data.overrides.tolerance = D.tolerance + 5
-  data.overrides.retune_speed = 0.4
-  data.key_idx, data.scale_idx = 5, 1
-  eq(K.item_off_defaults(data), 2, "Tolerance and Strength differ; Key and Scale do not count")
-  K.item_reset_values(data)
-  eq(K.item_off_defaults(data), 0, "reset")
-  eq(data.overrides.tolerance, D.tolerance, "the default back"); eq(data.overrides.retune_speed, D.retune_speed)
-  eq(data.key_idx, 5, "Key untouched"); eq(data.scale_idx, 1, "Scale untouched")
+test("apply_gives_key_scale_separation_only", function()
+  local set = {}
+  for _, k in ipairs(S.K.APPLY_ALL_KEYS) do set[k] = true end
+  eq(set.separation and set.key_idx and set.scale_idx, true)
+  for _, k in ipairs({ "correct_mode", "tighten", "tolerance", "retune_speed", "slide_in" }) do eq(set[k], nil, k) end
+  eq(S.K.reset_item_all, nil, "Reset this item to defaults is gone")
+  eq(S.K.item_reset_values, nil)
 end)
 
-test("reset_item_all_one_undo", function() with_write_stubs({}, function(rec)
-  local st, K = S.state, S.K
-  local fr = stretch_frames(slide_segs(62))
-  local start, D = K.new_item_values(), S.DEFAULTS
-  local other_sep = 0.9
-  local old, old_splits = K.segment(fr, other_sep)
-  local data = { guid = "{a}", name = "{a}", notes = old, results = fr, item_len = 2, sample_rate = 44100 }
-  K.item_seed(data)
-  data.separation = other_sep
-  data.overrides.tolerance = D.tolerance + 5
-  data.key_idx = (start.key_idx % 12) + 1
-  local saved = { st.target_take_guid, st.results, st.notes, st.split_points, st.separation, st.key_idx,
-    st.scale_idx, reaper.time_precise, st.status.text }
-  reaper.time_precise = function() return 0 end
-  st.target_take_guid, st.session_takes["{a}"] = "{a}", data
-  st.results, st.notes, st.split_points, st.separation = fr, old, old_splits, other_sep
-  st.key_idx = data.key_idx
-  local ok, err = pcall(function()
-    K.reset_item_all()
-    eq(#rec.labels, 1, "one undo point")
-    eq(rec.labels[1], "Reset item to defaults", "undo label")
-    eq(st.status.text, "Item reset to the defaults.", "status")
-    eq(K.item_off_defaults(data), 0, "every value back")
-    eq(data.overrides.tolerance, D.tolerance, "Tolerance at its default")
-    eq(st.separation, D.separation, "bar Separation follows")
-    eq(data.key_idx, (start.key_idx % 12) + 1, "Key untouched")
-    eq(st.key_idx, data.key_idx, "bar Key untouched")
-    eq(st.notes ~= old, true, "re-split")
-    K.reset_item_all()
-    eq(#rec.labels, 1, "nothing differs: no undo point")
-  end)
-  st.target_take_guid, st.results, st.notes, st.split_points, st.separation, st.key_idx,
-    st.scale_idx, reaper.time_precise, st.status.text = table.unpack(saved, 1, 9)
-  if not ok then error(err, 0) end
-end) end)
-
-test("reset_item_all_asks_in_reset_words", function() with_write_stubs({}, function(rec)
+test("settings_grid_has_no_mode", function()
+  local n = 0
+  for _, row in ipairs(S.K.ITEM_DEFAULTS_GRID) do
+    for _, id in ipairs(row) do eq(id ~= "mode", true); n = n + 1 end
+  end
+  eq(n, 5, "Separation, Tighten, Tolerance, Strength, Slide In")
+end)
+test("resplit_asks_in_its_own_words", function() with_write_stubs({}, function(rec)
   local st, K = S.state, S.K
   local fr = stretch_frames(slide_segs(62))
   local start = K.new_item_values()
@@ -4089,16 +4095,10 @@ test("reset_item_all_asks_in_reset_words", function() with_write_stubs({}, funct
   st.target_take_guid, st.target_take_name, st.session_takes["{a}"] = "{a}", "Lead Vox", data
   st.results, st.notes, st.split_points, st.separation, st.confirm = fr, old, old_splits, other_sep, nil
   local ok, err = pcall(function()
-    K.reset_item_all()
-    local c = st.confirm
-    eq(c ~= nil and c.id, "resplit", "asks first")
-    eq(c.title, "Reset Lead Vox to the defaults?")
-    eq(c.confirm_label, "Reset")
-    eq(#rec.labels, 0, "nothing written yet")
-    -- a plain Separation re-split keeps its own words
-    st.confirm = nil
     K.resplit(start.separation)
+    eq(st.confirm ~= nil and st.confirm.id, "resplit", "asks first")
     eq(st.confirm.title, "Re-split Lead Vox?"); eq(st.confirm.confirm_label, "Re-Split")
+    eq(#rec.labels, 0, "nothing written yet")
   end)
   st.target_take_guid, st.target_take_name, st.results, st.notes, st.split_points, st.separation,
     st.confirm = table.unpack(saved, 1, 7)
@@ -4131,27 +4131,21 @@ end
 
 test("apply_plan_overwrites", function()
   local fr = frames(REARTIC_SEGS, HOP)
-  local a, b = apply_target("a", fr, 0.5, 12), apply_target("b", fr, 0.5, 20)
-  for _, e in ipairs({ a, b }) do e.data.notes[1].controls.tolerance = 30 end
-  local plan = S.K.apply_plan({ tolerance = 40 }, { a, b }, { "tolerance" }, false)
+  local a, b = apply_target("a", fr, 0.5, 12), apply_target("b", fr, 0.8, 20)
+  local plan = S.K.apply_plan({ separation = 0.3 }, { a, b }, { "separation" }, false)
   eq(#plan.items, 2, "both items")
-  eq(plan.items[1].set.tolerance, 40, "a set"); eq(plan.items[2].set.tolerance, 40, "b set")
-  eq(plan.items[1].clear_note_keys[1], "tolerance", "note keys cleared")
-  eq(plan.counts.items_lose, 2, "items_lose"); eq(plan.counts.notes_lose, 2, "notes_lose")
-  eq(plan.items[1].resplit, false, "no Separation: no re-split")
+  eq(plan.items[1].set.separation, 0.3, "a set"); eq(plan.items[2].set.separation, 0.3, "b set")
+  eq(#plan.items[1].clear_note_keys, 0, "no note values to clear any more"); eq(plan.counts.notes_lose, 0)
+  eq(plan.counts.items_lose, 1, "b's own Separation is replaced")
 end)
-
 test("apply_plan_keep", function()
   local fr = frames(REARTIC_SEGS, HOP)
-  local a, b = apply_target("a", fr, 0.5, 8), apply_target("b", fr, 0.5, 20)
-  for _, e in ipairs({ a, b }) do e.data.notes[1].controls.tolerance = 30 end
-  local plan = S.K.apply_plan({ tolerance = 40 }, { a, b }, { "tolerance" }, true)
-  eq(plan.items[1].set.tolerance, 40, "a was at the default (8): set")
-  eq(plan.items[2].set.tolerance, nil, "b differs from the default: the user's, kept")
-  eq(#plan.items[1].clear_note_keys, 0, "notes keep their own"); eq(plan.counts.notes_lose, 0)
-  eq(plan.counts.items_lose, 0, "a held the default: nothing of its own is lost"); eq(plan.changed, 1)
+  local a, b = apply_target("a", fr, 0.5, 8), apply_target("b", fr, 0.8, 20)
+  local plan = S.K.apply_plan({ separation = 0.3 }, { a, b }, { "separation" }, true)
+  eq(plan.items[1].set.separation, 0.3, "a was at the default (50%): set")
+  eq(plan.items[2].set.separation, nil, "b differs from the default: the user's, kept")
+  eq(plan.counts.items_lose, 0); eq(plan.changed, 1)
 end)
-
 test("apply_plan_keep_no_resplit", function()
   local fr = frames(REARTIC_SEGS, HOP)
   local function target()
@@ -4173,19 +4167,6 @@ test("apply_plan_skips_missing", function()
   local midi = apply_target("m", fr, 0.5, 8); midi.midi = true
   local plan = S.K.apply_plan({ tolerance = 40 }, { gone, midi }, { "tolerance" }, false)
   eq(#plan.items, 0, "no rows"); eq(plan.counts.skipped, 2, "counted")
-end)
-
-test("apply_plan_keep_is_against_the_default", function()
-  -- Keep: an item value that differs from the script's default is the user's; at the default it is taken
-  local fr = frames(REARTIC_SEGS, HOP)
-  local D = S.DEFAULTS
-  local at, own = apply_target("a", fr, 0.5, D.tolerance), apply_target("b", fr, 0.5, D.tolerance + 4)
-  at.data.overrides.tighten, own.data.overrides.tighten = D.tighten, 0.85
-  local plan = S.K.apply_plan({ tolerance = 40, tighten = 0.2 }, { at, own }, { "tolerance", "tighten" }, true)
-  eq(plan.items[1].set.tolerance, 40, "a at the default Tolerance: set"); eq(plan.items[1].set.tighten, 0.2)
-  eq(plan.items[2].set.tolerance, nil, "b's 12 cents: kept"); eq(plan.items[2].set.tighten, nil, "b's 85%: kept")
-  local over = S.K.apply_plan({ tolerance = 40 }, { own }, { "tolerance" }, false)
-  eq(over.items[1].set.tolerance, 40, "without Keep: set"); eq(over.counts.items_lose, 1, "b loses a value of its own")
 end)
 
 test("confirm_consequence_cached", function()
@@ -4354,19 +4335,19 @@ test("apply_run_one_undo_and_cancel", function() with_write_stubs({}, function(r
     st.session_takes["{a}"], st.session_takes["{b}"] = a.data, b.data
     st.session_order[#st.session_order + 1] = "{a}"; st.session_order[#st.session_order + 1] = "{b}"
     st.target_take_guid = "{open}"
-    local plan = K.apply_plan({ tolerance = 40 }, { a, b }, { "tolerance" }, false)
-    K.apply_run(plan, "Tolerance")
+    local plan = K.apply_plan({ key_idx = 7 }, { a, b }, { "key_idx" }, false)
+    K.apply_run(plan, "Key")
     eq(K.batch ~= nil, true, "runs as a batch")
     for _ = 1, 10 do if K.batch then K.analysis_tick() end end
     eq(K.batch, nil, "done"); eq(st.is_analyzing, false)
     eq(rec.begin, 1, "one undo block"); eq(#rec.labels, 1, "one undo point")
-    eq(rec.labels[1], "Apply Tolerance to 2 items")
-    eq(st.session_takes["{a}"].overrides.tolerance, 40, "a written"); eq(a.data.overrides.tolerance, 12, "old model untouched")
+    eq(rec.labels[1], "Apply Key to 2 items")
+    eq(st.session_takes["{a}"].key_idx, 7, "a written"); eq(a.data.key_idx, nil, "old model untouched")
     eq(st.status.text, "Applied to 2 items (Undo reverts them).")
     eq(ext, 0, "Apply writes no ExtState: one undo restores everything"); eq(saves, 0, "no setting saved")
     -- Cancel before the first item: nothing written
-    plan = K.apply_plan({ tolerance = 50 }, { a, b }, { "tolerance" }, false)
-    K.apply_run(plan, "Tolerance")
+    plan = K.apply_plan({ key_idx = 8 }, { a, b }, { "key_idx" }, false)
+    K.apply_run(plan, "Key")
     eq(K.cancel_analysis(), true)
     eq(#rec.labels, 1, "no new undo point"); eq(ext, 0, "still no ExtState")
     eq(st.status.text, "Apply cancelled. No item was changed.")
@@ -4395,7 +4376,7 @@ test("apply_keep_line_only_when_separation_is_given", function() with_write_stub
       end
       return false
     end
-    eq(keep_shown({ "tolerance" }), false, "Tolerance never splits again: no keep line")
+    eq(keep_shown({ "key_idx", "scale_idx" }), false, "Key never splits again: no keep line")
     eq(keep_shown({ "separation" }), true, "Separation: the keep line")
     eq(keep_shown(nil), true, "every value: the keep line")
   end)
@@ -4413,7 +4394,7 @@ test("apply_refuses_when_the_open_item_changed", function() with_write_stubs({},
     st.session_takes["{a}"], st.session_takes["{b}"] = a.data, b.data
     st.session_order[#st.session_order + 1] = "{a}"; st.session_order[#st.session_order + 1] = "{b}"
     st.target_take_guid, st.confirm = "{open}", nil
-    K.apply_open({ "tolerance" })
+    K.apply_open({ "separation" })
     local c = st.confirm
     eq(c ~= nil and c.id, "apply", "the confirm is open")
     eq(c.ticked["{a}"] and c.ticked["{b}"], true, "nothing selected: every row ticked")
@@ -4423,12 +4404,12 @@ test("apply_refuses_when_the_open_item_changed", function() with_write_stubs({},
     eq(st.session_takes["{a}"], a.data, "a untouched")
     eq(st.status.text, "The item changed meanwhile. Nothing was applied.")
     -- Defence in depth: a row for the open item is never run
-    local plan = K.apply_plan({ tolerance = 40 }, { a, b }, { "tolerance" }, false)
-    K.apply_run(plan, "Tolerance")
+    local plan = K.apply_plan({ key_idx = 7 }, { a, b }, { "key_idx" }, false)
+    K.apply_run(plan, "Key")
     for _ = 1, 10 do if K.batch then K.analysis_tick() end end
-    eq(rec.labels[1], "Apply Tolerance to 1 items", "only b")
+    eq(rec.labels[1], "Apply Key to 1 items", "only b")
     eq(st.session_takes["{a}"], a.data, "the open item is not written")
-    eq(st.session_takes["{b}"].overrides.tolerance, 40, "b written")
+    eq(st.session_takes["{b}"].key_idx, 7, "b written")
   end)
   st.target_take_guid, reaper.time_precise, st.is_analyzing, st.confirm = table.unpack(saved, 1, 4)
   K.batch = nil
@@ -4574,25 +4555,25 @@ test("apply_confirm_plans_with_the_rows_of_now", function() with_write_stubs({},
   local fr = frames(REARTIC_SEGS, HOP)
   local saved = { st.target_take_guid, st.confirm, K.apply_run }
   local ok, err = pcall(function()
-    local a, b = apply_target("a", fr, 0.5, 12), apply_target("b", fr, 0.5, 20)
+    local a, b = apply_target("a", fr, 0.2, 12), apply_target("b", fr, 0.2, 20)
     st.session_takes["{a}"], st.session_takes["{b}"] = a.data, b.data
     st.session_order[#st.session_order + 1] = "{a}"; st.session_order[#st.session_order + 1] = "{b}"
     st.target_take_guid, st.confirm = "{open}", nil
-    K.apply_open({ "tolerance" })
+    K.apply_open({ "separation" })
     local c = st.confirm
     st.confirm = nil
     eq(c.ticked["{a}"] and c.ticked["{b}"], true, "every row ticked")
     -- Cmd+Z in the arrange view while the confirm is up: a is gone, b's model is reloaded with another value
     reaper.GetMediaItemTakeByGUID = function(_, guid) if guid == "{a}" then return nil end return (guid:gsub("[{}]", "")) end
     K.drop_project_cache()
-    local b2 = apply_target("b", fr, 0.5, K.apply_source({ "tolerance" }).tolerance)
+    local b2 = apply_target("b", fr, K.apply_source({ "separation" }).separation, 20)
     st.session_takes["{b}"] = b2.data
     local ran = nil
     K.apply_run = function(plan) ran = plan end
     c.on_confirm(c.checked, c.ticked)
     eq(ran ~= nil, true, "Apply runs")
     eq(#ran.items, 1, "only b"); eq(ran.items[1].guid, "{b}")
-    eq(ran.items[1].set.tolerance, nil, "planned from b's reloaded model (it already holds the value given)")
+    eq(ran.items[1].set.separation, nil, "planned from b's reloaded model (it already holds the value given)")
   end)
   st.target_take_guid, st.confirm, K.apply_run = table.unpack(saved, 1, 3)
   if not ok then error(err, 0) end

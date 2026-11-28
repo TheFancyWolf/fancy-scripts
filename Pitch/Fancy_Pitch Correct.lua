@@ -966,24 +966,6 @@ K.item_off_defaults = function(data)
   return n
 end
 
---- The model part of "Reset Item to Defaults": every item value (K.ITEM_KEYS) becomes its default
---- (K.item_default, by data.guid); Key and Scale are not changed, and the notes keep their own values. A model change
---- only (K.reset_item_all writes it).
-K.item_reset_values = function(data)
-  if not data then return end
-  for _, key in ipairs(K.ITEM_KEYS) do
-    local d = K.item_default(key, data.guid)
-    if d ~= nil then
-      if key == "separation" then
-        data.separation = d
-      else
-        data.overrides = data.overrides or {}
-        data.overrides[key] = d
-      end
-    end
-  end
-end
-
 --- Resolve an effective value: the note's own, else (Separation only) the target item's, else its starting value
 --- (K.starting_value: the editing mode for Mode, the item's default for the others).
 local function get_effective(note, key)
@@ -5765,7 +5747,7 @@ end
 -- 4b. MODES
 -------------------------------------------------------------------------------
 -- Mode picks how a note is corrected: 0 Natural (K.natural_build), 1 Classic, 2 Hard. A note stores its own mode
--- (controls.correct_mode) or inherits the item's (take overrides); anything but 1 or 2 is Natural. Classic and Hard
+-- (controls.correct_mode, copied from the editing mode on its first edit: K.note_stamp); anything but 1 or 2 is Natural. Classic and Hard
 -- are built beside Natural, never inside it: K.natural_build is not edited for them (K.correction_build chooses).
 -------------------------------------------------------------------------------
 K.MODE = { GLIDE_S = 0.100, OUTLIER_ST = 3, STEP_S = 0.0005 }
@@ -12385,8 +12367,8 @@ K.INFO_SECTIONS = {
     { "Drag Left Zone", string.format("Tighten: steady the note, slow drift first; 100%% is a flat line (%s = fine)", K.MOD_LABEL),
       panel = { "Edit", 10, "Tighten · Tolerance", "Drag note side" } },
     { "Drag Right Zone", string.format("Tolerance: how far the note may stray from its centre untouched (%s = fine)", K.MOD_LABEL) },
-    { "Mode (top bar, note menu)", "Natural, Classic (the pitch jumps between scale notes; Tighten sets how fast) or Hard (one flat scale note)" },
-    { "Drag a value in the top bar", string.format("Changes the selected notes, or this item when nothing is selected (%s = fine)", K.MOD_LABEL) },
+    { "Mode (top bar, note menu)", "Natural, Classic (the pitch jumps between scale notes; Tighten sets how fast) or Hard (one flat scale note). With nothing selected: how your next edits are made" },
+    { "Drag a value in the top bar", string.format("Values edit the selected notes (%s+A for all; %s = fine)", K.MOD_LABEL, K.MOD_LABEL) },
     { "Shift + Drag Note", "Adjust Slide In", panel = { "Edit", 11, "Slide In", "Shift + Drag" } },
     { "Drag Note Edge", "Trim note start / end boundary", panel = { "Edit", 12, "Trim note", "Drag edge" } },
     { "Drag a pitch point", string.format("Bend the pitch at that moment (%s = fine)", K.MOD_LABEL), panel = { "Edit", 13, "Pitch point", "Drag dot" } },
@@ -14562,7 +14544,7 @@ K.CONFIRM_NO_UNDO = "This can't be undone."
 K.CONFIRM_LIST_LABEL = "Items"
 
 --- Settings > Item Value Defaults: the fields, two per row (label | field | label | field), by BAR_VALUE_BY_ID id.
-K.ITEM_DEFAULTS_GRID = { { "sep", "mode" }, { "tight", "tol" }, { "strength", "slide" } }
+K.ITEM_DEFAULTS_GRID = { { "sep", "tight" }, { "tol", "strength" }, { "slide" } }
 K.ITEM_DEFAULT_TIP = "Drag to change, %s-drag for fine steps. %s-click to type a value, double-click for the factory value."
 K.ITEM_DEFAULTS_DIFFER = { "%d value differs", "%d values differ" }
 -- The value of an Item Value Defaults field while its drag moves ({ key, v }, stored units): shown in the field,
@@ -16964,7 +16946,7 @@ end
 --- When other edited notes would lose their edits it asks first; Cancel puts Separation back. One undo point
 --- (K.RESPLIT_UNDO) holds the envelope and the stored notes; the view stays, the selection is cleared.
 --- Without analysed frames (or while analysing) only the value is stored: the next analysis uses it.
---- `opts` (optional), for a re-split that is part of a larger edit (K.reset_item_all): undo = the undo label in place
+--- `opts` (optional), for a re-split that is part of a larger edit: undo = the undo label in place
 --- of K.RESPLIT_UNDO; status = the status message in place of "Split into …"; title / confirm_label = the question's
 --- title and button in place of "Re-split <item>?" / "Re-Split"; on_cancel = called whenever nothing is split after
 --- all (Cancel, the item changed or is gone), after Separation is put back.
@@ -17038,57 +17020,6 @@ K.resplit = function(prev_separation, opts)
     end,
     on_cancel = put_back,
   })
-end
-
-K.RESET_ITEM_UNDO = "Reset item to defaults"
-K.RESET_ITEM_STATUS = "Item reset to the defaults."
-
---- The pill menu's "Reset Item to Defaults": the open item takes the script's default of every value
---- (DEFAULTS, K.item_reset_values; Key and Scale are not changed); its notes keep their own values. One undo point
---- (K.RESET_ITEM_UNDO). When
---- Separation differs and the analysed frames are in memory, the item is split again as part of it (K.resplit, which
---- asks first when edits would be lost; Cancel puts every value back). Nothing differs: nothing is written (UC1).
---- Returns true when the reset ran (or waits on the re-split's question).
-K.reset_item_all = function()
-  local guid = state.target_take_guid
-  local data = guid and state.session_takes[guid]
-  if not data or K.item_off_defaults(data) == 0 then return false end
-  local before = { separation = data.separation, key_idx = data.key_idx, scale_idx = data.scale_idx, overrides = {} }
-  for k, v in pairs(data.overrides or {}) do before.overrides[k] = v end
-  local had_overrides = data.overrides ~= nil
-
-  --- The bar's mirror of the item's Separation, Key and Scale, while it is still the open item
-  local function mirror()
-    if state.target_take_guid ~= guid or state.session_takes[guid] ~= data then return end
-    if data.separation ~= nil then state.separation = data.separation end
-    if data.key_idx ~= nil then state.key_idx = data.key_idx end
-    if data.scale_idx ~= nil then state.scale_idx = data.scale_idx end
-    state.scale_user = data.scale_user
-    update_scale_pitch_classes()
-  end
-
-  K.item_reset_values(data)
-  mirror()
-  local results = state.results
-  local resplit = K.value_changed(before.separation, data.separation) and before.separation ~= nil
-    and not state.is_analyzing and results ~= nil and #results >= 2
-  if resplit then
-    K.resplit(before.separation, {
-      undo = K.RESET_ITEM_UNDO,
-      status = K.RESET_ITEM_STATUS,
-      title = string.format("Reset %s to the defaults?", state.target_take_name or "this item"),
-      confirm_label = "Reset",
-      on_cancel = function()
-        -- Nothing was split: every value goes back to what it was
-        data.separation, data.key_idx, data.scale_idx = before.separation, before.key_idx, before.scale_idx
-        data.overrides = had_overrides and before.overrides or nil
-        mirror()
-      end,
-    })
-    return true
-  end
-  if apply_envelope_to_take(K.RESET_ITEM_UNDO) then set_status(K.RESET_ITEM_STATUS) end
-  return true
 end
 
 --- Separation `sep` with notes selected: split again only the stretch from the first selected note's start to the
@@ -17198,11 +17129,9 @@ end
 -- kind = "apply", so the window treats it as a batch: values and rows locked, progress on the "…" button, Cancel
 -- through K.cancel_analysis.
 
--- Every value Apply can give: the item values, then Key and Scale
-K.APPLY_ALL_KEYS = { "separation", "correct_mode", "tighten", "tolerance", "retune_speed", "slide_in", "key_idx",
-  "scale_idx" }
--- The keys a note can hold a value of its own for (every item value but Separation)
-K.APPLY_NOTE_KEYS = { correct_mode = true, tighten = true, tolerance = true, retune_speed = true, slide_in = true }
+-- Every value Apply can give: the item's Separation, Key and Scale (the correction values belong to notes, not items:
+-- docs/design/pitch-correct-selection-first.md)
+K.APPLY_ALL_KEYS = { "separation", "key_idx", "scale_idx" }
 
 --- The value of `key` the model `data` holds (Key and Scale included), or nil.
 K.apply_item_get = function(data, key)
@@ -17353,11 +17282,6 @@ K.apply_plan = function(src, entries, keys, keep)
             end
           end
         end
-        if not keep and K.APPLY_NOTE_KEYS[key] then
-          for _, n in ipairs(notes) do
-            if n.controls and n.controls[key] ~= nil then row.clear_note_keys[#row.clear_note_keys + 1] = key break end
-          end
-        end
         -- The user set goes with the scale: the source's, or none (false: the target's is removed)
         if key == "scale_idx" and not K.scale_user_same(src.scale_user, data.scale_user) then
           row.set.scale_user = src.scale_user or false
@@ -17401,17 +17325,14 @@ end
 K.apply_item_model = function(data, row)
   local new = {}
   for k, v in pairs(data) do new[k] = v end
-  new.overrides = {}
-  for k, v in pairs(data.overrides or {}) do new.overrides[k] = v end
+  new.overrides = nil
   for key, v in pairs(row.set) do
     if key == "scale_user" then
       new.scale_user = v or nil
       new.key_from_track, new.key_source = nil, nil
-    elseif key == "separation" or key == "key_idx" or key == "scale_idx" then
+    else
       new[key] = v
       if key ~= "separation" then new.key_from_track, new.key_source = nil, nil end   -- a key given, not found
-    else
-      new.overrides[key] = v
     end
   end
   local notes = {}
@@ -18507,7 +18428,7 @@ do
   end
 
   --- The bar's write path: give the `sel_n` notes of `sel_notes` their own value `v` of `key` (stored units; 0 is a
-  --- value of its own), or, with none, this item (data.overrides, Separation data.separation and state.separation;
+  --- value of its own), or, with none, Mode's editing mode or this item's Separation (data.separation and state.separation;
   --- an item not analysed yet keeps its Separation in state.separation, and its first analysis stores it). A model
   --- change only: the caller writes the envelope (one undo point). Never another item, never ExtState.
   K.bar_write = function(key, v, sel_notes, sel_n)
@@ -18580,9 +18501,12 @@ do
     if reaper.ImGui_Shortcut(bctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(bctx) end
     local reset = K.menu_entry(bctx, ((sel_n > 0) and BAR_MENU_RESET_NOTES or BAR_MENU_RESET_ITEM) .. "###menu_reset",
       reset_reason)
-    K.apply_menu_item(bctx, BAR_MENU_APPLY, { key })
-    reaper.ImGui_Separator(bctx)
-    K.default_menu_items(bctx, { key })
+    -- Only Separation is applied to other items; Mode is not a default (the editing mode decides it)
+    if key == "separation" then K.apply_menu_item(bctx, BAR_MENU_APPLY, { key }) end
+    if key ~= "correct_mode" then
+      reaper.ImGui_Separator(bctx)
+      K.default_menu_items(bctx, { key })
+    end
     reaper.ImGui_EndPopup(bctx)
     return reset
   end
@@ -18613,7 +18537,7 @@ do
 
   -- The Apply confirm's copy (docs/design/pitch-correct-value-levels.md, Copy deck)
   local APPLY_COPY = {
-    title_all = "Apply this item's values to other items?",
+    title_all = "Apply this item's Key, Scale and Separation to other items?",
     title_one = "Apply %s to other items?",
     caption = "Apply to:",
     tick_all = "All",
@@ -18621,7 +18545,7 @@ do
     tick_some = "Tick at least one item",
     none_tickable = "No item here can be changed",
     check = "Keep changes already made to items and notes",
-    consequence = "%d items lose their own values, %d notes lose theirs, %d items change key, %d are split again (%d edited notes in them are lost).",
+    consequence = "%d items lose their own Separation, %d items change key, %d are split again (%d edited notes in them are lost).",
     keep = "%d items with edited notes are not split again.",
     keep_key = "Key and Scale are still applied.",
     confirm = "Apply (%d)",
@@ -18669,7 +18593,9 @@ do
     track_same = "Already the track default",
     track_none = "No track default",
     no_track = "The item has no track",
-    sys_title_all = "Make this item's values your System Default?",
+    sys_title_all = "Make these values your System Default?",
+    skipped = "Skipped (the selected notes differ): %s",
+    differ = "The selected notes differ on every value",
     sys_title_one = "Make %s your System Default?",
     sys_body = "New analyses on tracks without a Track Default start with: %s.",
     sys_keep = "Items already analyzed keep their values. Restore Factory Defaults in Settings brings back the factory values.",
@@ -18685,11 +18611,43 @@ do
   -- The value keys a default holds (Key and Scale never)
   local DEFAULT_ALL_KEYS = K.ITEM_KEYS
 
-  --- This item's value of each of `keys` (K.apply_source), nil when no analysed item is open.
+  --- The values "Set as … Default" saves for `keys`: Separation from the open item; each correction value from the
+  --- `sel_n` selected notes (`sel_notes`) when every one of them shows the same value (the bar's format), else its key
+  --- is listed in `skipped`; with nothing selected the correction values are left out (not skipped). Returns
+  --- values ({ [key] = number }), skipped ({ key, ... }).
+  K.default_source_notes = function(keys, sel_notes, sel_n)
+    local values, skipped = {}, {}
+    for _, key in ipairs(keys) do
+      if key == "separation" then
+        local data = state.target_take_guid and state.session_takes[state.target_take_guid]
+        values.separation = (data and data.separation) or state.separation
+      elseif sel_n > 0 then
+        local spec = nil
+        for _, sp in ipairs(BAR_VALUES) do if sp.key == key then spec = sp break end end
+        local function shown(v)
+          v = tonumber(v) or 0
+          return spec and string.format(spec.num, v * spec.scale) or tostring(v)
+        end
+        local first, same = get_effective(sel_notes[1], key), true
+        for i = 2, sel_n do
+          if shown(get_effective(sel_notes[i], key)) ~= shown(first) then same = false break end
+        end
+        if same then values[key] = first else skipped[#skipped + 1] = key end
+      end
+    end
+    return values, skipped
+  end
+
+  --- What "Set as … Default" for `keys` saves now (K.default_source_notes over the bar's selection): values, the
+  --- keys it saves (in order), skipped. nil when no analysed item is open.
   local function default_source(keys)
     local guid = state.target_take_guid
     if not (guid and state.session_takes[guid]) then return nil end
-    return K.apply_source(keys)
+    local sel_notes, sel_n = bar_sel_notes()
+    local values, skipped = K.default_source_notes(keys, sel_notes, sel_n)
+    local saved = {}
+    for _, key in ipairs(keys) do if values[key] ~= nil then saved[#saved + 1] = key end end
+    return values, saved, skipped
   end
 
   --- The track of the open item and its name ("this track" when it has none).
@@ -18704,8 +18662,10 @@ do
   --- "system" or "track".
   K.default_reason = function(keys, level)
     if state.is_analyzing or K.batch then return BAR_REASON_ANALYZING end
-    local src = default_source(keys)
+    local src, saved, skipped = default_source(keys)
     if not src then return BAR_REASON_NOT_ANALYZED end
+    if #saved == 0 then return (#skipped > 0) and DEFAULT_COPY.differ or BAR_REASON_SELECT end
+    keys = saved
     local have
     if level == "track" then
       local track = default_track()
@@ -18723,8 +18683,9 @@ do
   --- The System Default confirm for `keys` (nil: every value): names what new analyses start with, and what it was.
   K.sys_default_request = function(keys)
     keys = keys or DEFAULT_ALL_KEYS
-    local src = default_source(keys)
-    if not src then return nil end
+    local src, saved, skipped = default_source(keys)
+    if not src or #saved == 0 then return nil end
+    keys = saved
     local parts = {}
     for _, key in ipairs(keys) do
       local old = { [key] = K.sys_defaults[key] or DEFAULTS[key] }
@@ -18734,9 +18695,16 @@ do
     local line = table.concat(parts, ", ")
     local title = (#keys == 1) and string.format(DEFAULT_COPY.sys_title_one, K.apply_values_line(src, keys))
       or DEFAULT_COPY.sys_title_all
+    local body = { string.format(DEFAULT_COPY.sys_body, line) }
+    if #skipped > 0 then
+      local names = {}
+      for i, key in ipairs(skipped) do names[i] = APPLY_LABEL[key] or PARAM_LABELS[key] or key end
+      body[#body + 1] = string.format(DEFAULT_COPY.skipped, table.concat(names, ", "))
+    end
+    body[#body + 1] = DEFAULT_COPY.sys_keep
     return {
       title = title,
-      body_lines = { string.format(DEFAULT_COPY.sys_body, line), DEFAULT_COPY.sys_keep },
+      body_lines = body,
       confirm_label = DEFAULT_COPY.sys_confirm,
       fit = true,
       safe = true,   -- nothing the user made is lost (items keep their values)
@@ -18761,7 +18729,8 @@ do
   K.set_track_default = function(keys)
     keys = keys or DEFAULT_ALL_KEYS
     if K.default_reason(keys, "track") then return false end
-    local src = default_source(keys)
+    local src, saved = default_source(keys)
+    keys = saved
     local track, name = default_track()
     local t = {}
     for k, v in pairs(K.track_defaults(track)) do t[k] = v end
@@ -18851,7 +18820,7 @@ do
         local c = plan.counts
         local lines = {}
         if n_ticked > 0 then
-          lines[1] = string.format(APPLY_COPY.consequence, c.items_lose, c.notes_lose, c.key_change, c.resplit, c.lost)
+          lines[1] = string.format(APPLY_COPY.consequence, c.items_lose, c.key_change, c.resplit, c.lost)
           if checked and gives_sep then lines[#lines + 1] = string.format(APPLY_COPY.keep, c.not_resplit) end
           if checked and gives_key then lines[#lines + 1] = APPLY_COPY.keep_key end
         end
