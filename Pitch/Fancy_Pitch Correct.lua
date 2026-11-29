@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.41.0
+-- @version 2.41.1
 -- @changelog
---   Find Range and Key Again now replaces a key you picked by hand. The item you asked from takes the key it finds (its Classic and Hard notes follow, in the same undo point), and so do items on the track not analyzed yet. Other analyzed items keep their keys.
+--   Fixed: while dragging a value on a note (Tolerance, Tighten, Strength...), its shading no longer blinks out when the pointer passes back over the height where the drag began, and the value keeps following the pointer there.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -10052,7 +10052,8 @@ local function draw_graph(draw_ctx, w, h)
       and reaper.ImGui_MouseCursor_ResizeNS() or reaper.ImGui_MouseCursor_Hand())
     local delta_y = state.drag.start_mouse_y - my -- up = positive
 
-    if math.abs(delta_y) > 2 then -- dead zone: click vs. drag
+    -- Dead zone (click vs. drag) only until the drag starts: back near the press point it must keep going
+    if state.drag.dirty or math.abs(delta_y) > 2 then
       state.drag.dirty = true
       state.drag.pending_single_select = nil -- drag occurred, cancel single-select collapse
 

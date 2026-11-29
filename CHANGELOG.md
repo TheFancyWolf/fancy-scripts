@@ -4,6 +4,8 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.41.1 (`Pitch/Fancy_Pitch Correct.lua`)**: a value dragged on a note keeps its shading. The Tolerance band (and Strength's outline, Slide In's spans) no longer disappears mid-drag when the pointer comes back near the height where you pressed, and the value keeps following the pointer there instead of freezing.
+
 - **Fancy Pitch Correct v2.41.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Find Range and Key Again replaces a key picked by hand.
   - **The item you asked from** takes the key it finds, also when you had picked a key for it. On an analysed item its Classic and Hard notes follow the new key, all in the same undo point as the track's new range and key.
   - **Items not analysed yet** on that track drop a key picked for them and follow the track's new key.
