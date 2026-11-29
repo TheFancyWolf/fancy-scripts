@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pitch Correct header: labelling Key, Scale and Range (round 8)</title>
+<style>
+  :root {
+    --bg: #181818; --frame: #2a2a2a; --text: #dcdcdc; --dim: #a0a0a0; --faint: #8a8a8a; --hair: #3a3a3a;
+    --blue: #46b9fe; --violet: #a990f5; --yellow: #fec13a; --cyan: #3fe0e8;
+    --badge: #3aa57a; --badge-text: #0d1f17; --canvas: #1e1e1e; --popup: #2e2e2e; --hover: #3a3a3a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 32px 60px; background: #101010; color: var(--text);
+    font: 13px/1.45 -apple-system, "Fira Sans", system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .lede { color: var(--dim); margin: 0 0 18px; max-width: 1100px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 34px 0 4px; }
+  h2 b { color: var(--text); }
+  .tag { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 8px; background: #2d4a2d; color: #9fe0a0;
+    margin-left: 6px; text-transform: none; letter-spacing: 0; vertical-align: 1px; }
+  .tag.warn { background: #4a3d22; color: #f0cf8a; }
+  .note { color: var(--dim); max-width: 1100px; margin: 4px 0 8px; }
+  .note b { color: var(--text); font-weight: 600; }
+  ul.pc { margin: 6px 0 0; padding-left: 18px; color: var(--dim); max-width: 1100px; }
+  ul.pc li b { color: var(--text); }
+
+  .bar { display: flex; align-items: center; height: 36px; background: var(--bg); border-top: 1px solid #000;
+    border-bottom: 1px solid #000; width: 1500px; font-size: 13px; padding: 0 8px; position: relative; }
+  .bar.tall { height: 42px; }
+  .s { width: 4px; flex: none; } .m { width: 8px; flex: none; } .xl { width: 28px; flex: none; } .spring { flex: 1; }
+  .ctl { height: 22px; display: inline-flex; align-items: center; padding: 0 8px; background: var(--frame);
+    border-radius: 2px; white-space: nowrap; flex: none; color: var(--text); font-size: 12px; }
+  .ctl.mode { padding-right: 4px; gap: 10px; }
+  .meter { position: relative; overflow: hidden; justify-content: center; }
+  .icon { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--dim); }
+  .brand { width: 22px; height: 22px; border-radius: 5px; background: #1c1c1c; border: 1px solid #3a3a3a; flex: none; }
+  .badge { background: var(--badge); color: var(--badge-text); width: 128px; }
+  .title { display: inline-flex; align-items: center; flex: none; outline: 1px dashed transparent; }
+  .show-w .title { outline-color: #555; }
+  .crumb { display: inline-flex; align-items: center; height: 22px; padding: 0 6px; border-radius: 2px; flex: none;
+    white-space: nowrap; color: var(--text); }
+  .crumb:hover { background: var(--hover); }
+  .crumb .c { font-size: 8px; color: var(--dim); margin-left: 6px; }
+  .crumb.fixed { justify-content: space-between; }
+  .lbl { color: var(--faint); margin-right: 5px; }
+  .sep { color: #5a5a5a; margin: 0 4px; }
+  .ico { color: var(--faint); margin-right: 5px; display: inline-flex; }
+  .stack { display: inline-flex; flex-direction: column; justify-content: center; height: 34px; padding: 0 6px;
+    border-radius: 2px; flex: none; }
+  .stack:hover { background: var(--hover); }
+  .stack .cap { font-size: 10px; line-height: 11px; color: var(--faint); letter-spacing: .04em; }
+  .stack .val { line-height: 17px; white-space: nowrap; }
+  .stack .val .c { font-size: 8px; color: var(--dim); margin-left: 6px; }
+  .wlabel { position: absolute; right: 8px; bottom: -18px; font-size: 11px; color: var(--faint); }
+  .wrap { padding: 2px 0 20px; }
+
+  .canvas { width: 1500px; height: 70px; background: var(--canvas); border-bottom: 1px solid #000; position: relative; }
+  .pill { position: absolute; left: 8px; bottom: 6px; font-size: 11px; background: var(--blue); color: #001b2c;
+    padding: 0 6px; border-radius: 2px; }
+
+  .popup { position: absolute; background: var(--popup); border: 1px solid #444; border-radius: 4px; padding: 6px 0;
+    box-shadow: 0 6px 18px rgba(0,0,0,.5); font-size: 13px; z-index: 5; }
+  .popup .h { color: var(--faint); font-size: 11px; padding: 2px 12px 4px; }
+  .popup .r { padding: 2px 12px; display: flex; justify-content: space-between; gap: 22px; white-space: nowrap; }
+  .popup .r.on { background: #3b3366; }
+  .popup .r .d { color: var(--dim); }
+  .popup hr { border: 0; border-top: 1px solid #444; margin: 5px 0; }
+  .cols { display: flex; }
+  .cols > div + div { border-left: 1px solid #444; }
+  .keys { display: grid; grid-template-columns: repeat(4, 40px); gap: 2px; padding: 2px 10px; }
+  .keys span { text-align: center; padding: 2px 0; border-radius: 2px; }
+  .keys span.on { background: #3b3366; }
+
+  .narrow { width: 300px; background: var(--bg); border: 1px solid #000; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+  .narrow .row { display: flex; align-items: center; }
+  table.cmp { border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+  table.cmp td, table.cmp th { border: 1px solid #333; padding: 4px 10px; text-align: left; }
+  table.cmp th { color: var(--dim); font-weight: 500; }
+</style>
+</head>
+<body>
+<h1>Header labels: Key, Scale and Range, round 8</h1>
+<p class="lede">Goal: say what "A#", "Major" and "A#3–D4" are without making the bar taller or pushing the centred values.
+The dashed outline around each title group shows its width; the number under each bar is that width, measured live
+in this page. Hover a title item to see its hover face. The values on the right are unchanged in every option.</p>
+<label style="color:var(--dim)"><input type="checkbox" id="showw" checked> show title widths</label>
+
+<!-- ============================== TODAY ============================== -->
+<h2><b>0 · Today</b> (v2.39.0)</h2>
+<p class="note">Three fixed-width slots. "Major" sits in a slot wide enough for "Minor Pentatonic", so most of the
+width is empty space; nothing says that A#3–D4 is the singer's range.</p>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="crumb fixed" style="width:52px">A#<span class="c">▼</span></span><span class="s"></span>
+    <span class="crumb fixed" style="width:150px">Major<span class="c">▼</span></span><span class="s"></span>
+    <span class="crumb fixed" style="width:96px">A#3–D4<span class="c">▼</span></span>
+  </span>
+  <span class="spring"></span>
+  <span class="values"></span>
+  <span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div></div>
+
+<!-- ============================== A ============================== -->
+<h2><b>A · Inline dim word</b> before each value</h2>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="crumb"><span class="lbl">Key</span>A#<span class="c">▼</span></span><span class="s"></span>
+    <span class="crumb"><span class="lbl">Scale</span>Major<span class="c">▼</span></span><span class="s"></span>
+    <span class="crumb"><span class="lbl">Range</span>A#3–D4<span class="c">▼</span></span>
+  </span>
+  <span class="spring"></span><span class="values"></span><span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div></div>
+<ul class="pc">
+  <li><b>+</b> Clearest. Labels hug their own value (Proximity), regular font, same height.</li>
+  <li><b>−</b> Widest if the slots stay fixed; to fit, Scale must size to its current name, so changing scale moves Range (EP5 says no).</li>
+</ul>
+
+<!-- ============================== B ============================== -->
+<h2><b>B · Key and Scale read as one name, one word for Range</b><span class="tag">recommended</span></h2>
+<p class="note">Musicians read "A# Major" as a key without any label, so Key and Scale merge into one dropdown
+(one popup with the keys on the left and the scales on the right). Only the range is ambiguous, so only it gets a word.</p>
+<div class="wrap" style="position:relative"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="crumb" id="b-key">A# Major<span class="c">▼</span></span><span class="sep">·</span>
+    <span class="crumb"><span class="lbl">Range</span>A#3–D4<span class="c">▼</span></span>
+  </span>
+  <span class="spring"></span><span class="values"></span><span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div>
+<div class="canvas" style="height:250px">
+  <div class="popup" style="left:170px; top:4px">
+    <div class="cols">
+      <div>
+        <div class="h">Key</div>
+        <div class="keys">
+          <span>C</span><span>C#</span><span>D</span><span>D#</span>
+          <span>E</span><span>F</span><span>F#</span><span>G</span>
+          <span>G#</span><span>A</span><span class="on">A#</span><span>B</span>
+        </div>
+        <hr>
+        <div class="r">Find Range and Key Again</div>
+        <div class="r">Apply Key and Scale to Other Items…</div>
+      </div>
+      <div>
+        <div class="h">Scale</div>
+        <div class="r on">Major</div><div class="r">Natural Minor</div><div class="r">Dorian</div>
+        <div class="r">Pentatonic</div><div class="r">Minor Pentatonic</div><div class="r">Chromatic</div>
+        <div class="r d">… Phrygian, Lydian, Mixolydian, Locrian, User</div>
+      </div>
+    </div>
+  </div>
+  <span class="pill">1 note selected</span>
+</div></div>
+<ul class="pc">
+  <li><b>+</b> Narrower than today, even with the label. Reads like the musician says it ("A sharp major").</li>
+  <li><b>+</b> One click shows key and scale together; picking either keeps the popup open so both can be set at once.</li>
+  <li><b>−</b> Needs a new two-column popup (not a stock combo). The slot is fixed to the longest pair ("C# Minor Pentatonic"), so it still has some empty room after short names.</li>
+</ul>
+
+<!-- ============================== B2 ============================== -->
+<h2><b>B2 · Same, with "Voice" instead of "Range"</b></h2>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="crumb">A# Major<span class="c">▼</span></span><span class="sep">·</span>
+    <span class="crumb"><span class="lbl">Voice</span>A#3–D4<span class="c">▼</span></span>
+  </span>
+  <span class="spring"></span><span class="values"></span><span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div></div>
+<p class="note">Wording choice only: "Range" matches the list's own header ("Vocal range for analysis") and the Analyze
+form; "Voice" is shorter to read and matches its entries (Soprano, Alto…). Other candidates: "Vocal", "Sung".</p>
+
+<!-- ============================== C ============================== -->
+<h2><b>C · Tiny caption above each value</b><span class="tag warn">+6 px height</span></h2>
+<div class="wrap"><div class="bar tall">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="stack" style="width:52px"><span class="cap">KEY</span><span class="val">A#<span class="c">▼</span></span></span><span class="s"></span>
+    <span class="stack" style="width:132px"><span class="cap">SCALE</span><span class="val">Major<span class="c">▼</span></span></span><span class="s"></span>
+    <span class="stack" style="width:84px"><span class="cap">RANGE</span><span class="val">A#3–D4<span class="c">▼</span></span></span>
+  </span>
+  <span class="spring"></span><span class="values"></span><span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div></div>
+<ul class="pc">
+  <li><b>+</b> Labels cost no width at all; it looks like a plugin's display panel.</li>
+  <li><b>−</b> The bar grows about 6 px (every row of the canvas pays for it), and a 10–11 px caption is hard to reach 4.5:1 and still look quiet (HC1). The title would no longer sit on the values' baseline.</li>
+</ul>
+
+<!-- ============================== D ============================== -->
+<h2><b>D · Icons instead of words</b></h2>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge">07_LeadVox copy</span><span class="m"></span>
+  <span class="title">
+    <span class="crumb"><span class="ico">♪</span>A# Major<span class="c">▼</span></span><span class="s"></span>
+    <span class="crumb"><span class="ico">↕</span>A#3–D4<span class="c">▼</span></span>
+  </span>
+  <span class="spring"></span><span class="values"></span><span class="spring"></span>
+  <span class="icon">⋯</span><span class="s"></span><span class="icon">▣</span><span class="m"></span><span class="icon">✕</span>
+  <span class="wlabel"></span>
+</div></div>
+<ul class="pc">
+  <li><b>+</b> Smallest.</li>
+  <li><b>−</b> An icon alone is read differently by everyone ("icons always come with text"); ↕ could mean zoom or scroll. It only works with the tooltip, which a first-time user may never hover.</li>
+</ul>
+
+<!-- ============================== E ============================== -->
+<h2><b>E · Show the range on the canvas</b> (adds to B, does not replace a label)</h2>
+<p class="note">Shade the note names on the canvas's left ruler between the range's notes (A#3 to D4) in a faint tint, and
+dim the out-of-scale names. Then "A#3–D4" in the bar points at something you can see. Hovering Range could brighten the band.</p>
+<div style="display:flex; gap:0; width:340px; border:1px solid #000">
+  <div style="width:42px; background:#151515; font-size:11px; color:var(--dim)">
+    <div style="padding:3px 6px">F4</div><div style="padding:3px 6px; color:#666">E4</div>
+    <div style="padding:3px 6px">D#4</div>
+    <div style="padding:3px 6px; background:rgba(70,185,254,.16); border-top:1px solid rgba(70,185,254,.5)">D4</div>
+    <div style="padding:3px 6px; background:rgba(70,185,254,.16)">C#4</div>
+    <div style="padding:3px 6px; background:rgba(70,185,254,.16)">C4</div>
+    <div style="padding:3px 6px; background:rgba(70,185,254,.16)">B3</div>
+    <div style="padding:3px 6px; background:rgba(70,185,254,.16); border-bottom:1px solid rgba(70,185,254,.5)">A#3</div>
+    <div style="padding:3px 6px">A3</div><div style="padding:3px 6px; color:#666">G#3</div>
+  </div>
+  <div style="flex:1; background:var(--canvas)"></div>
+</div>
+
+<!-- ============================== Narrow ============================== -->
+<h2><b>Narrow docker</b> (~300 px), option B</h2>
+<div class="narrow">
+  <div class="row"><span class="brand"></span><span class="m"></span><span class="ctl badge" style="width:150px">07_LeadVox copy</span>
+    <span class="spring"></span><span class="icon">⋯</span><span class="icon">▣</span><span class="icon">✕</span></div>
+  <div class="row"><span class="crumb">A# Major<span class="c">▼</span></span><span class="sep">·</span>
+    <span class="crumb"><span class="lbl">Range</span>A#3–D4<span class="c">▼</span></span></div>
+</div>
+<p class="note">The title still fits one row at the narrowest plan, where today it already wraps to its own row.</p>
+
+<h2><b>Title widths</b></h2>
+<p class="note">A, B, B2 and D are measured at their current text. With a fixed slot (so another scale never moves
+anything), B grows to about 250 px, sized for "C# Minor Pentatonic": still narrower than today.</p>
+<table class="cmp" id="cmp"><tr><th>Option</th><th>Title width (px)</th><th>vs today</th><th>Height</th></tr></table>
+
+<script>
+  // Fill every bar's value group with the same values, so only the title changes between options
+  const VALUES = `
+    <span class="ctl mode">Natural<span style="font-size:8px;color:var(--dim)">▼</span></span><span class="s"></span>
+    <span class="ctl meter" style="width:120px">Tighten 0%</span><span class="s"></span>
+    <span class="ctl meter" style="width:120px;background:linear-gradient(90deg,var(--yellow) 8%,var(--frame) 8%)">Tolerance 8¢</span><span class="s"></span>
+    <span class="ctl meter" style="width:120px;background:var(--violet);color:#1a1030">Strength 100%</span><span class="s"></span>
+    <span class="ctl meter" style="width:120px">Slide In 0%</span>`;
+  document.querySelectorAll('.values').forEach(v => { v.outerHTML = VALUES; });
+  const rows = [];
+  const today = document.querySelector('.bar .title').getBoundingClientRect().width;
+  document.querySelectorAll('h2').forEach(h => {
+    const wrap = h.nextElementSibling && (h.nextElementSibling.classList.contains('wrap') ? h.nextElementSibling
+      : h.nextElementSibling.nextElementSibling);
+    const bar = wrap && wrap.querySelector && wrap.querySelector('.bar');
+    if (!bar) return;
+    const t = bar.querySelector('.title');
+    const w = Math.round(t.getBoundingClientRect().width);
+    bar.querySelector('.wlabel').textContent = 'title ' + w + ' px';
+    rows.push([h.querySelector('b').textContent, w, w - Math.round(today), bar.classList.contains('tall') ? '+6 px' : 'same']);
+  });
+  const cmp = document.getElementById('cmp');
+  rows.forEach(r => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${r[0]}</td><td>${r[1]}</td><td>${r[2] > 0 ? '+' : ''}${r[2]}</td><td>${r[3]}</td>`;
+    cmp.appendChild(tr);
+  });
+  const cb = document.getElementById('showw');
+  const sync = () => document.body.classList.toggle('show-w', cb.checked);
+  cb.addEventListener('change', sync); sync();
+</script>
+</body>
+</html>

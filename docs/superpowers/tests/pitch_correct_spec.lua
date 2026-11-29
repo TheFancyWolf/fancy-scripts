@@ -4168,9 +4168,10 @@ end)
 
 -- The Values group in three named groups, and the pill menu's reset (task 5) ------------------------------------
 test("hdr_plan_widths_ordered", function()
-  local saved = { reaper.ImGui_CalcTextSize, reaper.ImGui_GetFrameHeight }
+  local saved = { reaper.ImGui_CalcTextSize, reaper.ImGui_GetFrameHeight, reaper.ImGui_GetFontSize }
   reaper.ImGui_CalcTextSize = function(_, text) return #text * 7, 13 end
   reaper.ImGui_GetFrameHeight = function() return 20 end
+  reaper.ImGui_GetFontSize = function() return 13 end   -- the title's carets (Theme.frameless_combo_w)
   local ok, err = pcall(function()
     local s = S.measure_header_static()
     local plans = S.K.HDR_PLANS
@@ -4188,7 +4189,7 @@ test("hdr_plan_widths_ordered", function()
       for _, row in ipairs(plan.rows) do
         for _, id in ipairs(row) do ids[#ids + 1] = id end
       end
-      eq(table.concat(ids, ","), "brand,badge,key,scale,range,mode,tight,tol,strength,slide", "plan " .. pi .. " units")
+      eq(table.concat(ids, ","), "brand,badge,keyscale,range,mode,tight,tol,strength,slide", "plan " .. pi .. " units")
       eq(plan.captions, nil, "plan " .. pi .. " has no captions")
     end
     eq(#plans[1].rows, 1, "one row"); eq(#plans[2].rows, 2, "title row + values row"); eq(#plans[3].rows, 5, "narrow")
@@ -4204,7 +4205,7 @@ test("hdr_plan_widths_ordered", function()
     if not ok2 then error(err2, 0) end
     eq(pushes, 0, "fonts pushed while measuring the values")
   end)
-  reaper.ImGui_CalcTextSize, reaper.ImGui_GetFrameHeight = saved[1], saved[2]
+  reaper.ImGui_CalcTextSize, reaper.ImGui_GetFrameHeight, reaper.ImGui_GetFontSize = saved[1], saved[2], saved[3]
   if not ok then error(err, 0) end
 end)
 
@@ -9210,7 +9211,7 @@ local function key_named(name) return index_of(S.COMBO_LABELS.keys, name) end
 local function scale_named(name) return index_of(S.COMBO_LABELS.scales, name) end
 local DASH = "\xE2\x80\x93"
 
--- The Key and Scale previews of the bar as it stands (what hdr_draw_key / hdr_draw_scale show)
+-- The Key and Scale previews of the bar as it stands (what hdr_draw_keyscale shows)
 local function bar_previews()
   local st = S.state
   local scale = S.SCALE_DEFINITIONS[st.scale_idx]
@@ -9472,8 +9473,8 @@ end)
 
 local MODE_NAMES = { "Major", "Natural Minor", "Dorian", "Pentatonic", "Minor Pentatonic", "Chromatic",
   "Phrygian", "Lydian", "Mixolydian", "Locrian" }
-local DISPLAY_NAMES = { "Major", "Natural Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Locrian",
-  "Pentatonic", "Minor Pentatonic", "Chromatic" }
+local DISPLAY_NAMES = { "Chromatic", "Major", "Natural Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian",
+  "Locrian", "Pentatonic", "Minor Pentatonic" }
 
 -- The pitch-class set { [0..11] = true } of the note names `names` (sharps, as SCALE_KEYS displays them)
 local function pcs_of(names)
@@ -9581,7 +9582,7 @@ test("picking_a_mode_through_the_display_order", function() with_pending(functio
   local ok, err = pcall(with_track_record, nil, function()
     st.target_take_guid, st.session_takes["{pm}"] = "{pm}", nil
     st.key_idx, st.scale_idx = key_named("D"), CHROMATIC
-    K.scale_pick(4)   -- the 4th row of the Scale list
+    K.scale_pick(5)   -- the 5th row of the Scale list (Chromatic is first)
     eq(st.scale_idx, phrygian, "the bar holds Phrygian's stored index")
     eq(K.pending_key["{pm}"].scale_idx, phrygian, "remembered for the item as the stored index")
     same_pcs(st.scale_pc_set, K.scale_pcs(key_named("D"), phrygian), "the canvas marks D Phrygian")

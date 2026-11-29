@@ -81,7 +81,7 @@
 --   Pass via opts.preset: Theme.icon_btn(ctx, id, fn, {preset = L.icon_sm})
 --
 -- ICONS -- Theme.icons.<name>(dl, cx, cy, half_size, color), vector shapes for the draw list:
---   play pause close plus info tri_down tri_up tri_left tri_right slider gear check dot ring power panel_right
+--   play pause close plus info caret tri_down tri_up tri_left tri_right slider gear check dot ring power panel_right
 --   snap quantize split merge (note editing: a note is a rounded bar, the edit cursor a triangle with a line)
 --
 -- FONTS -- Theme.font_sizes: small=11 default=13 medium=14 large=16 header=18  (Fira Sans, bundled in _lib/fonts/)
@@ -1652,6 +1652,25 @@ function Theme.icons.power(dl, cx, cy, hs, col)
   reaper.ImGui_DrawList_AddLine(dl, cx, cy - hs, cx, cy - r * 0.15, col, th)
 end
 
+--- The caret every dropdown and fold arrow uses (one size across the design system): a triangle `w` wide and w/2
+--- deep (Theme.caret_w, always even), pointing down (dir nil or "down") or right ("right": a folded section, the same
+--- triangle turned). cx, cy: its centre. Drawn as whole-pixel rows (a 45-degree staircase) rather than an
+--- anti-aliased triangle: at this size a triangle's slanted edges and off-pixel corners blur, the rows stay crisp.
+function Theme.icons.caret(dl, cx, cy, w, col, dir)
+  local k = math.max(1, math.floor(w * 0.5))   -- the depth; the base is 2k
+  if dir == "right" then
+    local x0, y0 = math.floor(cx - k * 0.5 + 0.5), math.floor(cy - k + 0.5)
+    for i = 0, k - 1 do   -- one column per step, the base on the left
+      reaper.ImGui_DrawList_AddRectFilled(dl, x0 + i, y0 + i, x0 + i + 1, y0 + 2 * k - i, col)
+    end
+  else
+    local x0, y0 = math.floor(cx - k + 0.5), math.floor(cy - k * 0.5 + 0.5)
+    for i = 0, k - 1 do   -- one row per step, the base on top
+      reaper.ImGui_DrawList_AddRectFilled(dl, x0 + i, y0 + i, x0 + 2 * k - i, y0 + i + 1, col)
+    end
+  end
+end
+
 --- ▾ Triangle down (downward-pointing).
 --- Use for: dropdown indicators, expand/collapse, sort direction.
 function Theme.icons.tri_down(dl, cx, cy, hs, col)
@@ -2344,9 +2363,18 @@ function Theme.collapsing_header(ctx, label, opts)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(),        P.btn)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), P.btn_h)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(),  P.btn_a)
+  -- ImGui's own fold arrow is drawn in Col_Text (the header's label is empty, so only the arrow uses it): hidden, and
+  -- the shared caret (Theme.icons.caret, the size of every dropdown's) drawn in its place below
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),          0)
   local is_open = reaper.ImGui_CollapsingHeader(ctx, "##ch_" .. id, nil, flags)
-  reaper.ImGui_PopStyleColor(ctx, 3)
+  reaper.ImGui_PopStyleColor(ctx, 4)
   local next_y = reaper.ImGui_GetCursorPosY(ctx)
+  do
+    local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or L.md
+    local fs = reaper.ImGui_GetFontSize(ctx)
+    Theme.icons.caret(reaper.ImGui_GetWindowDrawList(ctx), screen_x + pad_x + fs * 0.5, screen_y + frame_h * 0.5,
+      Theme.caret_w(ctx), reaper.ImGui_GetColorEx(ctx, P.text) or P.text, (not is_open) and "right" or nil)
+  end
 
   -- Precise 8px visual gap after arrow (arrow right edge is at ~18px -> text at 26px)
   local text_offset_x = opts.text_offset or (L.md + 10 + L.md)
@@ -2771,6 +2799,8 @@ end
 ---                          take the label under 4.5:1)
 ---   opts.text_col (number) Text color override (default: palette.text)
 ---   opts.pad_x    (number) Left padding for text (default: Theme.layout.sm)
+---   opts.center   (boolean) Centre the text in the item (a tile in a grid, not a row of a list)
+---   opts.marker   (boolean) false: no accent bar on the left edge while selected (a tile: the tint alone marks it)
 --- @return boolean clicked
 function Theme.selectable(ctx, label, is_selected, flags, w, h, opts)
   opts = opts or {}
@@ -2804,7 +2834,7 @@ function Theme.selectable(ctx, label, is_selected, flags, w, h, opts)
     reaper.ImGui_DrawList_AddRectFilled(dl, rx1, ry1, rx2, ry2, bg, rounding)
   end
   -- Selection marker: a 2 px solid accent bar along the row's left edge, full row height
-  if sel_state then
+  if sel_state and opts.marker ~= false then
     reaper.ImGui_DrawList_AddRectFilled(dl, rx1, ry1, rx1 + 2, ry2, P.accent)
   end
 
@@ -2820,7 +2850,9 @@ function Theme.selectable(ctx, label, is_selected, flags, w, h, opts)
     if tw > (rx2 - rx1) - pad_x then
       shown, clipped = _fit_text(ctx, visible_label, math.max(0, (rx2 - rx1) - pad_x * 2))
     end
-    reaper.ImGui_DrawList_AddText(dl, rx1 + pad_x, ty, text_col, shown)
+    local tx = rx1 + pad_x
+    if opts.center then tx = rx1 + math.floor(((rx2 - rx1) - reaper.ImGui_CalcTextSize(ctx, shown)) * 0.5) end
+    reaper.ImGui_DrawList_AddText(dl, tx, ty, text_col, shown)
   end
 
   if clipped and _hovered_for_tooltip(ctx) then
@@ -2830,39 +2862,76 @@ function Theme.selectable(ctx, label, is_selected, flags, w, h, opts)
   return clicked
 end
 
---- Opens a combo whose preview looks like a button: palette.btn face (btn_h hovered, btn_a open), outline
---- and chevron from the style stack. The colours are popped before the list, which stays a palette.panel popup.
+local _begin_combo_face   -- below: the face every theme combo draws (the caret included)
+
+--- Opens a combo whose preview looks like a button: palette.btn face (btn_h hovered, btn_a open), the outline
+--- from the style stack and the shared caret (_begin_combo_face). The colours are popped before the list, which stays a palette.panel popup.
 --- @return boolean open  Result of ImGui_BeginCombo
 local function _begin_combo_btn(ctx, id, preview, flags)
   local P = _get_palette()
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),        P.btn)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.btn_h)
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),  P.btn_a)
-  local open = reaper.ImGui_BeginCombo(ctx, id, preview, flags)
+  local open = _begin_combo_face(ctx, id, preview, { flags = flags }, false)
   reaper.ImGui_PopStyleColor(ctx, 3)
   return open
 end
 
---- A combo that reads as text: no frame and no arrow button at rest, a button face on hover, and the same arrow a
---- framed combo has, at its right end. It is as wide as its preview (the caller keeps a fixed slot around it if
---- the layout must not move). Use for title-style selectors (an item's key, scale, range).
---- @param ctx userdata  ImGui context
---- @param id string  Combo ID ("##key")
---- @param preview string  Text shown
---- @param opts table|nil  opts.font: font pushed for the preview only (e.g. a bold font); opts.flags: extra ComboFlags;
----   opts.list_w: the list's least width (rows that size to the popup, like Theme.selectable, need it: the combo itself
----   is only as wide as its text); opts.w: a fixed width (the arrow sits at the right end either way, so with a fixed
----   width the combo never changes size with its text; measure it with Theme.frameless_combo_w on the longest text)
---- @return boolean open, number w  Result of ImGui_BeginCombo, and the width drawn (Theme.frameless_combo_w)
-function Theme.begin_frameless_combo(ctx, id, preview, opts)
-  opts = opts or {}
+-- The combo faces' hover and open state from the last frame, by combo id (a face is drawn before its combo exists in
+-- the frame, _begin_combo_face)
+local _combo_state = {}
+
+--- The width of the caret every dropdown and fold arrow draws (Theme.icons.caret): about three quarters of the font
+--- size, always even (its depth, half of it, is then whole pixels: 10 x 5 at the default 13 px font).
+function Theme.caret_w(ctx)
+  return 2 * math.floor(reaper.ImGui_GetFontSize(ctx) * 0.37 + 0.5)
+end
+
+--- BeginCombo with the face drawn by the theme: the face colour, the text (an optional dim label, then the preview)
+--- and the caret (Theme.icons.caret, the same size on every dropdown). Everything is drawn BEFORE BeginCombo: ReaImGui's
+--- window draw list is the CURRENT window's when used, and once the combo is open its popup is current, so anything
+--- drawn after BeginCombo would land in the popup and be clipped away (the text and the caret vanished while open).
+--- ImGui's own frame colours are cleared, so nothing is drawn over the face; the face follows last frame's hover and
+--- open state. Framed (default): the face colours are the style's FrameBg / FrameBgHovered / FrameBgActive pushed by
+--- the caller, and the style's border is kept. Frameless: no face at rest, btn_h hovered, btn_a open, no border.
+--- opts: w (default CalcItemWidth, which honours SetNextItemWidth), label, flags, list_w (frameless only).
+_begin_combo_face = function(ctx, id, preview, opts, frameless)
   local P, L = _get_palette(), Theme.layout
-  local pushed = opts.font and Theme.push_font(ctx, opts.font)
-  local w = opts.w or Theme.frameless_combo_w(ctx, preview)
+  local label = (opts.label and opts.label ~= "") and opts.label or nil
+  local w = opts.w or reaper.ImGui_CalcItemWidth(ctx)
   local fh = reaper.ImGui_GetFrameHeight(ctx)
-  local font_size = reaper.ImGui_GetFontSize(ctx)
+  local cw = Theme.caret_w(ctx)
   local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-  local dl = reaper.ImGui_GetWindowDrawList(ctx)   -- the holding window's: when open, the popup is current after Begin
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)
+  local pad_x, pad_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
+  pad_x, pad_y = pad_x or L.md, pad_y or 0
+  local st = _combo_state[id]
+  local face
+  if frameless then
+    face = st and ((st.open and P.btn_a) or (st.hovered and P.btn_h)) or nil
+  else
+    local col = (st and st.open and reaper.ImGui_Col_FrameBgActive())
+      or (st and st.hovered and reaper.ImGui_Col_FrameBgHovered()) or reaper.ImGui_Col_FrameBg()
+    face = reaper.ImGui_GetStyleColor(ctx, col)
+  end
+  if face then
+    local rounding = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding()) or 0
+    reaper.ImGui_DrawList_AddRectFilled(dl, x, y, x + w, y + fh, reaper.ImGui_GetColorEx(ctx, face) or face, rounding)
+  end
+  -- The text where ImGui draws a preview (the frame padding in), clipped short of the caret; GetColorEx applies the
+  -- style alpha, so it dims inside BeginDisabled as ImGui's own does
+  local text_raw = reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text()) or P.text
+  local text_col = reaper.ImGui_GetColorEx(ctx, text_raw) or text_raw
+  local tx, ty = x + pad_x, y + pad_y
+  reaper.ImGui_DrawList_PushClipRect(dl, x, y, x + w - pad_x - cw - L.sm * 0.5, y + fh, true)
+  if label then
+    reaper.ImGui_DrawList_AddText(dl, tx, ty, reaper.ImGui_GetColorEx(ctx, P.text_dim) or P.text_dim, label)
+    tx = tx + reaper.ImGui_CalcTextSize(ctx, label) + L.sm
+  end
+  reaper.ImGui_DrawList_AddText(dl, tx, ty, text_col, preview)
+  reaper.ImGui_DrawList_PopClipRect(dl)
+  Theme.icons.caret(dl, x + w - pad_x - cw * 0.5, y + fh * 0.5, cw, text_col)
+
   reaper.ImGui_SetNextItemWidth(ctx, w)
   if opts.list_w then
     -- ImGui's own list height (8 rows), with the width the rows need
@@ -2870,28 +2939,63 @@ function Theme.begin_frameless_combo(ctx, id, preview, opts)
     reaper.ImGui_SetNextWindowSizeConstraints(ctx, math.max(opts.list_w, w), 0, math.huge, max_h)
   end
   reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),        0)
-  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.btn_h)
-  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),  P.btn_a)
-  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), 0)   -- no outline: it reads as text
-  local open = reaper.ImGui_BeginCombo(ctx, id, preview,
-    reaper.ImGui_ComboFlags_NoArrowButton() | (opts.flags or 0))
-  reaper.ImGui_PopStyleVar(ctx)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), 0)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),  0)
+  if frameless then reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), 0) end
+  local open = reaper.ImGui_BeginCombo(ctx, id, "", reaper.ImGui_ComboFlags_NoArrowButton() | (opts.flags or 0))
+  if frameless then reaper.ImGui_PopStyleVar(ctx) end
   reaper.ImGui_PopStyleColor(ctx, 3)
+  -- For next frame's face: while closed the combo is the last item (IsItemHovered is false for a disabled one)
+  st = st or {}
+  _combo_state[id] = st
+  st.open = open
+  st.hovered = (not open) and reaper.ImGui_IsItemHovered(ctx) or false
+  return open, w
+end
+
+--- A combo whose face is drawn by the theme (_begin_combo_face): framed with the style's FrameBg colours (push them
+--- before), or opts.frameless. The same caret as every other dropdown. Scripts with their own combo faces (a tile's
+--- colours) use this instead of ImGui_BeginCombo so the caret matches. opts: w, label, flags, list_w, frameless.
+--- @return boolean open, number w
+function Theme.begin_combo(ctx, id, preview, opts)
+  opts = opts or {}
+  return _begin_combo_face(ctx, id, preview, opts, opts.frameless == true)
+end
+
+--- A combo that reads as text: no frame and no arrow button at rest, a button face on hover, and a small caret
+--- at its right end. It is as wide as its preview (the caller keeps a fixed slot around it if
+--- the layout must not move). Use for title-style selectors (an item's key, scale, range).
+--- @param ctx userdata  ImGui context
+--- @param id string  Combo ID ("##key")
+--- @param preview string  Text shown
+--- @param opts table|nil  opts.font: font pushed for the preview only (e.g. a bold font); opts.flags: extra ComboFlags;
+---   opts.list_w: the list's least width (rows that size to the popup, like Theme.selectable, need it: the combo itself
+---   is only as wide as its text); opts.w: a fixed width (the arrow sits at the right end either way, so with a fixed
+---   width the combo never changes size with its text; measure it with Theme.frameless_combo_w on the longest text);
+---   opts.label: a quiet name drawn in palette.text_dim before the preview, Theme.layout.sm away from it, inside the
+---   same hit area and on the same baseline (clicking the name opens the combo too). Use it where the value alone is
+---   ambiguous ("Range A#3–D4"); measure the slot with Theme.frameless_combo_w(ctx, preview, label)
+--- @return boolean open, number w  Result of ImGui_BeginCombo, and the width drawn (Theme.frameless_combo_w)
+function Theme.begin_frameless_combo(ctx, id, preview, opts)
+  opts = opts or {}
+  local pushed = opts.font and Theme.push_font(ctx, opts.font)
+  local label = (opts.label and opts.label ~= "") and opts.label or nil
+  local face_opts = { w = opts.w or Theme.frameless_combo_w(ctx, preview, label), label = label, flags = opts.flags,
+    list_w = opts.list_w }
+  -- The face (and its font) is drawn before the combo: the font can be popped before the list
+  local open, w = _begin_combo_face(ctx, id, preview, face_opts, true)
   if pushed then Theme.pop_font(ctx, pushed) end
-  -- The arrow exactly as a framed combo draws it (ImGui's RenderArrow: a square of the frame height at the right
-  -- end, the font's size and the text colour), so a frameless and a framed combo side by side match
-  local r = font_size * 0.40
-  local cx, cy = x + w - fh * 0.5, y + fh * 0.5
-  reaper.ImGui_DrawList_AddTriangleFilled(dl, cx, cy + r * 0.75, cx - r * 0.866, cy - r * 0.75,
-    cx + r * 0.866, cy - r * 0.75, P.text)
   return open, w
 end
 
 --- The width Theme.begin_frameless_combo draws `preview` at, in the font pushed now (push the same font the combo
---- uses to measure it): the frame padding, the text, the padding again and the arrow's square (as a framed combo).
-function Theme.frameless_combo_w(ctx, preview)
+--- uses to measure it): the frame padding, the text, Theme.layout.sm, the caret and the padding again.
+--- With `label` (opts.label of the combo): its text and the Theme.layout.sm gap before the preview count too.
+function Theme.frameless_combo_w(ctx, preview, label)
   local L = Theme.layout
-  return reaper.ImGui_CalcTextSize(ctx, preview) + L.md * 2 + reaper.ImGui_GetFrameHeight(ctx)
+  local w = L.md + reaper.ImGui_CalcTextSize(ctx, preview) + L.sm + Theme.caret_w(ctx) + L.md
+  if label and label ~= "" then w = w + reaper.ImGui_CalcTextSize(ctx, label) + L.sm end
+  return w
 end
 
 --- Renders a standardized combo box wrapping ImGui_BeginCombo.

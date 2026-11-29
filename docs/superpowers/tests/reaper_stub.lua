@@ -72,6 +72,7 @@ local RETURNS = {
   ImGui_GetTextLineHeight = { 13 },
   ImGui_GetTextLineHeightWithSpacing = { 17 },
   ImGui_GetFrameHeight = { 21 },
+  ImGui_CalcItemWidth = { 120 },
   ImGui_GetTime = { 0 },
   ImGui_SetCursorPos = {},
   ImGui_SetCursorPosX = {},
@@ -188,6 +189,24 @@ function M.new(opts)
       check_fail(name, (select(2, ...)))
     end
   end
+  -- Style colours read back (GetStyleColor): the last pushed for that index still on the stack, else opaque white
+  local color_stack = {}
+  local push_color, pop_color = raw.ImGui_PushStyleColor, raw.ImGui_PopStyleColor
+  raw.ImGui_PushStyleColor = function(ctx, idx, col, ...)
+    color_stack[#color_stack + 1] = { idx, col }
+    return push_color(ctx, idx, col, ...)
+  end
+  raw.ImGui_PopStyleColor = function(ctx, n, ...)
+    for _ = 1, (n or 1) do color_stack[#color_stack] = nil end
+    return pop_color(ctx, n, ...)
+  end
+  raw.ImGui_GetStyleColor = function(_, idx)
+    for i = #color_stack, 1, -1 do
+      if color_stack[i][1] == idx then return color_stack[i][2] end
+    end
+    return 0xFFFFFFFF
+  end
+  raw.ImGui_GetColorEx = function(_, col) return col end   -- style alpha 1: the colour itself
   -- Buttons: recorded (label first), never clicked
   raw.ImGui_Button = function(...)
     record("ImGui_Button", select(2, ...))  -- drop ctx

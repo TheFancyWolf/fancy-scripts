@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.39.0
+-- @version 2.40.0
 -- @changelog
---   Classic and Hard notes: the values those modes do not use are now disabled instead of just dimmed. In Classic or Hard, Strength, Tolerance and Slide In are greyed out and cannot be changed, and in Hard so is Tighten, both in the top bar and in the note menu. Their tooltips still say why. With a mix of Natural and Classic / Hard notes selected they stay live.
+--   Key and Scale are now one dropdown that reads the way you say it ("A# Major"). It opens one popup with the twelve keys on the left and the scales on the right; a pick applies at once and the popup stays open, so you can set the root and the scale in one trip (Esc or a click outside closes it). Find Range and Key Again and Apply Key and Scale to Other Items… sit under the keys, and right-click still opens them. The vocal range now has a dim "Range" in front of it, so it is clear what that dropdown changes. Every dropdown and fold arrow now has the same small caret, and Chromatic is first in the Scale list.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -592,8 +592,8 @@ K.SCALE_ORDER, K.SCALE_LIST, K.SCALE_ROW = {}, {}, {}
 do
   local by_name = {}
   for i, scale in ipairs(SCALE_DEFINITIONS) do by_name[scale.name] = i end
-  for _, name in ipairs({ "Major", "Natural Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Locrian",
-      "Pentatonic", "Minor Pentatonic", "Chromatic" }) do
+  for _, name in ipairs({ "Chromatic", "Major", "Natural Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian",
+      "Locrian", "Pentatonic", "Minor Pentatonic" }) do
     local idx = by_name[name]
     if idx then
       K.SCALE_ORDER[#K.SCALE_ORDER + 1] = idx
@@ -14526,7 +14526,6 @@ K.tile_h = {}
 K.combo = function(id, items, selected_idx, opts)
   opts = opts or {}
   if K.tile_depth <= 0 then return Theme.combo(ctx, id, items, selected_idx, opts) end
-  local P = Theme.get_palette()
   local L = Theme.layout
   items = items or {}
   selected_idx = selected_idx or 0
@@ -14538,22 +14537,13 @@ K.combo = function(id, items, selected_idx, opts)
   if opts.disabled then reaper.ImGui_BeginDisabled(ctx) end
   local w = opts.w or (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
   local pad_x = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding()) or L.md
-  local caret_hs = L.sm + L.xs   -- the \xE2\x96\xBE's half size: Theme.icons.tri_down draws it 1.4 x hs wide (about 8 px)
   local preview = opts.placeholder or "-- Select --"
   if selected_idx > 0 and selected_idx <= #items then preview = label_of(items[selected_idx], selected_idx) end
-  -- The preview shortened so it never runs under the \xE2\x96\xBE
-  local shown = fit_text(ctx, preview, math.max(w - pad_x * 2 - caret_hs * 2 - L.md, 1), "tile_combo")
-  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-  local frame_h = reaper.ImGui_GetFrameHeight(ctx) or 0
-  local dl = reaper.ImGui_GetWindowDrawList(ctx)
-  reaper.ImGui_SetNextItemWidth(ctx, w)
+  -- The preview shortened so it never runs under the caret
+  local shown = fit_text(ctx, preview, math.max(w - pad_x * 2 - Theme.caret_w(ctx) - L.md, 1), "tile_combo")
   local new_idx, changed = selected_idx, false
-  local open = reaper.ImGui_BeginCombo(ctx, id, shown, reaper.ImGui_ComboFlags_NoArrowButton())
-  if dl and x and y then
-    -- On the window's list after the frame (the popup, when open, has its own); faded with the disabled alpha
-    local col = reaper.ImGui_GetColorEx(ctx, P.text_dim) or P.text_dim
-    Theme.icons.tri_down(dl, x + w - pad_x - caret_hs, y + frame_h * 0.5, caret_hs, col)
-  end
+  -- The tile's face colours (pushed by the tile) with the shared caret, drawn before the combo (Theme.begin_combo)
+  local open = Theme.begin_combo(ctx, id, shown, { w = w })
   if open then
     for i, item in ipairs(items) do
       local is_sel = selected_idx == i
@@ -14824,9 +14814,21 @@ K.disclosure = function(label, opts)
   -- Its arrow flush with the content above it: no frame padding at the left (the row keeps its height)
   local _, pad_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
   reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(), 0, pad_y or L.sm)
+  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+  -- ImGui's arrow and label are drawn in Col_Text: hidden here, and drawn below with the shared caret
+  -- (Theme.icons.caret, the size of every dropdown's) in its place and the label where ImGui puts it (a font size in)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0)
   local open = reaper.ImGui_TreeNodeEx(ctx, id, visible, flags) == true
+  reaper.ImGui_PopStyleColor(ctx, 1)
   reaper.ImGui_PopStyleVar(ctx, 1)
   reaper.ImGui_PopStyleColor(ctx, 4)
+  if x and y then
+    local dl = reaper.ImGui_GetWindowDrawList(ctx)
+    local fs = reaper.ImGui_GetFontSize(ctx) or 0
+    local col = reaper.ImGui_GetColorEx(ctx, P.text_dim) or P.text_dim
+    Theme.icons.caret(dl, x + fs * 0.5, y + frame_h * 0.5, Theme.caret_w(ctx), col, (not open) and "right" or nil)
+    reaper.ImGui_DrawList_AddText(dl, x + fs, y + (pad_y or L.sm), col, visible)
+  end
   if opts.action_fn then
     local next_y = reaper.ImGui_GetCursorPosY(ctx) or 0
     local w, h = opts.action_w or frame_h, opts.action_h or frame_h
@@ -18048,7 +18050,8 @@ end
 -- The window's controls above the canvas (docs/design/pitch-correct-header.md), in two kinds told apart by how they
 -- are drawn, not by lines or backgrounds (the note actions are on the canvas, K.draw_note_bar; Separation is in the
 -- note right-click menu):
---   Title         brand, item badge, then Key, Scale and Range as fixed-width frameless dropdowns ("A# ▾ User ▾ A#3–D4 ▾")
+--   Title         brand, item badge, then Key + Scale and Range as fixed-width frameless dropdowns
+--                 ("A# Major ▾  Range A#3–D4 ▾", docs/design/pitch-correct-header-labels.md)
 --   Values        Mode, Tighten, Tolerance, Strength, Slide In: framed boxes, Mode first
 --   Right         "…" (Analyze / Cancel, Find Range and Key Again, Reset, Apply to Other Items, Defaults, Layers,
 --                 Note Tone, Settings, Help), Panel and Close, right-aligned on row 1
@@ -18074,8 +18077,20 @@ do
   local HDR_REASON_NO_NOTES = "Analyze an item first"
   local HDR_MORE_TIP = "Menu\n\nAnalyze, Analyze Selected Items, Find Range and Key Again, Reset, Apply to Other Items,"
     .. " Defaults, Layers, Note Tone, Settings and Help."
-  -- The right-click menu of Key and Scale (hdr_key_menu)
+  -- The right-click menu of Key + Scale (hdr_key_menu), also at the foot of its popup's Key column
+  local HDR_FIND_AGAIN = "Find Range and Key Again"
   local HDR_APPLY_KEY = "Apply Key and Scale to Other Items\xE2\x80\xA6"
+  -- The Key + Scale popup (hdr_keyscale_popup): its column heads, the key grid's columns, and the tooltip's last line
+  local HDR_KEY_HEAD = "Key"
+  local HDR_SCALE_HEAD = "Scale"
+  local HDR_KEY_COLS = 4
+  -- The key cells are tiles: the name centred, the selection tint without a list row's accent bar
+  local KS_CELL_OPTS = { center = true, marker = false }
+  local HDR_KEYSCALE_TIP_PICK = "Click to change the key or scale."
+  -- The line Key's and Scale's tooltips both end their own text with (said once in the merged tooltip)
+  local HDR_RIGHT_CLICK_LINE = "\n\nRight-click: apply Key and Scale to other items."
+  -- The dim name before the Range value (Theme.begin_frameless_combo opts.label)
+  local HDR_RANGE_LABEL = "Range"
   -- The Range list (hdr_range_list)
   local HDR_RANGE_HEAD = "Vocal range for analysis"
   local HDR_RANGE_FOUND = "found %s"
@@ -18084,7 +18099,7 @@ do
   local HDR_APPLY_ALL = "Apply to Other Items\xE2\x80\xA6"
 
   -- The units of each group, and the group every unit belongs to (the group gap goes where the group changes)
-  local HDR_CLIP = { "brand", "badge", "key", "scale", "range" }
+  local HDR_CLIP = { "brand", "badge", "keyscale", "range" }
   local HDR_VALUES = { "mode", "tight", "tol", "strength", "slide" }
   local HDR_GROUP = {}
   for _, id in ipairs(HDR_CLIP) do HDR_GROUP[id] = "clip" end
@@ -18104,7 +18119,7 @@ do
   local HDR_PLANS = {
     { rows = { hdr_row(HDR_CLIP, HDR_VALUES) } },
     { rows = { HDR_CLIP, HDR_VALUES } },
-    { rows = { { "brand", "badge" }, { "key", "scale", "range" }, { "mode", "tight" }, { "tol", "strength" },
+    { rows = { { "brand", "badge" }, { "keyscale", "range" }, { "mode", "tight" }, { "tol", "strength" },
       { "slide" } } },
   }
   K.HDR_PLANS = HDR_PLANS
@@ -18143,20 +18158,26 @@ do
     s.row_h = math.max(L.row_h, s.brand_sz, s.close_sz, s.frame_h)
 
     -- The title's frameless dropdowns (Theme.begin_frameless_combo): each a fixed width, its longest text with the
-    -- frame padding and the caret, so another key, scale or range never moves anything
+    -- frame padding and the caret, so another key, scale or range never moves anything (EP5). Key + Scale: the
+    -- widest "<key> <scale>" pair, "User" (the user set) included
     local scale_names = { K.USER_SCALE_NAME }
     for _, name in ipairs(COMBO_LABELS.scales) do scale_names[#scale_names + 1] = name end
-    local function slot_w(list)
-      local w = 0
-      for _, text in ipairs(list) do w = math.max(w, Theme.frameless_combo_w(ctx, text)) end
-      return w
+    s.keyscale_w = 0
+    for _, key in ipairs(COMBO_LABELS.keys) do
+      for _, name in ipairs(scale_names) do
+        s.keyscale_w = math.max(s.keyscale_w, Theme.frameless_combo_w(ctx, key .. " " .. name))
+      end
     end
-    s.key_w = slot_w(COMBO_LABELS.keys)
-    s.scale_w = slot_w(scale_names)
-    s.scale_list_w = Theme.calc_combo_width(ctx, scale_names)   -- the list's rows, in the default font
-    -- Width of the Key list: Theme.selectable draws its text itself, so the popup only grows to fit if the
-    -- rows are given the width of the longest name ("C# / Db") plus the text padding on both sides
-    s.key_list_w = math.max(s.key_w, hdr_max_text_w(COMBO_LABELS.key_names) + L.sm * 2)
+    -- Its popup (hdr_keyscale_popup): the Key column holds the grid and the two entries under it, so it is as wide
+    -- as the wider; its cells share that width (each at least a short name with Theme.selectable's padding, MT1).
+    -- The Scale column fits the longest scale name with the same padding
+    local cell_min = hdr_max_text_w(COMBO_LABELS.keys) + L.sm * 2
+    s.ks_key_col_w = math.max(cell_min * HDR_KEY_COLS + L.xs * (HDR_KEY_COLS - 1),
+      hdr_max_text_w({ HDR_KEY_HEAD, HDR_FIND_AGAIN, HDR_APPLY_KEY }) + L.sm * 2)
+    s.ks_cell_w = math.floor((s.ks_key_col_w - L.xs * (HDR_KEY_COLS - 1)) / HDR_KEY_COLS)
+    local scale_rows = { HDR_SCALE_HEAD }
+    for _, sc in ipairs(K.SCALE_LIST) do scale_rows[#scale_rows + 1] = sc.name end
+    s.ks_scale_col_w = hdr_max_text_w(scale_rows) + L.sm * 2
     s.more_w = s.close_sz
     -- The Range box, as wide as the longest text it can show (LG3): "Auto", a range's name, "Custom", or two note
     -- names of the widest the listening pass can find ("G#4–G#4")
@@ -18168,8 +18189,12 @@ do
       if hdr_text_w(midi_to_name(st)) > hdr_text_w(midi_to_name(widest)) then widest = st end
     end
     range_texts[#range_texts + 1] = K.pre_range_text(widest, widest)
-    s.range_w = Theme.frameless_combo_w(ctx, range_texts[1])
-    for _, text in ipairs(range_texts) do s.range_w = math.max(s.range_w, Theme.frameless_combo_w(ctx, text)) end
+    -- With its dim name ("Range") in front (opts.label); the least it shrinks to keeps the name and an ellipsis (LG4)
+    s.range_w = Theme.frameless_combo_w(ctx, range_texts[1], HDR_RANGE_LABEL)
+    for _, text in ipairs(range_texts) do
+      s.range_w = math.max(s.range_w, Theme.frameless_combo_w(ctx, text, HDR_RANGE_LABEL))
+    end
+    s.range_min_w = Theme.frameless_combo_w(ctx, HDR_ELLIPSIS, HDR_RANGE_LABEL)
     -- The Range list's note spans ("C2–B5"), once: they never change
     s.range_spans = {}
     for i, r in ipairs(VOCAL_RANGES) do
@@ -18218,11 +18243,11 @@ do
 
   --- Gap placed before the unit `id` when it follows `prev` on the same row: the group gap where the group changes
   --- (the least: on a row with the right group the values are centred on the note canvas, draw_header); in the title
-  --- a small one between Key, Scale and Range (their own padding does the rest); tight between values.
+  --- a small one between Key + Scale and Range (their own padding does the rest); tight between values.
   local function hdr_gap_before(prev, id)
     local L = Theme.layout
     if HDR_GROUP[prev] ~= HDR_GROUP[id] then return L.xl end
-    if (id == "scale" and prev == "key") or (id == "range" and prev == "scale") then return L.sm end
+    if id == "range" and prev == "keyscale" then return L.sm end
     if HDR_GROUP[id] == "clip" then return L.md end
     return L.sm
   end
@@ -18230,8 +18255,7 @@ do
   local function hdr_element_w(id, s, badge_w)
     if id == "brand" then return s.brand_sz end
     if id == "badge" then return badge_w end
-    if id == "key" then return s.key_w end
-    if id == "scale" then return s.scale_w end
+    if id == "keyscale" then return s.keyscale_w end
     if id == "range" then return s.range_w end
     return s.bar.unit_w[id] or 0
   end
@@ -18382,59 +18406,96 @@ do
     reaper.ImGui_PopStyleVar(ctx)
   end
 
-  --- The right-click menu of the Key and Scale combos (call right after the combo): Find Range and Key Again (also in
+  --- The right-click menu of the Key + Scale dropdown (call right after the combo): Find Range and Key Again (also in
   --- "…") and Apply Key and Scale to Other Items…; a disabled entry has its reason in its tooltip
   local function hdr_key_menu(id, has_target)
     if not reaper.ImGui_BeginPopupContextItem(ctx, id) then return end
     -- HC5: Esc closes this menu (innermost)
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
-    if K.menu_entry(ctx, "Find Range and Key Again###menu_find_again", K.find_again_reason(has_target)) then
+    if K.menu_entry(ctx, HDR_FIND_AGAIN .. "###menu_find_again", K.find_again_reason(has_target)) then
       K.find_again_request()
     end
     K.apply_menu_item(ctx, HDR_APPLY_KEY .. "###menu_apply_key", { "key_idx", "scale_idx" })
     reaper.ImGui_EndPopup(ctx)
   end
 
-  local function hdr_draw_key(hs)
-    local s = hs.s
-    -- Previews the short name ("C#") but lists the full one ("C# / Db"), so it stays a plain combo: frameless, like
-    -- Scale and Range (the title)
-    local key_open = Theme.begin_frameless_combo(ctx, "##key_selector", K.key_preview(state.key_idx),
-      { w = s.key_w })
-    if key_open then
-      for i, k_info in ipairs(SCALE_KEYS) do
-        local is_sel = (state.key_idx == i)
-        if Theme.selectable(ctx, k_info.name .. "##key_" .. i, is_sel, nil, s.key_list_w) and not is_sel then
-          state.key_idx = i
-          K.scale_changed("key")
-        end
-        if is_sel then reaper.ImGui_SetItemDefaultFocus(ctx) end
+  --- The Key + Scale popup (docs/design/pitch-correct-header-labels.md): a Key column (the twelve keys as a grid of
+  --- short names, each cell's tooltip the long one, then the right-click menu's two entries) beside a Scale column
+  --- (K.SCALE_LIST, the row in use ticked; none while the user set is in use). A pick applies at once and the popup
+  --- stays open, so root and scale are set in one trip: one undo point per pick, none for the pick in use.
+  local function hdr_keyscale_popup(hs)
+    local s, L = hs.s, Theme.layout
+    -- HC5: Esc closes this popup (innermost)
+    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
+    local table_flags = reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_NoHostExtendX()
+      | reaper.ImGui_TableFlags_BordersInnerV()
+    if not reaper.ImGui_BeginTable(ctx, "##keyscale_cols", 2, table_flags) then return end
+    reaper.ImGui_TableSetupColumn(ctx, HDR_KEY_HEAD, reaper.ImGui_TableColumnFlags_WidthFixed(), s.ks_key_col_w)
+    reaper.ImGui_TableSetupColumn(ctx, HDR_SCALE_HEAD, reaper.ImGui_TableColumnFlags_WidthFixed(), s.ks_scale_col_w)
+    reaper.ImGui_TableNextRow(ctx)
+    local keep_open = reaper.ImGui_SelectableFlags_NoAutoClosePopups()
+
+    reaper.ImGui_TableSetColumnIndex(ctx, 0)
+    reaper.ImGui_TextDisabled(ctx, HDR_KEY_HEAD)
+    for i, k_info in ipairs(SCALE_KEYS) do
+      if (i - 1) % HDR_KEY_COLS ~= 0 then reaper.ImGui_SameLine(ctx, 0, L.xs) end
+      local is_sel = (state.key_idx == i)
+      -- The bare name: a "##id" suffix after a sharp ("C#" .. "##…") would read as "C###…" and hide the "#"
+      -- (Theme.selectable cuts the label at the first "##"); PushID keeps the cells' ids apart
+      reaper.ImGui_PushID(ctx, "ks_key_" .. i)
+      local picked = Theme.selectable(ctx, k_info.display, is_sel, keep_open, s.ks_cell_w, L.row_h, KS_CELL_OPTS)
+      reaper.ImGui_PopID(ctx)
+      if picked and not is_sel then
+        state.key_idx = i
+        K.scale_changed("key")
       end
-      reaper.ImGui_EndCombo(ctx)
+      if is_sel then reaper.ImGui_SetItemDefaultFocus(ctx) end
+      if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(ctx, k_info.name)
+      end
     end
-    hdr_key_menu("##ctx_key", hs.has_target)   -- right after the combo: it asks about the last item
-    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-      -- Built on hover only (K.key_tooltip: a found key names its track and the runner-up)
-      Theme.tooltip(ctx, K.key_tooltip(state.target_take_guid and state.session_takes[state.target_take_guid],
-        hs.has_target and state.target_take_guid or nil, state.key_idx, state.scale_idx, state.scale_user))
+    reaper.ImGui_Separator(ctx)
+    if K.menu_entry(ctx, HDR_FIND_AGAIN .. "###ks_find_again", K.find_again_reason(hs.has_target)) then
+      K.find_again_request()
     end
+    K.apply_menu_item(ctx, HDR_APPLY_KEY .. "###ks_apply_key", { "key_idx", "scale_idx" })
+
+    -- The list shows the scales in K.SCALE_ORDER: the rows are positions, the bar holds the stored index
+    -- (K.scale_display_pos, K.scale_pick: picking any row while the user set is in use removes the set)
+    reaper.ImGui_TableSetColumnIndex(ctx, 1)
+    reaper.ImGui_TextDisabled(ctx, HDR_SCALE_HEAD)
+    local pos = K.scale_display_pos(state.scale_idx, state.scale_user)
+    for i, sc in ipairs(K.SCALE_LIST) do
+      if Theme.selectable(ctx, sc.name .. "##ks_scale_" .. i, pos == i, keep_open) then K.scale_pick(i) end
+    end
+    reaper.ImGui_EndTable(ctx)
   end
 
-  local function hdr_draw_scale(hs)
+  --- Key + Scale in the title: one frameless dropdown reading the way a musician says it ("A# Major", "C# User"), in
+  --- a fixed slot (s.keyscale_w), holding hdr_keyscale_popup; a right-click opens hdr_key_menu. One tooltip: Key's,
+  --- then Scale's, then how to change them.
+  local function hdr_draw_keyscale(hs)
     local s = hs.s
-    -- The list shows the scales in K.SCALE_ORDER: the combo works in rows, the bar holds the stored index. The
-    -- preview is the scale's name; an index that names no scale previews the default's (K.scale_preview). The
-    -- tooltip names the scale's relatives (K.scale_tooltip, kept per key and scale). While the item's user set is in
-    -- use no row is selected and the box reads "User" (never a row of the list); picking any row removes the set
-    local preview = K.scale_preview(state.scale_idx, state.scale_user)
-    local new_pos, changed = Theme.combo(ctx, "##scale_selector", K.SCALE_LIST,
-      K.scale_display_pos(state.scale_idx, state.scale_user), {
-      frameless = true, list_w = s.scale_list_w, w = s.scale_w,
-      placeholder = preview,
-      tooltip = K.scale_tooltip(state.key_idx, state.scale_idx, state.scale_user),
-    })
-    if changed then K.scale_pick(new_pos) end
-    hdr_key_menu("##ctx_scale", hs.has_target)
+    local preview = K.key_preview(state.key_idx) .. " " .. K.scale_preview(state.scale_idx, state.scale_user)
+    -- HeightLargest: both columns show whole, no scrolling
+    local open = Theme.begin_frameless_combo(ctx, "##keyscale_selector", preview,
+      { w = s.keyscale_w, flags = reaper.ImGui_ComboFlags_HeightLargest() })
+    if open then
+      hdr_keyscale_popup(hs)
+      reaper.ImGui_EndCombo(ctx)
+    end
+    hdr_key_menu("##ctx_keyscale", hs.has_target)   -- right after the combo: it asks about the last item
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+      -- Built on hover only (K.key_tooltip: a found key names its track and the runner-up). Key's part is asked
+      -- without the key and scale, so the relatives (or the user set's notes) are said once, in Scale's part; the
+      -- right-click line both carry is said once, in Key's
+      local key_tip = K.key_tooltip(state.target_take_guid and state.session_takes[state.target_take_guid],
+        hs.has_target and state.target_take_guid or nil)
+      local scale_tip = K.scale_tooltip(state.key_idx, state.scale_idx, state.scale_user)
+      local a, b = scale_tip:find(HDR_RIGHT_CLICK_LINE, 1, true)
+      if a then scale_tip = scale_tip:sub(1, a - 1) .. scale_tip:sub(b + 1) end
+      Theme.tooltip(ctx, K.tip(key_tip, scale_tip, HDR_KEYSCALE_TIP_PICK))
+    end
   end
 
   --- The entries of the Range list (the dropdown and its right-click): the vocal ranges, the one in use ticked (Auto
@@ -18487,8 +18548,15 @@ do
       return (data and K.analysis_values(data.analysis)) or (form and form.values) or nil
     end
     -- HeightLargest: the whole list shows (the ranges and both commands), no scrolling
-    local open = Theme.begin_frameless_combo(ctx, "##range_selector", hdr_fit_text(K.range_box_text(box),
-      s.range_w - Theme.frameless_combo_w(ctx, "")), { flags = reaper.ImGui_ComboFlags_HeightLargest(), w = s.range_w })
+    -- Its fixed slot, or the room left on the row when the window is narrower (the narrowest plan): then only the
+    -- value truncates, never its name (LG4; the full text is in the tooltip)
+    local w = s.range_w
+    local avail = reaper.ImGui_GetContentRegionAvail(ctx)
+    local room = avail and (avail - hs.margin) or w
+    if room < w then w = math.max(s.range_min_w, math.floor(room)) end
+    local value_w = w - Theme.frameless_combo_w(ctx, "", HDR_RANGE_LABEL)
+    local open = Theme.begin_frameless_combo(ctx, "##range_selector", hdr_fit_text(K.range_box_text(box), value_w),
+      { flags = reaper.ImGui_ComboFlags_HeightLargest(), w = w, label = HDR_RANGE_LABEL })
     if open then
       hdr_range_list(hs, list_values())
       reaper.ImGui_EndCombo(ctx)
@@ -18741,10 +18809,8 @@ do
           hdr_draw_app_icon(P, s.brand_sz, s.row_h)
         elseif id == "badge" then
           hdr_draw_target_badge(hs)
-        elseif id == "key" then
-          hdr_draw_key(hs)
-        elseif id == "scale" then
-          hdr_draw_scale(hs)
+        elseif id == "keyscale" then
+          hdr_draw_keyscale(hs)
         elseif id == "range" then
           hdr_draw_range(hs)
         else

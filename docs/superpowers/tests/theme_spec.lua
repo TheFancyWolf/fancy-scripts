@@ -442,8 +442,13 @@ end)
 test("combo: the preview is a button face", function()
   local T, stub = load_theme({ mode = "fancy" }); local P = T.get_palette()
   T.combo("ctx", "##c", { "A", "B" }, 1)
-  local c = pushed_colors(stub)
-  assert(c.ImGui_Col_FrameBg == P.btn and c.ImGui_Col_FrameBgHovered == P.btn_h)
+  -- The theme paints the face itself (before BeginCombo, so it stays while the list is open), from the btn colours
+  -- pushed for it; ImGui's own frame colours are cleared around BeginCombo
+  local face = first(stub.calls, "ImGui_DrawList_AddRectFilled")
+  assert(face and face.color == P.btn, "the face is palette.btn")
+  local pushes = all(stub.calls, "ImGui_PushStyleColor")
+  assert(stub.enum_name(pushes[1][2]) == "ImGui_Col_FrameBg" and pushes[1][3] == P.btn)
+  assert(stub.enum_name(pushes[2][2]) == "ImGui_Col_FrameBgHovered" and pushes[2][3] == P.btn_h)
 end)
 
 test("section_divider, collapsing_header, tooltip, brand_icon, header colours", function()
