@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.38.0
+-- @version 2.39.0
 -- @changelog
---   A tidier side panel. Each item row has a small second line with its track, position and note count, so items with the same name are easy to tell apart. The checkbox is now a quiet power icon (a bypassed item shows a dim icon and name), and the row's × shows only on the row under the mouse and the open item. Icons, names, headings and keys line up in one clean column. Shortcuts is regrouped into Select, Pitch, Shape, Notes, View and Play, with keys drawn as keycaps like in the Help; Snap shows its key, S. With several items selected, a click on an empty spot of the list deselects them. Behind Settings, the Help or a confirm the whole panel is dimmed. Fixed: selecting two or more items no longer stops the script.
+--   Classic and Hard notes: the values those modes do not use are now disabled instead of just dimmed. In Classic or Hard, Strength, Tolerance and Slide In are greyed out and cannot be changed, and in Hard so is Tighten, both in the top bar and in the note menu. Their tooltips still say why. With a mix of Natural and Classic / Hard notes selected they stay live.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -11438,22 +11438,33 @@ local function draw_graph(draw_ctx, w, h)
         local cur_val = ctrl[key] or get_effective(note, key) or 0
         if scale then cur_val = cur_val * scale end
         local name = PARAM_LABELS[key] or label
-        -- The note's mode may not use this value, or Tolerance waits for Tighten: the row is dim (still editable)
+        -- The note's mode may not use this value (Classic / Hard): the control is disabled. Tolerance waiting for
+        -- Tighten: the row is dim (still editable)
         local unused = K.mode_unused(key, { note }, 1)
-        local idle = key == "tolerance" and unused ~= "mode" and (tonumber(get_effective(note, "tighten")) or 0) <= 0
-        local dim = unused == "mode" or unused == "hard" or idle
+        local mode_off = unused == "mode" or unused == "hard"
+        local idle = key == "tolerance" and not mode_off and (tonumber(get_effective(note, "tighten")) or 0) <= 0
         local s_changed, new_val, committed, reset
         local icon_reset = K.menu_row(draw_ctx, lay, { id = "cm_reset_" .. key, label = label, own = own_value(key),
           lit_tip = RESET_LIT, dim_tip = RESET_DIM,
           draw = function()
             -- param_drag tests the gestures right after the control
-            if dim then reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_Text(), P.text_dim) end
+            reaper.ImGui_BeginDisabled(draw_ctx, mode_off)
+            if idle then reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_Text(), P.text_dim) end
             s_changed, new_val, committed, reset = param_drag(draw_ctx, "cm_" .. key, "", cur_val, min_v, max_v, fmt)
             -- The top bar's meter (K.meter_draw), in the parameter's colour
-            K.meter_draw(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), K.param_color(key),
+            K.meter_draw(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), (not mode_off) and K.param_color(key) or nil,
               string.format(fmt, cur_val), lay.ctrl_w)
-            if dim then reaper.ImGui_PopStyleColor(draw_ctx) end
+            if idle then reaper.ImGui_PopStyleColor(draw_ctx) end
+            reaper.ImGui_EndDisabled(draw_ctx)
             -- Name, what it does, why it does nothing now (if so), what it changes, the gestures
+            if mode_off then
+              s_changed, committed, reset = false, false, false
+              if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip()
+                   | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+                Theme.tooltip(draw_ctx, K.tip(name, K.VALUE_TIP[key], K.MODE_UNUSED_TIP[unused]))
+              end
+              return
+            end
             if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
                and not reaper.ImGui_IsItemActive(draw_ctx) then
               Theme.tooltip(draw_ctx, K.tip(name, K.VALUE_TIP[key],
@@ -19488,7 +19499,6 @@ do
   --- The units of this frame. `has_target` comes from loop_body (the top bar's view of the target); `s` from
   --- K.bar_measure. Returns draw_unit(id, opts) for "mode" and the ids of BAR_VALUES (see its own comment).
   K.bar_frame = function(bctx, has_target, s)
-    local P = Theme.get_palette()
     if has_target == nil then has_target = (state.target_take_guid ~= nil) end
 
     local has_data = (#state.results > 0 and state.notes ~= nil and #state.notes > 0)
@@ -19596,21 +19606,21 @@ do
       local key, id = spec.key, "bv_" .. spec.id
       local name = PARAM_LABELS[key] or spec.label
 
-      -- The mode of what the pill names may not use this value: its text is dim and its tooltip says why
+      -- The mode of what the pill names may not use this value (Classic / Hard): the control is disabled and its
+      -- tooltip says why
       local unused = K.mode_unused(key, sel_notes, sel_n)
-      local dim = (unused == "mode" or unused == "hard")
+      local mode_off = (unused == "mode" or unused == "hard")
+      local off = view.disabled == true or mode_off
 
-      reaper.ImGui_BeginDisabled(bctx, view.disabled == true)
+      reaper.ImGui_BeginDisabled(bctx, off)
       reaper.ImGui_PushItemWidth(bctx, s.unit_w[spec.id])
-      if dim then reaper.ImGui_PushStyleColor(bctx, reaper.ImGui_Col_Text(), P.text_dim) end
       local fmt = value_format(spec, view)
       local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, view.lo_v, spec.lo, spec.hi, fmt)
       -- The meter (K.meter_draw): the value's colour fills the frame up to the value, the text readable over it;
       -- where the value comes from is said by the mark and the tooltip. One colour per parameter, as on the canvas
       local span = spec.hi - spec.lo
       K.meter_draw(bctx, view.mixed and (view.lo_v - spec.lo) / span or 0, (view.hi_v - spec.lo) / span,
-        (not view.disabled) and K.param_color(key) or nil, string.format(fmt, view.lo_v))
-      if dim then reaper.ImGui_PopStyleColor(bctx) end
+        (not off) and K.param_color(key) or nil, string.format(fmt, view.lo_v))
       local back = K.drag_revert(id, view.lo_v / spec.scale, cancelled)
       local hovered, active, typed = K.drag_hot.hovered, K.drag_hot.active, K.drag_hot.typed
       local held, pressed = K.drag_hot.held, K.drag_hot.activated
@@ -19627,11 +19637,11 @@ do
       end
       local dead = false
       if gest.id == spec.id then
-        if view.disabled or gest.target ~= view.target or gest.notes ~= state.notes then gest.dead = true end
+        if off or gest.target ~= view.target or gest.notes ~= state.notes then gest.dead = true end
         dead = gest.dead
         if not held then gest.id = nil end   -- the press is over (this frame still counts as part of it)
       end
-      if dead or view.disabled then
+      if dead or off then
         local stale = state.bar_edit
         if stale and stale.id == spec.id then
           if stale.notes == state.notes then bar_edit_restore(stale, key) end
@@ -19639,8 +19649,9 @@ do
         end
       end
 
-      if view.disabled then
-        bar_tooltip(K.tip(spec.title, spec.tip, view.reason), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
+      if off then
+        local why = view.disabled and view.reason or BAR_MODE.unused[unused]
+        bar_tooltip(K.tip(spec.title, spec.tip, why), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
         return
       end
 

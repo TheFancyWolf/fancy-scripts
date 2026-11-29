@@ -4,6 +4,10 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.39.0 (`Pitch/Fancy_Pitch Correct.lua`)**: values a mode does not use are disabled.
+  - **Classic / Hard**: Strength, Tolerance and Slide In are disabled (greyed out, no drag, no typing, no double-click reset) in the top bar and the note menu when every note they would change is Classic or Hard. In Hard, Tighten is disabled too; in Classic it stays live, since it sets how fast the pitch jumps. The tooltip still shows and says why.
+  - **Mixed selections**: with at least one Natural note among the selected notes the values stay live.
+
 - **Fancy Pitch Correct v2.38.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a tidier side panel.
   - **Item rows**: under each name a small line shows the item's track, its position (in the project's time format) and its note count, so items with the same name are easy to tell apart. When the panel is narrow the note count goes first, then the position.
   - **Power icon**: the checkbox is now a quiet power icon. A bypassed item shows a dim icon and a dim name. The "On" label above the rows is gone; the icon's tooltip and the Help say what it does.
