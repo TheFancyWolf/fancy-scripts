@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.40.0
+-- @version 2.41.0
 -- @changelog
---   Key and Scale are now one dropdown that reads the way you say it ("A# Major"). It opens one popup with the twelve keys on the left and the scales on the right; a pick applies at once and the popup stays open, so you can set the root and the scale in one trip (Esc or a click outside closes it). Find Range and Key Again and Apply Key and Scale to Other Items… sit under the keys, and right-click still opens them. The vocal range now has a dim "Range" in front of it, so it is clear what that dropdown changes. Every dropdown and fold arrow now has the same small caret, and Chromatic is first in the Scale list.
+--   Find Range and Key Again now replaces a key you picked by hand. The item you asked from takes the key it finds (its Classic and Hard notes follow, in the same undo point), and so do items on the track not analyzed yet. Other analyzed items keep their keys.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -3174,7 +3174,7 @@ K.CARD_FIT_TIP = "These two keys fit about equally well. Use \xE2\x80\xB9 \xE2\x
 K.CARD_FALLBACK_RANGE = "Generic Vocal"   -- the range used when no singing was found
 K.CARD_NO_NOTES = "No pitched notes found. Try another Vocal Range or Detection Mode."
 K.CARD_AGAIN_TIP = "Find Range and Key Again (in the \xE2\x80\xA6 menu) listens to the track afresh."
-K.CARD_AGAIN_KEEP = "Items already analyzed keep theirs."   -- the again card's last \xE2\x93\x98 line
+K.CARD_AGAIN_KEEP = "This item and items not analyzed yet take the key found. Other analyzed items keep theirs."   -- the again card's last \xE2\x93\x98 line
 
 --- A range in the card: "A3 – F4" (the script's note names, an en dash with spaces).
 K.card_range_text = function(lo_st, hi_st)
@@ -3317,7 +3317,7 @@ end
 
 --- The lines of a done card, in order: a batch's closing summary, the items of the track that could not be read,
 --- and after a re-analysis that its values went back to the defaults (HC4). info = { summary = { text, ... }, skipped,
---- total, track (its name), reanalyzed }. (Find Range and Key Again's "analysed items keep theirs" is a line of its
+--- total, track (its name), reanalyzed }. (Find Range and Key Again's "other analysed items keep theirs" is a line of its
 --- \xE2\x93\x98, K.CARD_AGAIN_KEEP.)
 K.card_lines = function(info)
   local out = {}
@@ -6374,7 +6374,8 @@ K.find_again_reason = function(has_target)
 end
 
 --- "..." > Find Range and Key Again: hear the open item's whole track afresh (K.pre_begin, fresh) and replace its
---- record (K.find_again_finish). Analysed items are not changed.
+--- record (K.find_again_finish). The key found replaces a key picked by hand on the open item and on the track's
+--- items not analysed yet; other analysed items are not changed.
 K.find_again_request = function()
   if state.is_analyzing or K.batch or state.pre then return end
   local take = get_target_take()
@@ -6396,8 +6397,9 @@ end
 
 --- The fresh record `rec` of `track` is heard (nil: the track went). Nothing found (no range, no key): the record
 --- `prev` stays as it is, the Analysis card closes and the status line says why. Otherwise `rec` replaces it, with
---- prev's key when none was found, in one undo point "Find Range and Key: <track>" that holds only the record, and
---- the card shows what was found. `total`: the audio items on the track; `guid`: the take it was asked from;
+--- prev's key when none was found, in one undo point "Find Range and Key: <track>" that holds the record and, when a
+--- key was found and the open item `guid` is analysed, that item's new key (its envelope rewritten), and the card
+--- shows what was found. `total`: the audio items on the track; `guid`: the take it was asked from;
 --- `track_name`: the track's name when it was asked. Nothing stays pending.
 K.find_again_finish = function(track, prev, rec, total, guid, track_name)
   K.track_records_pending[track] = nil
@@ -6433,13 +6435,44 @@ K.find_again_finish = function(track, prev, rec, total, guid, track_name)
     kept = K.key_text(state.key_idx, state.scale_idx, state.scale_user)
   end
   local name = K.track_label(track)
+  local undo_label = "Find Range and Key: " .. name
   K.track_records_pending[track] = rec
-  reaper.Undo_BeginBlock()
-  state.undo_open = true
-  K.track_record_flush_one(track)
-  reaper.Undo_EndBlock("Find Range and Key: " .. name, -1)
-  state.undo_open = false
-  note_own_write()
+  -- Asked for on purpose, so a key found replaces a key picked by hand: the picks of the track's items not
+  -- analysed yet go (they follow the track again), and the open analysed item it was asked from takes the key
+  -- found, its Classic / Hard notes following, in the same undo point. Other analysed items keep theirs.
+  local open = state.target_take_guid
+  local data = found_key and open == guid and state.session_takes[open] or nil
+  if found_key then
+    for g in pairs(K.pending_key) do
+      if K.take_track(g) == track then K.pending_key[g] = nil end
+    end
+  end
+  local wrote = false
+  if data and K.take_track(open) == track then
+    local snap = K.key_snapshot(data)   -- put back when nothing could be written
+    data.key_idx, data.scale_idx, data.scale_user = rec.key_idx, rec.scale_idx, rec.scale_user
+    data.key_source, data.key_from_track = "found", true
+    state.key_idx, state.scale_idx, state.scale_user = rec.key_idx, rec.scale_idx, rec.scale_user
+    update_scale_pitch_classes()
+    if K.mode_note_count(state.notes or {}) == 0 then
+      wrote = save_current_scale_settings(undo_label, track)
+    else
+      wrote = apply_envelope_to_take(undo_label, nil, track, true)
+    end
+    if not wrote then
+      K.key_restore(data, snap)
+      K.track_records_pending[track] = rec   -- the record alone, below
+    end
+  end
+  if not wrote then
+    reaper.Undo_BeginBlock()
+    state.undo_open = true
+    K.track_record_flush_one(track)
+    reaper.Undo_EndBlock(undo_label, -1)
+    state.undo_open = false
+    note_own_write()
+  end
+  K.track_records_pending[track] = nil
   -- An open item not analysed yet with no key picked now shows its track's (K.new_item_key)
   if state.target_take_guid and not state.session_takes[state.target_take_guid] then
     local _

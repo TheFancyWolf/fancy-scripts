@@ -4,6 +4,11 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.41.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Find Range and Key Again replaces a key picked by hand.
+  - **The item you asked from** takes the key it finds, also when you had picked a key for it. On an analysed item its Classic and Hard notes follow the new key, all in the same undo point as the track's new range and key.
+  - **Items not analysed yet** on that track drop a key picked for them and follow the track's new key.
+  - **Other analysed items** on the track keep their keys, as the Analysis card's ⓘ says.
+
 - **Fancy Pitch Correct v2.40.0 (`Pitch/Fancy_Pitch Correct.lua`)**: the item's key, scale and range read as words.
   - **Key and Scale in one dropdown**: the title reads "A# Major ▾" (or "A# User" for your own set of notes) instead of two dropdowns. Its popup has the twelve keys as a grid on the left (hover a key for its full name, e.g. "C# / Db") and the scales on the right. A pick applies at once and the popup stays open, so the root and the scale are set in one trip, one undo step each. Esc or a click outside closes it. Find Range and Key Again and Apply Key and Scale to Other Items… are under the keys; right-click still opens them. One tooltip says what Key and Scale do.
   - **"Range"**: the vocal range shows a dim "Range" before its value ("Range A#3–D4 ▾"). In a very narrow docker only the value is shortened, never the word. The value no longer goes blank while its list is open.
