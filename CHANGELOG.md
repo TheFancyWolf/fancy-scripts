@@ -4,6 +4,16 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.37.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a cleaner top bar.
+  - **Item title**: after the item's name, its key, scale and vocal range read as text ("A# ▾ Major ▾ A#3–D4 ▾"), each a fixed width so the bar never moves, each a dropdown. They no longer look like the value boxes.
+  - **Vocal range dropdown**: click the range to pick Auto (with what it found), Generic Vocal, Soprano, Alto, Tenor or Bass, each with its notes. A pick analyzes the item again with that range; when notes were edited, the analysis card asks first. Find Range and Key Again and Re-Analyze… are in the same list (right-click opens it too).
+  - **Values in a fixed order**: Mode, Tighten, Tolerance, Strength, Slide In, with no dividers between them, centred on the note canvas, where you are working.
+  - **Separation moved to the note right-click menu**, as its own row above Mode: drag it to see the selected notes re-split live, as before. With every note selected it sets the item's value. For an item not analyzed yet it is in the analysis card.
+  - **The selection pill is gone**: the count shows at the bottom left of the canvas ("1 note selected", on blue), and Apply to Other Items…, Set as System Default… and Set as Track Default moved to the "…" menu.
+  - **Solid value fills**: each value's box fills with its colour up to the value, and the text turns dark where it sits on the fill. Tighten green, Tolerance yellow, Strength violet, Separation blue, and Slide In the cyan of the start and end diamonds it moves, all from the theme's own colours; the canvas highlights use them too.
+  - **"…"** is now an icon like Panel and Close.
+- **Shared theme (`_lib/theme.lua`)**: `Theme.begin_frameless_combo`, `Theme.frameless_combo_w` and a `frameless` option on `Theme.combo` (a dropdown that reads as text), `Theme.icons.more`, and a `param_separation` canvas colour (Strength now uses the theme violet, Slide In the diamonds' cyan).
+
 - **Fancy Pitch Correct v2.36.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Separation you can see.
   - **Live preview**: while you drag Separation, the canvas shows the split as it will be, with the corrected-pitch curve, for the selected notes' stretch or, with nothing selected, the whole item. Letting go keeps exactly what you saw, as one undo step. Esc during the drag puts everything back.
   - **Re-split notes remember their value**: after re-splitting selected notes, the bar keeps showing the value you chose instead of jumping back to the item's. Selecting notes split at different values shows a range (for example 40–60%). Undo, redo and reopening the project keep it. A whole-item re-split gives every note the item's value again, and Reset on selected notes re-splits them at the item's value.

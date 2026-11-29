@@ -1768,7 +1768,7 @@ end) end)
 test("param_color_keys", function()
   local P = package.loaded["theme"].get_palette()
   local want = { tighten = "param_tighten", retune_speed = "param_strength", tolerance = "param_tolerance",
-                 slide_in = "param_slide_in" }
+                 slide_in = "param_slide_in", separation = "param_separation" }
   local seen = {}
   for key, ckey in pairs(want) do
     eq(S.K.PARAM_COLOR_KEYS[key], ckey, "colour key of " .. key)
@@ -1780,12 +1780,16 @@ test("param_color_keys", function()
     end
     seen[key] = c
   end
-  eq(S.K.param_color("separation"), P.accent, "an unknown key takes the accent")
-  -- The washes come from the palette hue itself, not the fitted edge colour
+  eq(S.K.param_color("unknown"), P.accent, "an unknown key takes the accent")
+  -- The washes come from the palette hue itself, not the fitted edge colour (docs/design/pitch-correct-header.md:
+  -- Strength violet, Separation blue)
   local Theme = package.loaded["theme"]
-  local hue = { tighten = P.green, retune_speed = P.accent, tolerance = P.yellow, slide_in = P.orange }
+  local hue = { tighten = P.green, retune_speed = P.accent2, tolerance = P.yellow, slide_in = P.canvas.anchor,
+                separation = P.accent }
+  -- Slide In moves the start and end diamonds: it takes their colour
+  eq(S.K.param_color("slide_in"), P.canvas.anchor, "Slide In is the diamonds' colour")
   for key, c in pairs(hue) do eq(S.K.param_wash(key, 0.27), Theme.with_alpha(c, 0.27), "wash of " .. key) end
-  eq(S.K.param_wash("separation", 0.27), Theme.with_alpha(P.accent, 0.27), "an unknown key washes in the accent")
+  eq(S.K.param_wash("unknown", 0.27), Theme.with_alpha(P.accent, 0.27), "an unknown key washes in the accent")
 end)
 
 test("value_track_draws_track_then_fill", function()
@@ -4170,36 +4174,27 @@ test("hdr_plan_widths_ordered", function()
   local ok, err = pcall(function()
     local s = S.measure_header_static()
     local plans = S.K.HDR_PLANS
-    eq(#plans, 5, "plans")
+    eq(#plans, 3, "plans")
     for i = 1, #plans - 1 do
       local a, b = S.hdr_min_content_w(s, false, i), S.hdr_min_content_w(s, false, i + 1)
       if a < b then error(string.format("plan %d (%g) is narrower than plan %d (%g)", i, a, i + 1, b), 0) end
     end
-    if S.hdr_min_content_w(s, false, 1) <= S.hdr_min_content_w(s, false, 3) then error("one row is not wider", 0) end
-    if S.hdr_min_content_w(s, false, 3) <= S.hdr_min_content_w(s, false, 5) then error("two rows are not wider", 0) end
-    local function has_range(plan)
-      for _, row in ipairs(plan.rows) do
-        for _, id in ipairs(row) do if id == "range" then return true end end
-      end
-      return false
-    end
-    -- The Range box is the first unit to go: each plan with it is followed by the same plan without it
-    eq(has_range(plans[1]), true); eq(has_range(plans[2]), false); eq(has_range(plans[3]), true)
-    eq(has_range(plans[4]), false); eq(has_range(plans[5]), false, "not at the narrowest")
-    if S.hdr_min_content_w(s, false, 1) <= S.hdr_min_content_w(s, false, 2) then error("the box takes width", 0) end
-    eq(#plans[1].rows, 1, "one row"); eq(#plans[2].rows, 1, "one row")
-    eq(#plans[3].rows, 2, "Clip row + Values row"); eq(#plans[4].rows, 2); eq(#plans[5].rows, 6, "narrow")
+    if S.hdr_min_content_w(s, false, 1) <= S.hdr_min_content_w(s, false, 2) then error("one row is not wider", 0) end
+    if S.hdr_min_content_w(s, false, 2) <= S.hdr_min_content_w(s, false, 3) then error("two rows are not wider", 0) end
+    -- docs/design/pitch-correct-header.md: every plan holds the title (with Range) and the five values, no pill and
+    -- no Separation (it is in the note menu)
     for pi, plan in ipairs(plans) do
-      eq(plan.captions, nil, "plan " .. pi .. " has no captions")
+      local ids = {}
       for _, row in ipairs(plan.rows) do
-        for _, id in ipairs(row) do
-          if id:sub(1, 4) == "cap_" then error("plan " .. pi .. " has a caption unit " .. id, 0) end
-        end
+        for _, id in ipairs(row) do ids[#ids + 1] = id end
       end
+      eq(table.concat(ids, ","), "brand,badge,key,scale,range,mode,tight,tol,strength,slide", "plan " .. pi .. " units")
+      eq(plan.captions, nil, "plan " .. pi .. " has no captions")
     end
+    eq(#plans[1].rows, 1, "one row"); eq(#plans[2].rows, 2, "title row + values row"); eq(#plans[3].rows, 5, "narrow")
     -- The first-use window is sized for the two-row plan
     local w2, rows = S.hdr_min_content_w(s, true)
-    eq(w2, S.hdr_min_content_w(s, false, 3), "first use: two rows with the Range box"); eq(rows, 2, "first use: two rows")
+    eq(w2, S.hdr_min_content_w(s, false, 2), "first use: two rows"); eq(rows, 2, "first use: two rows")
     -- Strength and Slide In are measured in the default font, as the other values: nothing pushes a font
     local Theme, pushes = package.loaded["theme"], 0
     local push = Theme.push_font

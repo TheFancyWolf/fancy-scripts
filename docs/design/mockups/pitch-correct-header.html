@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pitch Correct header: round 7 (option 1 header, Separation in the note menu)</title>
+<style>
+  :root {
+    --bg: #181818; --frame: #2a2a2a; --text: #dcdcdc; --dim: #a0a0a0; --hair: #3a3a3a;
+    --blue: #46b9fe; --violet: #a990f5; --green: #44cd8c; --yellow: #fec13a; --orange: #f5853f;
+    --badge: #3aa57a; --badge-text: #0d1f17; --canvas: #1e1e1e; --popup: #2e2e2e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 32px 48px; background: #101010; color: var(--text);
+    font: 13px/1.45 -apple-system, "Fira Sans", system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .lede { color: var(--dim); margin: 0 0 20px; max-width: 1040px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 30px 0 6px; }
+  h2 b { color: var(--text); }
+  .tag { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 8px; background: #2d4a2d; color: #9fe0a0; margin-left: 6px; text-transform: none; letter-spacing: 0; }
+
+  .wrap { overflow-x: auto; padding: 4px 0 2px; }
+  .bar { display: flex; align-items: center; height: 36px; background: var(--bg); border-top: 1px solid #000;
+    border-bottom: 1px solid #000; min-width: 1640px; font-size: 12px; padding: 0 8px; }
+  .s { width: 4px; flex: none; } .m { width: 8px; flex: none; } .xl { width: 28px; flex: none; } .spring { flex: 1; }
+
+  .ctl { height: 22px; display: inline-flex; align-items: center; padding: 0 8px; background: var(--frame);
+    border-radius: 2px; white-space: nowrap; flex: none; position: relative; color: var(--text); }
+  .ctl.center { justify-content: center; }
+  .combo { padding-right: 0; justify-content: space-between; }
+  .arrow { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; }
+  .dis { color: #6c6c6c; }
+  .icon { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .icon svg { width: 14px; height: 14px; }
+  .brand { width: 22px; height: 22px; border-radius: 5px; background: #1c1c1c; border: 1px solid #3a3a3a; flex: none; }
+  .badge { background: var(--badge); color: var(--badge-text); }
+  .crumb { display: inline-flex; align-items: center; height: 22px; padding: 0 6px; border-radius: 2px; flex: none;
+    white-space: nowrap; color: var(--text); font-size: 13px; }
+  .crumb .c { font-size: 8px; color: var(--dim); margin-left: 5px; }
+  .crumb.hover { background: var(--frame); }
+  .crumb.title { font-weight: 600; }
+  .dot { color: #555; margin: 0 2px; flex: none; }
+
+  .meter { overflow: hidden; }
+  .meter > i { position: absolute; left: 0; top: 0; bottom: 0; width: calc(100% * var(--f));
+    background: color-mix(in srgb, var(--c) 22%, transparent); }
+  .meter > b { position: absolute; top: 0; bottom: 0; width: 2px;
+    left: clamp(0px, calc(100% * var(--f) - 1px), calc(100% - 2px)); background: var(--c); }
+  .meter > span { position: relative; }
+  .cap { color: var(--dim); font-size: 11px; margin-top: 6px; max-width: 900px; }
+
+  /* canvas + note menu */
+  .scene { display: flex; gap: 40px; align-items: flex-start; margin-top: 8px; flex-wrap: wrap; }
+  .canvas { width: 640px; height: 560px; background: var(--canvas); border: 1px solid #000; position: relative; overflow: hidden; }
+  .lane { position: absolute; left: 0; right: 0; height: 1px; background: #262626; }
+  .note { position: absolute; height: 26px; border: 1px solid #4b8fbf; background: #2b4e66; border-radius: 2px; }
+  .note.sel { border-color: #fff; }
+  .note.prev { border: 1px dashed var(--blue); background: #2b4e6680; }
+  .menu { position: absolute; width: 330px; background: var(--popup); border: 1px solid #000; border-radius: 4px; padding: 4px 0;
+    font-size: 12px; box-shadow: 0 8px 22px #000a; }
+  .menu .it { padding: 3px 10px 3px 26px; position: relative; display: flex; justify-content: space-between; }
+  .menu .it .k { color: var(--dim); }
+  .menu .on::before { content: "✓"; position: absolute; left: 9px; }
+  .menu .grey { color: #6c6c6c; }
+  .menu hr { border: 0; border-top: 1px solid #1d1d1d; margin: 4px 0; }
+  .menu .vr { display: grid; grid-template-columns: 74px 1fr 22px; align-items: center; gap: 6px; padding: 2px 10px; }
+  .menu .vr .ctl { width: 100%; background: #3a3a3a; justify-content: flex-start; }
+  .menu .vr .ctl.center { justify-content: center; }
+  .menu .vr .ctl.combo { justify-content: space-between; }
+  .menu .vr .r { color: var(--dim); text-align: center; }
+  .menu .vr .r.lit { color: var(--text); }
+  .menu .vr .edge { box-shadow: inset 2px 0 0 var(--blue); }
+  .menu .vr.dimrow { opacity: .55; }
+  .menu .vr.new { background: #1f3a4d; }
+  .menu .name { padding: 3px 10px; color: var(--dim); }
+
+  .box { max-width: 1060px; border-left: 3px solid #ff5c8a; padding: 4px 0 4px 14px; margin-top: 18px; }
+  .box p, .box li { margin: 5px 0; }
+  .box ul { margin: 4px 0; padding-left: 18px; }
+  code { background: #222; padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<h1>Pitch Correct header: round 7</h1>
+<p class="lede">The header uses option 1 (the item info as a title, the controls as boxes) and no longer has Separation.
+Separation moves into the note right-click menu as a value row.</p>
+
+<!-- ===================== HEADER ===================== -->
+<h2><b>Header</b> · 1 note selected, then nothing selected</h2>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge" style="width:130px">07_LeadVox copy</span><span class="m"></span>
+  <span class="crumb title">A#<span class="c">▼</span></span>
+  <span class="crumb title">User<span class="c">▼</span></span>
+  <span class="dot">·</span>
+  <span class="crumb">A#3–D4<span class="c">▼</span></span>
+  <span class="xl"></span>
+  <span class="ctl combo" style="width:86px">Natural<span class="arrow">▼</span></span><span class="s"></span>
+  <span class="ctl center meter" style="width:128px;--f:0;--c:var(--green)"><i></i><b></b><span>Tighten 0%</span></span><span class="s"></span>
+  <span class="ctl center meter" style="width:128px;--f:.16;--c:var(--yellow)"><i></i><b></b><span>Tolerance 8¢</span></span><span class="s"></span>
+  <span class="ctl center meter" style="width:136px;--f:1;--c:var(--violet)"><i></i><b></b><span>Strength 100%</span></span><span class="s"></span>
+  <span class="ctl center meter" style="width:128px;--f:0;--c:var(--orange)"><i></i><b></b><span>Slide In 0%</span></span>
+  <span class="spring"></span>
+  <span class="icon"><svg viewBox="0 0 14 14"><circle cx="3" cy="7" r="1.3" fill="#dcdcdc"/><circle cx="7" cy="7" r="1.3" fill="#dcdcdc"/><circle cx="11" cy="7" r="1.3" fill="#dcdcdc"/></svg></span><span class="s"></span>
+  <span class="icon" style="color:var(--blue)"><svg viewBox="0 0 14 14"><rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor"/><rect x="8" y="3" width="4" height="8" fill="currentColor"/></svg></span>
+  <span class="s"></span><span class="s"></span>
+  <span class="icon"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="#dcdcdc" stroke-width="1.6"/></svg></span>
+</div></div>
+<div class="wrap"><div class="bar">
+  <span class="brand"></span><span class="m"></span>
+  <span class="ctl badge" style="width:130px">07_LeadVox copy</span><span class="m"></span>
+  <span class="crumb title">A#<span class="c">▼</span></span>
+  <span class="crumb title hover">User<span class="c">▼</span></span>
+  <span class="dot">·</span>
+  <span class="crumb">A#3–D4<span class="c">▼</span></span>
+  <span class="xl"></span>
+  <span class="ctl combo" style="width:86px">Natural<span class="arrow">▼</span></span><span class="s"></span>
+  <span class="ctl center dis" style="width:128px">Tighten –</span><span class="s"></span>
+  <span class="ctl center dis" style="width:128px">Tolerance –</span><span class="s"></span>
+  <span class="ctl center dis" style="width:136px">Strength –</span><span class="s"></span>
+  <span class="ctl center dis" style="width:128px">Slide In –</span>
+  <span class="spring"></span>
+  <span class="icon"><svg viewBox="0 0 14 14"><circle cx="3" cy="7" r="1.3" fill="#dcdcdc"/><circle cx="7" cy="7" r="1.3" fill="#dcdcdc"/><circle cx="11" cy="7" r="1.3" fill="#dcdcdc"/></svg></span><span class="s"></span>
+  <span class="icon" style="color:var(--blue)"><svg viewBox="0 0 14 14"><rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor"/><rect x="8" y="3" width="4" height="8" fill="currentColor"/></svg></span>
+  <span class="s"></span><span class="s"></span>
+  <span class="icon"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="#dcdcdc" stroke-width="1.6"/></svg></span>
+</div></div>
+<p class="cap">The bar is shorter than in round 5 without Separation. The header now does one job: how the selected
+  notes are corrected, with the item's key, scale and range as its title.</p>
+
+<!-- ===================== NOTE MENU ===================== -->
+<h2><b>Note right-click menu</b> · today's menu, with Separation added, while it is being dragged</h2>
+<div class="scene">
+  <div>
+  <div class="canvas" style="height:440px;width:520px">
+    <div class="lane" style="top:40px"></div><div class="lane" style="top:72px"></div><div class="lane" style="top:104px"></div>
+    <div class="note" style="left:20px;top:43px;width:60px"></div>
+    <div class="note prev" style="left:100px;top:75px;width:58px"></div>
+    <div class="note prev" style="left:162px;top:75px;width:36px"></div>
+    <div class="note prev" style="left:202px;top:75px;width:30px"></div>
+    <div class="note" style="left:270px;top:43px;width:60px"></div>
+    <div class="menu" style="left:150px;top:118px">
+      <div class="it">Bypass <span class="k">B</span></div>
+      <div class="it">Reset to Original Pitch <span class="k">R</span></div>
+      <hr>
+      <div class="it">Add Pitch Point Here <span class="k">Double-click</span></div>
+      <div class="it grey">Reset Pitch Points (0)</div>
+      <hr>
+      <div class="vr new"><span>Separation</span><span class="ctl meter center" style="--f:.62;--c:var(--blue)"><i></i><b></b><span>62%</span></span><span class="r lit">↺</span></div>
+      <hr>
+      <div class="vr"><span>Mode</span><span class="ctl combo">Natural<span class="arrow">▼</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Tighten</span><span class="ctl meter center" style="--f:0;--c:var(--green)"><i></i><b></b><span>0%</span></span><span class="r">↺</span></div>
+      <div class="vr dimrow"><span>Tolerance</span><span class="ctl meter center" style="--f:.16;--c:var(--yellow)"><i></i><b></b><span>8 ¢</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Strength</span><span class="ctl meter center" style="--f:1;--c:var(--violet)"><i></i><b></b><span>100%</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Slide In</span><span class="ctl meter center" style="--f:0;--c:var(--orange)"><i></i><b></b><span>0%</span></span><span class="r">↺</span></div>
+      
+      <hr>
+      <div class="name"><b style="color:var(--text)">C4 +9¢ · In Scale</b></div>
+    </div>
+  </div>
+  <div class="cap"><b style="color:var(--text)">A · its own row above Mode</b> <span class="tag">my pick</span><br>First, how the singing is
+    cut into notes, then how the notes are corrected. The line between them shows they are different kinds of value.</div>
+  </div>
+  <div>
+  <div class="canvas" style="height:440px;width:520px">
+    <div class="lane" style="top:40px"></div><div class="lane" style="top:72px"></div><div class="lane" style="top:104px"></div>
+    <div class="note" style="left:20px;top:43px;width:60px"></div>
+    <div class="note prev" style="left:100px;top:75px;width:58px"></div>
+    <div class="note prev" style="left:162px;top:75px;width:36px"></div>
+    <div class="note prev" style="left:202px;top:75px;width:30px"></div>
+    <div class="note" style="left:270px;top:43px;width:60px"></div>
+    <div class="menu" style="left:150px;top:118px">
+      <div class="it">Bypass <span class="k">B</span></div>
+      <div class="it">Reset to Original Pitch <span class="k">R</span></div>
+      <hr>
+      <div class="it">Add Pitch Point Here <span class="k">Double-click</span></div>
+      <div class="it grey">Reset Pitch Points (0)</div>
+      <hr>
+      
+      <div class="vr"><span>Mode</span><span class="ctl combo">Natural<span class="arrow">▼</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Tighten</span><span class="ctl meter center" style="--f:0;--c:var(--green)"><i></i><b></b><span>0%</span></span><span class="r">↺</span></div>
+      <div class="vr dimrow"><span>Tolerance</span><span class="ctl meter center" style="--f:.16;--c:var(--yellow)"><i></i><b></b><span>8 ¢</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Strength</span><span class="ctl meter center" style="--f:1;--c:var(--violet)"><i></i><b></b><span>100%</span></span><span class="r">↺</span></div>
+      <div class="vr"><span>Slide In</span><span class="ctl meter center" style="--f:0;--c:var(--orange)"><i></i><b></b><span>0%</span></span><span class="r">↺</span></div>
+      <hr>
+      <div class="vr new"><span>Separation</span><span class="ctl meter center" style="--f:.62;--c:var(--blue)"><i></i><b></b><span>62%</span></span><span class="r lit">↺</span></div>
+      <hr>
+      <div class="name"><b style="color:var(--text)">C4 +9¢ · In Scale</b></div>
+    </div>
+  </div>
+  <div class="cap"><b style="color:var(--text)">B · last, after Slide In</b><br>The correction rows stay exactly as they are today, and
+    Separation comes after them behind a line. It's further from the hand when the menu opens near the top of the
+    window.</div>
+  </div>
+</div>
+<div class="box">
+  <p><b>Built from your screenshot of today's menu:</b> Bypass, Reset to Original Pitch, the pitch point entries, the
+    five value rows, and the note's name. Snap, Quantize, Split and Merge stay in the note action bar, as they are
+    now. The value rows are drawn with the new meter fill here too: the menu and the header share
+    <code>K.value_fill</code>, so they change together. The Separation row is tinted only to point it out.</p>
+  <p><b>The live preview still works.</b> The menu stays open while you drag, and the selected stretch re-splits on the
+    canvas (dashed notes). Because the menu opens below and to the right of the pointer, the stretch to the left of the
+    note stays visible. The part to the right can be covered.</p>
+</div>
+
+<div class="box">
+  <p><b>What moving Separation into the note menu means</b></p>
+  <ul>
+    <li><b>The whole item:</b> Cmd+A, then right-click any note. I'd store the item's value when every note is selected,
+      so new notes and the item's default stay in step.</li>
+    <li><b>An item not analysed yet</b> has no notes to right-click. Its Separation for the first analysis moves to the
+      Analyze settings next to Vocal Range, which the Range dropdown's Re-Analyze… opens.</li>
+    <li><b>Defaults and Apply to Other Items</b> for Separation: the row gets the same right-click menu the header value
+      had (Set as System / Track Default, Apply to Other Items…).</li>
+    <li><b>Discoverability is the cost.</b> It goes from always visible to one right-click away. That's fine for a dial
+      you set once per take and touch up occasionally, but the Shortcuts list should name it ("Right-click a note:
+      … Separation …").</li>
+  </ul>
+</div>
+
+</body>
+</html>

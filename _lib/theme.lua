@@ -755,13 +755,10 @@ local function build_canvas_fancy(P)
   C.note_wave            = with_alpha(P.text, 0.22)
   -- One colour per parameter of Pitch Correct, the same in its value bars, drag readouts and canvas highlights
   C.param_tighten         = P.green
-  C.param_strength        = P.accent
+  C.param_strength        = P.accent2
   C.param_tolerance       = P.yellow
-  -- Slide In: the palette orange, lightened at the same hue as far as 3:1 on every note fill needs (it edges spans
-  -- that run over the blocks); the other three already reach it
-  local rows_f = { C.row, C.row_black, C.row_tonic, C.row_dim, C.row_dim_black, C.row_plain, C.row_plain_black }
-  C.param_slide_in        = fit_hue(P.orange, concat_lists(rows_f, over_each({ C.note_fill, C.note_edited,
-    C.note_selected, C.note_selected_edited }, rows_f)), 3.0)
+  C.param_separation      = P.accent
+  -- Slide In: set with the anchor diamonds below (it moves them)
   -- Zone highlights and trim handles (over a note block)
   C.zone_drift      = with_alpha(P.blue, 0.267)
   C.zone_shift      = 0xFFAA4444
@@ -783,6 +780,7 @@ local function build_canvas_fancy(P)
   C.trend           = 0x00FFFFFF
   C.spot            = 0xFFFF00FF
   C.anchor          = 0x00FFFFFF
+  C.param_slide_in  = C.anchor   -- Slide In moves the start and end diamonds: it takes their colour
   C.marker_split      = with_alpha(P.blue, 0.67)
   C.marker_split_text = P.blue_l
   C.marquee_fill    = with_alpha(P.accent, 0.18)
@@ -945,9 +943,8 @@ local function build_canvas_match(P)
   C.span_edge = fit_contrast(P.yellow, shown, 3.0, rows, true)
   -- One colour per parameter (value bars, drag readouts, canvas highlights): each hue fitted on rows and blocks
   C.param_tighten   = fit_hue(P.green, shown, 3.0, rows)
-  C.param_strength  = fit_hue(P.accent, shown, 3.0, rows, { C.param_tighten })
+  C.param_strength  = fit_hue(P.accent2, shown, 3.0, rows, { C.param_tighten })
   C.param_tolerance = fit_hue(P.yellow, shown, 3.0, rows, { C.param_tighten, C.param_strength })
-  C.param_slide_in  = fit_hue(P.orange, shown, 3.0, rows, { C.param_tighten, C.param_strength, C.param_tolerance })
   local curve_on = concat_lists(shown, over_each({ C.vibrato }, shown)) -- ... and the wash over those: every persistent surface
   local line_on  = concat_lists(curve_on, over_each({ C.ruler_bg }, rows))    -- the playhead also crosses the ruler strip
   C.trace      = fit_contrast(with_alpha(P.text, 0.90), line_on, 3.0, rows, true)   -- raw pitch trace: text colour (90 % alpha)
@@ -959,6 +956,10 @@ local function build_canvas_match(P)
   C.preview    = fit_contrast(toward(P.green, 0.15), curve_on, 3.0, rows, true)   -- corrected-pitch preview: opaque, as saturated a green as 3:1 allows
   C.trend      = fit_contrast(C.trend, curve_on, 3.0, rows, true)                -- trend line: the Fancy cyan (apart from marker_split's violet)
   C.anchor     = C.trend                                                         -- trend anchor diamond: same as the trend
+  -- Slide In moves the start and end diamonds: it takes their colour; Separation the accent, kept apart from the rest
+  C.param_slide_in   = C.anchor
+  C.param_separation = fit_hue(P.accent, shown, 3.0, rows,
+    { C.param_tighten, C.param_strength, C.param_tolerance, C.param_slide_in })
   C.spot       = fit_contrast(P.yellow, curve_on, 3.0, rows, true)               -- smart-spot circle: yellow
   -- Split markers are drawn before the wash: the line on rows and blocks, its label on rows and blocks
   C.marker_split      = fit_contrast(with_alpha(P.blue, 0.67), shown, 3.0, rows, true)   -- split-point line: blue (67 % alpha)
@@ -1701,6 +1702,17 @@ function Theme.icons.tri_right(dl, cx, cy, hs, col)
     ox - math.floor(hs * 0.4), oy - math.floor(hs * 0.7),
     ox - math.floor(hs * 0.4), oy + math.floor(hs * 0.7),
     ox + math.floor(hs * 0.6), oy, col)
+end
+
+--- ⋯ More (three dots in a row).
+--- Use for: overflow menus drawn as frameless icon buttons.
+function Theme.icons.more(dl, cx, cy, hs, col)
+  local ox, oy = math.floor(cx), math.floor(cy)
+  local r = math.max(1, hs * 0.18)
+  local step = math.floor(hs * 0.65)
+  for i = -1, 1 do
+    reaper.ImGui_DrawList_AddCircleFilled(dl, ox + i * step, oy, r, col)
+  end
 end
 
 --- Side panel toggle (a window outline whose right-hand pane is filled).
@@ -2819,6 +2831,57 @@ local function _begin_combo_btn(ctx, id, preview, flags)
   return open
 end
 
+--- A combo that reads as text: no frame and no arrow button at rest, a button face on hover, and the same arrow a
+--- framed combo has, at its right end. It is as wide as its preview (the caller keeps a fixed slot around it if
+--- the layout must not move). Use for title-style selectors (an item's key, scale, range).
+--- @param ctx userdata  ImGui context
+--- @param id string  Combo ID ("##key")
+--- @param preview string  Text shown
+--- @param opts table|nil  opts.font: font pushed for the preview only (e.g. a bold font); opts.flags: extra ComboFlags;
+---   opts.list_w: the list's least width (rows that size to the popup, like Theme.selectable, need it: the combo itself
+---   is only as wide as its text); opts.w: a fixed width (the arrow sits at the right end either way, so with a fixed
+---   width the combo never changes size with its text; measure it with Theme.frameless_combo_w on the longest text)
+--- @return boolean open, number w  Result of ImGui_BeginCombo, and the width drawn (Theme.frameless_combo_w)
+function Theme.begin_frameless_combo(ctx, id, preview, opts)
+  opts = opts or {}
+  local P, L = _get_palette(), Theme.layout
+  local pushed = opts.font and Theme.push_font(ctx, opts.font)
+  local w = opts.w or Theme.frameless_combo_w(ctx, preview)
+  local fh = reaper.ImGui_GetFrameHeight(ctx)
+  local font_size = reaper.ImGui_GetFontSize(ctx)
+  local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+  local dl = reaper.ImGui_GetWindowDrawList(ctx)   -- the holding window's: when open, the popup is current after Begin
+  reaper.ImGui_SetNextItemWidth(ctx, w)
+  if opts.list_w then
+    -- ImGui's own list height (8 rows), with the width the rows need
+    local max_h = reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 8 + L.md * 2
+    reaper.ImGui_SetNextWindowSizeConstraints(ctx, math.max(opts.list_w, w), 0, math.huge, max_h)
+  end
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),        0)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.btn_h)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),  P.btn_a)
+  reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), 0)   -- no outline: it reads as text
+  local open = reaper.ImGui_BeginCombo(ctx, id, preview,
+    reaper.ImGui_ComboFlags_NoArrowButton() | (opts.flags or 0))
+  reaper.ImGui_PopStyleVar(ctx)
+  reaper.ImGui_PopStyleColor(ctx, 3)
+  if pushed then Theme.pop_font(ctx, pushed) end
+  -- The arrow exactly as a framed combo draws it (ImGui's RenderArrow: a square of the frame height at the right
+  -- end, the font's size and the text colour), so a frameless and a framed combo side by side match
+  local r = font_size * 0.40
+  local cx, cy = x + w - fh * 0.5, y + fh * 0.5
+  reaper.ImGui_DrawList_AddTriangleFilled(dl, cx, cy + r * 0.75, cx - r * 0.866, cy - r * 0.75,
+    cx + r * 0.866, cy - r * 0.75, P.text)
+  return open, w
+end
+
+--- The width Theme.begin_frameless_combo draws `preview` at, in the font pushed now (push the same font the combo
+--- uses to measure it): the frame padding, the text, the padding again and the arrow's square (as a framed combo).
+function Theme.frameless_combo_w(ctx, preview)
+  local L = Theme.layout
+  return reaper.ImGui_CalcTextSize(ctx, preview) + L.md * 2 + reaper.ImGui_GetFrameHeight(ctx)
+end
+
 --- Renders a standardized combo box wrapping ImGui_BeginCombo.
 --- Handles label resolution, item iteration, and selection state.
 --- The preview is a button face; list rows are Theme.selectable rows (hover, select tint, accent bar).
@@ -2833,6 +2896,9 @@ end
 ---   opts.get_label   (function) Custom function(item, idx) -> string
 ---   opts.disabled    (boolean)  Whether the combo is disabled
 ---   opts.tooltip     (string)   Hover tooltip text
+---   opts.frameless   (boolean)  Draw as text with a caret (Theme.begin_frameless_combo); opts.w fixes its width
+---   opts.font        (userdata) With frameless: the font of the preview
+---   opts.list_w      (number)   With frameless: the list's least width (measure once, e.g. Theme.calc_combo_width)
 --- @return number new_idx, boolean changed  The selected 1-based index and whether it changed
 function Theme.combo(ctx, id, items, selected_idx, opts)
   opts = opts or {}
@@ -2843,7 +2909,7 @@ function Theme.combo(ctx, id, items, selected_idx, opts)
     reaper.ImGui_BeginDisabled(ctx)
   end
 
-  if opts.w then
+  if opts.w and not opts.frameless then
     reaper.ImGui_SetNextItemWidth(ctx, opts.w)
   end
 
@@ -2855,7 +2921,13 @@ function Theme.combo(ctx, id, items, selected_idx, opts)
   local new_idx = selected_idx
   local changed = false
 
-  if _begin_combo_btn(ctx, id, preview) then
+  local open
+  if opts.frameless then
+    open = Theme.begin_frameless_combo(ctx, id, preview, { font = opts.font, list_w = opts.list_w, w = opts.w })
+  else
+    open = _begin_combo_btn(ctx, id, preview)
+  end
+  if open then
     for i, item in ipairs(items) do
       local lbl = _get_combo_item_label(item, i, opts.get_label) .. "##item_" .. i
       local is_sel = (selected_idx == i)

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.36.0
+-- @version 2.37.0
 -- @changelog
---   Separation shows the split live while you drag it, for the selected notes or the whole item, and letting go keeps exactly what you saw (Esc puts everything back). Notes re-split on their own now remember their Separation: the bar keeps showing it, and a selection split at different values shows a range such as 40-60%.
+--   A cleaner top bar. The item's key, scale and vocal range read as a title ("A# Major A#3-D4"), each a dropdown; pick a vocal range there to analyze the item again with it. The values follow in a fixed order, Mode first and centred on the notes, each filled solid up to its value. Separation moved to the note right-click menu (above Mode), the selection count to the bottom of the canvas, and Apply to Other Items and the default entries to the "..." menu. Strength is now violet, Separation blue, Slide In the cyan of the diamonds it moves.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -8011,20 +8011,45 @@ local function param_drag(pctx, id, label, value, lo, hi, fmt, speed)
   return rv == true, v, committed, false, false
 end
 
---- The range fill of a value control (the top bar and the note menu), drawn on the item just submitted: a track
---- along the bottom edge of the frame and, on it, the part from lo_frac to hi_frac (0..1 of the range) in `color`.
---- frame_w (optional): the width of the control's frame, for a control with its label drawn right of it (the item's
---- rectangle includes that label).
-K.value_fill = function(vctx, lo_frac, hi_frac, color, frame_w)
-  local x1, _ = reaper.ImGui_GetItemRectMin(vctx)
-  local x2, y2 = reaper.ImGui_GetItemRectMax(vctx)
-  if not (x1 and x2 and y2) then return end
+--- The meter of a value control (the top bar and the note menu, docs/design/pitch-correct-header.md, style D of
+--- docs/design/mockups/pitch-correct-value-colors.html): a solid fill of the value's colour from lo_frac to hi_frac
+--- (0..1 of the range) over the item just submitted (a param_drag), and the part of the control's text over the fill
+--- drawn again in a colour readable on it (Theme.label_on), so the text reads across the fill's edge. `text` is what
+--- the drag shows (string.format of its format with its value), centred as the drag centres it. frame_w (optional):
+--- the frame's width when the item is wider. Nothing is drawn without a `color` (a disabled control).
+K.meter_draw = function(mctx, lo_frac, hi_frac, color, text, frame_w)
+  if not color then return end
+  -- The drag is the last item (ImGui's End restores it after the typed entry's popup)
+  local x1, y1 = reaper.ImGui_GetItemRectMin(mctx)
+  local x2, y2 = reaper.ImGui_GetItemRectMax(mctx)
+  if not (x1 and y1 and x2 and y2) then return end
   if frame_w then x2 = x1 + frame_w end
-  K.value_track(reaper.ImGui_GetWindowDrawList(vctx), x1, x2, y2, lo_frac, hi_frac, color)
+  lo_frac = math.max(0, math.min(1, lo_frac or 0))
+  hi_frac = math.max(lo_frac, math.min(1, hi_frac or 0))
+  local w = x2 - x1
+  local fx1, fx2 = x1 + w * lo_frac, x1 + w * hi_frac
+  if fx2 - fx1 < 1 then return end
+  local dl = reaper.ImGui_GetWindowDrawList(mctx)
+  -- Nothing may show outside the frame's rounded corners: the fill takes the frame's rounding on the side(s) it
+  -- reaches
+  local r = reaper.ImGui_GetStyleVar(mctx, reaper.ImGui_StyleVar_FrameRounding()) or 0
+  local flags = 0
+  if fx1 <= x1 + r then flags = flags | reaper.ImGui_DrawFlags_RoundCornersLeft() end
+  if fx2 >= x2 - r then flags = flags | reaper.ImGui_DrawFlags_RoundCornersRight() end
+  if flags == 0 then flags = reaper.ImGui_DrawFlags_RoundCornersNone() end
+  reaper.ImGui_DrawList_AddRectFilled(dl, fx1, y1, fx2, y2, color, r, flags)
+  if text and text ~= "" then
+    local tw, th = reaper.ImGui_CalcTextSize(mctx, text)
+    local tx = x1 + math.max(0, (w - (tw or 0)) * 0.5)
+    local ty = y1 + ((y2 - y1) - (th or 0)) * 0.5
+    reaper.ImGui_DrawList_PushClipRect(dl, fx1, y1, fx2, y2, true)
+    reaper.ImGui_DrawList_AddText(dl, tx, ty, Theme.label_on(color), text)
+    reaper.ImGui_DrawList_PopClipRect(dl)
+  end
 end
 
---- The track K.value_fill draws, on any draw list: along the bottom edge y2 of a box spanning x1 .. x2 (the value
---- controls, and the readout of a value drag on the canvas, so they all look the same).
+--- The readout of a value drag on the canvas: a track along the bottom edge y2 of a box spanning x1 .. x2, and on
+--- it the part from lo_frac to hi_frac (0..1 of the range) in `color`.
 K.value_track = function(dl, x1, x2, y2, lo_frac, hi_frac, color)
   local L = Theme.layout
   local w = x2 - x1
@@ -8094,18 +8119,21 @@ K.PARAM_WASH = { span = 0.26, zone = 0.27 }
 --- The colour of the parameter `key`, the same wherever it shows: its value bar, its drag readout and its highlight
 --- on the canvas.
 K.PARAM_COLOR_KEYS = { tighten = "param_tighten", retune_speed = "param_strength", tolerance = "param_tolerance",
-                       slide_in = "param_slide_in" }
+                       slide_in = "param_slide_in", separation = "param_separation" }
 K.param_color = function(key)
   local P = Theme.get_palette()
   return P.canvas[K.PARAM_COLOR_KEYS[key] or ""] or P.accent
 end
 --- The wash of the parameter `key` at `alpha` (a K.PARAM_WASH value): its palette hue itself, not the fitted edge
 --- colour of K.param_color (fitted to contrast, that one can be far lighter or darker than the hue, and the note's
---- border and curves drawn over a wash of it would lose contrast).
-K.PARAM_HUE_KEYS = { tighten = "green", retune_speed = "accent", tolerance = "yellow", slide_in = "orange" }
+--- border and curves drawn over a wash of it would lose contrast). Slide In has no palette hue of its own: it takes
+--- the canvas colour of the start and end diamonds it moves (K.PARAM_HUE_CANVAS).
+K.PARAM_HUE_KEYS = { tighten = "green", retune_speed = "accent2", tolerance = "yellow", separation = "accent" }
+K.PARAM_HUE_CANVAS = { slide_in = "anchor" }
 K.param_wash = function(key, alpha)
   local P = Theme.get_palette()
-  return Theme.with_alpha(P[K.PARAM_HUE_KEYS[key] or ""] or P.accent, alpha)
+  local hue = P[K.PARAM_HUE_KEYS[key] or ""] or P.canvas[K.PARAM_HUE_CANVAS[key] or ""] or P.accent
+  return Theme.with_alpha(hue, alpha)
 end
 
 --- For a param_drag caller that writes the value while it moves. Call right after param_drag with `raw`, the caller's
@@ -11355,11 +11383,27 @@ local function draw_graph(draw_ctx, w, h)
       end
       reaper.ImGui_Separator(draw_ctx)
 
-      -- 4. The note's values: label | control | \xE2\x86\xBA rows (K.menu_row), in the top bar's order
-      local CM_LABELS = { "Mode", "Tighten", "Tolerance", "Strength", "Slide In" }
+      -- 4. The note's values: label | control | \xE2\x86\xBA rows (K.menu_row). First Separation, how the singing is cut
+      -- into notes (docs/design/pitch-correct-header.md), then the values that correct them, in the top bar's order
+      local CM_LABELS = { "Separation", "Mode", "Tighten", "Tolerance", "Strength", "Slide In" }
       local lay = K.menu_rows_layout(draw_ctx, CM_LABELS, Theme.calc_combo_width(draw_ctx, K.MODES))
       local scope = spread_n > 1 and string.format(K.CM_SCOPE_NOTES, spread_n) or K.CM_SCOPE_NOTE
       local RESET_LIT, RESET_DIM = "Back to the starting value.", "At the starting value."
+
+      -- Separation: the top bar's control (K.bar_frame), on the selected notes (a right-click selects the note); a
+      -- drag previews the re-split on the canvas while the menu stays open, letting go commits it
+      if K.bar_s then
+        local sep_reset
+        local sep_row = { id = "cm_sep_reset", label = "Separation", own = false,
+          lit_tip = RESET_LIT, dim_tip = RESET_DIM }
+        sep_row.draw = function()
+          local own
+          sep_reset, own = K.bar_frame(draw_ctx, nil, K.bar_s)("sep", { w = lay.ctrl_w })
+          sep_row.own = own == true
+        end
+        if K.menu_row(draw_ctx, lay, sep_row) and sep_reset then sep_reset() end
+        reaper.ImGui_Separator(draw_ctx)
+      end
 
       --- Every note the rows write to back to its starting value of `key` (the \xE2\x86\xBA and the double-click): one undo
       --- point when one changed
@@ -11403,9 +11447,10 @@ local function draw_graph(draw_ctx, w, h)
             -- param_drag tests the gestures right after the control
             if dim then reaper.ImGui_PushStyleColor(draw_ctx, reaper.ImGui_Col_Text(), P.text_dim) end
             s_changed, new_val, committed, reset = param_drag(draw_ctx, "cm_" .. key, "", cur_val, min_v, max_v, fmt)
+            -- The top bar's meter (K.meter_draw), in the parameter's colour
+            K.meter_draw(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), K.param_color(key),
+              string.format(fmt, cur_val), lay.ctrl_w)
             if dim then reaper.ImGui_PopStyleColor(draw_ctx) end
-            -- The top bar's range fill (K.value_fill), in the parameter's colour
-            K.value_fill(draw_ctx, 0, (cur_val - min_v) / (max_v - min_v), K.param_color(key), lay.ctrl_w)
             -- Name, what it does, why it does nothing now (if so), what it changes, the gestures
             if reaper.ImGui_IsItemHovered(draw_ctx, reaper.ImGui_HoveredFlags_ForTooltip())
                and not reaper.ImGui_IsItemActive(draw_ctx) then
@@ -12417,8 +12462,9 @@ K.INFO_SECTIONS = {
     { "Q", "Quantize selected note(s) to scale", panel = { "Edit", 6, "Quantize to scale" } },
     { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Edit", 4, "Bypass note" } },
     { "R / Backspace / Delete", "Reset note(s) to original detected pitch", panel = { "Edit", 3, "Reset pitch", "R" } },
-    { "Right-click a note", "Note menu: bypass, reset, pitch points, values", panel = { "Edit", 9, "Note menu", "Right-click" } },
-    { "Click the pill", "Apply Key, Scale and Separation to other items, or save as a default" },
+    { "Right-click a note", "Note menu: bypass, reset, pitch points, Separation (re-split the selected notes), values", panel = { "Edit", 9, "Note menu", "Right-click" } },
+    { "Click the range in the top bar", "Pick the singer's vocal range: the item is analyzed again with it" },
+    { "\xE2\x80\xA6 in the top bar", "Apply Key, Scale and Separation to other items, or save as a default" },
     { "Right-click a top bar value", "Reset, or apply it to other items" },
     { "Double-click a value", "Back to the starting value (selected notes)" },
     { K.MOD_LABEL .. "-click a value", "Type a number" },
@@ -13706,6 +13752,21 @@ K.SETTINGS_SECTIONS = {
   } },
 }
 
+--- The analysis card's Separation row (an item not analysed yet): the top bar's Separation control (K.bar_frame) on
+--- this item's value, which its first analysis uses; the \xE2\x86\xBA gives it the item default.
+K.CARD_SEP_SECTION = { id = "card_sep", rows = {
+  { id = "sep", label = "Separation",
+    is_default = function()
+      return not K.value_changed(state.separation, (K.item_default("separation", state.target_take_guid)))
+    end,
+    reset = function()
+      K.bar_write("separation", (K.item_default("separation", state.target_take_guid)), {}, 0)
+    end,
+    draw = function(w)
+      K.bar_frame(ctx, nil, K.bar_s)("sep", { w = w })
+    end },
+} }
+
 --- One section as a form: a row per setting (label | control | Reset), bound to `b` (K.settings_binding or
 --- K.form_binding). opts: locked (disable everything), stacked (label above the control, and the control takes the
 --- width left after Reset), label_w, control_w, reset_w (control_w is the whole width when stacked), reset_hint (the
@@ -13986,6 +14047,14 @@ K.form_card_form_draw = function(form, why)
       id = "card_detection",
     }
     K.form_rows_draw(detection, b, opts)
+    -- Separation of an item not analysed yet: its first analysis splits the notes with it (once analysed it is in the
+    -- note right-click menu, docs/design/pitch-correct-header.md). Not for a batch, which uses each item's own
+    if form.guid ~= "batch" and not K.form_card_has_notes() and K.bar_s then
+      K.gap(S.row_gap)
+      opts.id = "card_sep"
+      K.form_rows_draw(K.CARD_SEP_SECTION, b, opts)
+      opts.id = "card_detection"
+    end
     K.gap(S.disc_gap)
     local adv_open
     if stacked then
@@ -16909,6 +16978,25 @@ K.request_analyze = function()
   K.form_card_open()
 end
 
+--- The top bar's Range list: analyse the open item again with the VOCAL_RANGES `entry` (docs/design/pitch-correct-header.md,
+--- decided by the user: a pick re-analyses). The rest of its analysis values stay the item's own. When the item has
+--- edited notes the analysis card asks first, with this range in its form and the count of what is lost; otherwise
+--- the analysis starts at once (one undo point brings the notes back).
+K.range_pick = function(entry)
+  if not entry or state.is_analyzing or K.batch or state.pre then return end
+  local guid = state.target_take_guid
+  if not guid then return end
+  local form = K.form_copy(K.target_form() or K.form_new(guid, state.session_takes[guid]))
+  K.form_set(form, "range", entry)
+  form.values.auto_lo_st, form.values.auto_hi_st, form.values.auto_none = nil, nil, nil
+  if K.form_card_has_notes() and count_modified_notes() > 0 then
+    K.form_card_open()
+    if K.form_card_menu then K.form_card_menu.form = form end
+    return
+  end
+  start_analysis(form.values)
+end
+
 K.RESPLIT_UNDO = "Re-split item"   -- the undo label of K.resplit
 K.RESPLIT_STRETCH_UNDO = "Re-split selected notes"   -- the undo label of K.resplit_stretch
 K.STRETCH_NO_ANALYSIS = "This stretch has no analysis: Re-analyze the item"
@@ -17738,20 +17826,18 @@ end
 -------------------------------------------------------------------------------
 -- TOP BAR
 -------------------------------------------------------------------------------
--- The window's controls above the canvas, in three groups read from broad to specific (the note actions Snap,
--- Quantize, Split and Merge are on the canvas, in the note action bar under the selected note: K.draw_note_bar):
---   Clip          brand, target badge, Key, Scale
---   Values        the selection pill (what a drag changes: this item, or the selected notes; a click opens its
---                 menu), then three groups split by hairlines, all in the default font (no captions: each
---                 value's tooltip names its group): Notes (Separation), Correction (Mode, Tighten, Tolerance),
---                 Shaping (Strength, Slide In)
---   Right         "…" (Analyze / Cancel, Reset, Layers, Note Tone, Settings, Help) and Close, right-aligned on row 1
--- The Values units are drawn by K.bar_frame (see TOP BAR CONTROLS below); this
--- section places them. Every width is measured from the longest text its control can show. On how many rows the
--- units sit is a HDR_PLANS entry chosen from the content width alone (never from the selected item or the note
--- selection), so nothing jumps while working: as the width shrinks the groups wrap onto more rows, and at the
--- narrowest the Values group wraps inside itself. The item badge takes the width its row has left and truncates
--- its text with an ellipsis.
+-- The window's controls above the canvas (docs/design/pitch-correct-header.md), in two kinds told apart by how they
+-- are drawn, not by lines or backgrounds (the note actions are on the canvas, K.draw_note_bar; Separation is in the
+-- note right-click menu):
+--   Title         brand, item badge, then Key, Scale and Range as fixed-width frameless dropdowns ("A# ▾ User ▾ A#3–D4 ▾")
+--   Values        Mode, Tighten, Tolerance, Strength, Slide In: framed boxes, Mode first
+--   Right         "…" (Analyze / Cancel, Find Range and Key Again, Reset, Apply to Other Items, Defaults, Layers,
+--                 Note Tone, Settings, Help), Panel and Close, right-aligned on row 1
+-- The Values units are drawn by K.bar_frame (see TOP BAR CONTROLS below); this section places them. Every width
+-- (each title dropdown's slot included) is measured from the longest text its control can show. On how many rows
+-- the units sit is a HDR_PLANS entry chosen from the content width alone (never from the selected item or the note
+-- selection), so nothing jumps while working. The item badge takes the width its row has left and truncates its
+-- text with an ellipsis.
 
 local hdr_static = nil        -- widths that depend only on fonts and style (measured once)
 local hdr_was_docked = nil    -- IsWindowDocked of the previous frame (nil until known): size constraints are for floating windows only
@@ -17767,22 +17853,23 @@ do
   -- Why Analyze / Reset are disabled (in the More popup, beside the item)
   local HDR_REASON_NO_TARGET = K.REASON_NO_TARGET
   local HDR_REASON_NO_NOTES = "Analyze an item first"
-  local HDR_MORE_TIP = "Menu\n\nAnalyze, Analyze Selected Items, Find Range and Key Again, Reset, Layers, Note Tone,"
-    .. " Settings and Help."
+  local HDR_MORE_TIP = "Menu\n\nAnalyze, Analyze Selected Items, Find Range and Key Again, Reset, Apply to Other Items,"
+    .. " Defaults, Layers, Note Tone, Settings and Help."
   -- The right-click menu of Key and Scale (hdr_key_menu)
   local HDR_APPLY_KEY = "Apply Key and Scale to Other Items\xE2\x80\xA6"
+  -- The Range list (hdr_range_list)
+  local HDR_RANGE_HEAD = "Vocal range for analysis"
+  local HDR_RANGE_FOUND = "found %s"
+  local HDR_RANGE_TIP_PICK = "Click to pick the singer's range: the item is analyzed again with it."
+  -- "…": the entries for every value at once (they were the selection pill's menu)
+  local HDR_APPLY_ALL = "Apply to Other Items\xE2\x80\xA6"
 
-  -- The units of each group, and the group every unit belongs to (a separator is drawn where the group changes).
-  -- The Values group is the pill, then three named groups (K.BAR_GROUP: Notes, Correction, Shaping), split by
-  -- hairline separators.
-  local HDR_CLIP = { "brand", "badge", "key", "scale" }
-  local HDR_CLIP_RANGE = { "brand", "badge", "key", "scale", "range" }   -- with the read-only Range box after Scale
-  local HDR_VALUES = { "pill", "sep", "mode", "tight", "tol", "strength", "slide" }
-  K.BAR_GROUP = { pill = "values", sep = "notes", mode = "correction", tight = "correction", tol = "correction",
-    strength = "shaping", slide = "shaping" }
+  -- The units of each group, and the group every unit belongs to (the group gap goes where the group changes)
+  local HDR_CLIP = { "brand", "badge", "key", "scale", "range" }
+  local HDR_VALUES = { "mode", "tight", "tol", "strength", "slide" }
   local HDR_GROUP = {}
-  for _, id in ipairs(HDR_CLIP_RANGE) do HDR_GROUP[id] = "clip" end
-  for id, group in pairs(K.BAR_GROUP) do HDR_GROUP[id] = group end
+  for _, id in ipairs(HDR_CLIP) do HDR_GROUP[id] = "clip" end
+  for _, id in ipairs(HDR_VALUES) do HDR_GROUP[id] = "values" end
 
   --- One row holding the units of every list given, in order.
   local function hdr_row(...)
@@ -17793,20 +17880,17 @@ do
     return row
   end
 
-  -- From the widest to the narrowest (LG4). The Range box is the first unit to go when a row runs out of width:
-  -- every plan that holds it is followed by the same plan without it, before the groups wrap onto more rows. At the
-  -- narrowest the Values group wraps by group, Shaping on its own row, so the main controls stay together.
+  -- From the widest to the narrowest (LG4): one row; the title over the values; at the narrowest the title wraps
+  -- after the badge and the values wrap in pairs, Mode with Tighten.
   local HDR_PLANS = {
-    { rows = { hdr_row(HDR_CLIP_RANGE, HDR_VALUES) } },
     { rows = { hdr_row(HDR_CLIP, HDR_VALUES) } },
-    { rows = { HDR_CLIP_RANGE, HDR_VALUES } },
     { rows = { HDR_CLIP, HDR_VALUES } },
-    { rows = { { "brand", "badge" }, { "key", "scale" }, { "pill", "sep" }, { "mode", "tight" }, { "tol" },
-      { "strength", "slide" } } },
+    { rows = { { "brand", "badge" }, { "key", "scale", "range" }, { "mode", "tight" }, { "tol", "strength" },
+      { "slide" } } },
   }
   K.HDR_PLANS = HDR_PLANS
-  -- The plan a first-use window is sized for: two rows, with the Range box
-  local HDR_FIRST_USE_PLAN = HDR_PLANS[3]
+  -- The plan a first-use window is sized for: two rows
+  local HDR_FIRST_USE_PLAN = HDR_PLANS[2]
   for _, plan in ipairs(HDR_PLANS) do
     for r, row in ipairs(plan.rows) do
       for _, id in ipairs(row) do
@@ -17839,12 +17923,22 @@ do
     s.brand_sz = L.row_h
     s.row_h = math.max(L.row_h, s.brand_sz, s.close_sz, s.frame_h)
 
-    s.key_w = Theme.calc_combo_width(ctx, COMBO_LABELS.keys)
+    -- The title's frameless dropdowns (Theme.begin_frameless_combo): each a fixed width, its longest text with the
+    -- frame padding and the caret, so another key, scale or range never moves anything
+    local scale_names = { K.USER_SCALE_NAME }
+    for _, name in ipairs(COMBO_LABELS.scales) do scale_names[#scale_names + 1] = name end
+    local function slot_w(list)
+      local w = 0
+      for _, text in ipairs(list) do w = math.max(w, Theme.frameless_combo_w(ctx, text)) end
+      return w
+    end
+    s.key_w = slot_w(COMBO_LABELS.keys)
+    s.scale_w = slot_w(scale_names)
+    s.scale_list_w = Theme.calc_combo_width(ctx, scale_names)   -- the list's rows, in the default font
     -- Width of the Key list: Theme.selectable draws its text itself, so the popup only grows to fit if the
     -- rows are given the width of the longest name ("C# / Db") plus the text padding on both sides
     s.key_list_w = math.max(s.key_w, hdr_max_text_w(COMBO_LABELS.key_names) + L.sm * 2)
-    s.scale_w = Theme.calc_combo_width(ctx, COMBO_LABELS.scales)
-    s.more_w = hdr_text_w(HDR_ELLIPSIS) + s.pad_x
+    s.more_w = s.close_sz
     -- The Range box, as wide as the longest text it can show (LG3): "Auto", a range's name, "Custom", or two note
     -- names of the widest the listening pass can find ("G#4–G#4")
     local range_texts = { K.DASH_TEXT, K.CUSTOM_PRESET }
@@ -17855,7 +17949,15 @@ do
       if hdr_text_w(midi_to_name(st)) > hdr_text_w(midi_to_name(widest)) then widest = st end
     end
     range_texts[#range_texts + 1] = K.pre_range_text(widest, widest)
-    s.range_w = hdr_max_text_w(range_texts) + s.pad_x
+    s.range_w = Theme.frameless_combo_w(ctx, range_texts[1])
+    for _, text in ipairs(range_texts) do s.range_w = math.max(s.range_w, Theme.frameless_combo_w(ctx, text)) end
+    -- The Range list's note spans ("C2–B5"), once: they never change
+    s.range_spans = {}
+    for i, r in ipairs(VOCAL_RANGES) do
+      if not r.auto then
+        s.range_spans[i] = K.pre_range_text(math.floor(freq_to_note(r.min) + 0.5), math.floor(freq_to_note(r.max) + 0.5))
+      end
+    end
     s.no_target_w = hdr_text_w(HDR_NO_TARGET_TEXT) + s.pad_x  -- the badge never plans narrower than this
     s.badge_min_w = hdr_text_w(HDR_ELLIPSIS) + s.pad_x
     -- The item badge is always this wide (room allowing), so switching items never moves the controls after it;
@@ -17895,11 +17997,13 @@ do
     return result
   end
 
-  --- Gap placed before the unit `id` when it follows `prev` on the same row: a group break (with a separator
-  --- line in it) where the group changes, the standard gap inside the Clip group, tight everywhere else.
+  --- Gap placed before the unit `id` when it follows `prev` on the same row: the group gap where the group changes
+  --- (the least: on a row with the right group the values are centred on the note canvas, draw_header); in the title
+  --- a small one between Key, Scale and Range (their own padding does the rest); tight between values.
   local function hdr_gap_before(prev, id)
     local L = Theme.layout
     if HDR_GROUP[prev] ~= HDR_GROUP[id] then return L.xl end
+    if (id == "scale" and prev == "key") or (id == "range" and prev == "scale") then return L.sm end
     if HDR_GROUP[id] == "clip" then return L.md end
     return L.sm
   end
@@ -18073,15 +18177,11 @@ do
   end
 
   local function hdr_draw_key(hs)
-    local P, s = hs.P, hs.s
-    -- Previews the short name ("C#") but lists the full one ("C# / Db"), so it stays a plain BeginCombo.
-    -- Its preview takes the button face, like Scale's Theme.combo; popped before the list draws.
-    reaper.ImGui_SetNextItemWidth(ctx, s.key_w)
-    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),        P.btn)
-    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), P.btn_h)
-    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),  P.btn_a)
-    local key_open = reaper.ImGui_BeginCombo(ctx, "##key_selector", K.key_preview(state.key_idx))
-    reaper.ImGui_PopStyleColor(ctx, 3)
+    local s = hs.s
+    -- Previews the short name ("C#") but lists the full one ("C# / Db"), so it stays a plain combo: frameless, like
+    -- Scale and Range (the title)
+    local key_open = Theme.begin_frameless_combo(ctx, "##key_selector", K.key_preview(state.key_idx),
+      { w = s.key_w })
     if key_open then
       for i, k_info in ipairs(SCALE_KEYS) do
         local is_sel = (state.key_idx == i)
@@ -18107,45 +18207,83 @@ do
     -- preview is the scale's name; an index that names no scale previews the default's (K.scale_preview). The
     -- tooltip names the scale's relatives (K.scale_tooltip, kept per key and scale). While the item's user set is in
     -- use no row is selected and the box reads "User" (never a row of the list); picking any row removes the set
+    local preview = K.scale_preview(state.scale_idx, state.scale_user)
     local new_pos, changed = Theme.combo(ctx, "##scale_selector", K.SCALE_LIST,
       K.scale_display_pos(state.scale_idx, state.scale_user), {
-      w = s.scale_w,
-      placeholder = K.scale_preview(state.scale_idx, state.scale_user),
+      frameless = true, list_w = s.scale_list_w, w = s.scale_w,
+      placeholder = preview,
       tooltip = K.scale_tooltip(state.key_idx, state.scale_idx, state.scale_user),
     })
     if changed then K.scale_pick(new_pos) end
     hdr_key_menu("##ctx_scale", hs.has_target)
   end
 
-  --- The read-only Range box after Scale: the range the open item uses (K.range_box_text), its tooltip on hover.
+  --- The entries of the Range list (the dropdown and its right-click): the vocal ranges, the one in use ticked (Auto
+  --- shows what it found), then Find Range and Key Again and Re-Analyze…. A pick analyses the item again with that
+  --- range (K.range_pick); a disabled entry has its reason in its tooltip (EP2).
+  local function hdr_range_list(hs, values)
+    local s = hs.s
+    reaper.ImGui_TextDisabled(ctx, HDR_RANGE_HEAD)
+    local busy = state.is_analyzing or K.batch or state.pre
+    local reason = busy and K.REASON_ANALYZING or ((not hs.has_target) and HDR_REASON_NO_TARGET) or nil
+    local current = values and K.range_index(values) or 0
+    for i, r in ipairs(VOCAL_RANGES) do
+      local hint = s.range_spans[i]
+      if r.auto and values and type(values.auto_lo_st) == "number" and type(values.auto_hi_st) == "number" then
+        hint = string.format(HDR_RANGE_FOUND, K.pre_range_text(values.auto_lo_st, values.auto_hi_st))
+      end
+      local is_sel = (i == current)
+      if reaper.ImGui_MenuItem(ctx, r.name .. "###range_pick_" .. i, hint, is_sel, reason == nil) and not is_sel then
+        K.range_pick(r)
+      end
+      if reason and reaper.ImGui_IsItemHovered(ctx,
+          reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+        Theme.tooltip(ctx, reason)
+      end
+    end
+    reaper.ImGui_Separator(ctx)
+    if K.menu_entry(ctx, "Find Range and Key Again###range_find_again", K.find_again_reason(hs.has_target)) then
+      K.find_again_request()
+    end
+    local analyze_reason = (state.is_analyzing or K.batch) and K.REASON_ANALYZING
+      or ((not hs.has_target) and HDR_REASON_NO_TARGET) or nil
+    if K.menu_entry(ctx, hs.analyze_label .. "###range_analyze", analyze_reason) then
+      K.request_analyze()
+    end
+  end
+
+  --- Range in the title: the range the open item uses (K.range_box_text) as a frameless dropdown holding the Range
+  --- list; a right-click opens the same list. Its tooltip on hover.
   local function hdr_draw_range(hs)
     local s = hs.s
     local guid = hs.has_target and state.target_take_guid or nil
     local form = K.target_form()
     local box = K.range_box_args
-    box.has_target, box.data, box.values = hs.has_target, guid and state.session_takes[guid] or nil, form and form.values or nil
+    local data = guid and state.session_takes[guid] or nil
+    box.has_target, box.data, box.values = hs.has_target, data, form and form.values or nil
     box.track_name = nil
-    Theme.badge(ctx, hdr_fit_text(K.range_box_text(box), s.range_w - s.pad_x), { id = "range", w = s.range_w })
+    -- The values the list ticks: the item's stored analysis, else its form's (an item not analysed yet). Read only
+    -- while the list is open (a validated copy each time)
+    local function list_values()
+      return (data and K.analysis_values(data.analysis)) or (form and form.values) or nil
+    end
+    -- HeightLargest: the whole list shows (the ranges and both commands), no scrolling
+    local open = Theme.begin_frameless_combo(ctx, "##range_selector", hdr_fit_text(K.range_box_text(box),
+      s.range_w - Theme.frameless_combo_w(ctx, "")), { flags = reaper.ImGui_ComboFlags_HeightLargest(), w = s.range_w })
+    if open then
+      hdr_range_list(hs, list_values())
+      reaper.ImGui_EndCombo(ctx)
+    end
     if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
       local track = guid and K.take_track(guid)
       box.track_name = track and K.track_label(track) or nil
-      local tip = K.range_box_tip(box)
-      if tip then Theme.tooltip(ctx, tip) end
+      Theme.tooltip(ctx, K.tip(K.range_box_tip(box), HDR_RANGE_TIP_PICK))
     end
-    -- Right-click: hear the track's range again, or analyse with another Vocal Range (the analysis settings). A
-    -- disabled entry has its reason in its tooltip (EP2)
     reaper.ImGui_OpenPopupOnItemClick(ctx, "##ctx_range", reaper.ImGui_PopupFlags_MouseButtonRight())
     if reaper.ImGui_BeginPopup(ctx, "##ctx_range") then
       -- HC5: Esc closes this menu (innermost)
       if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
-      if K.menu_entry(ctx, "Find Range and Key Again###range_find_again", K.find_again_reason(hs.has_target)) then
-        K.find_again_request()
-      end
-      local analyze_reason = (state.is_analyzing or K.batch) and K.REASON_ANALYZING
-        or ((not hs.has_target) and HDR_REASON_NO_TARGET) or nil
-      if K.menu_entry(ctx, hs.analyze_label .. "###range_analyze", analyze_reason) then
-        K.request_analyze()
-      end
+      hdr_range_list(hs, list_values())
       reaper.ImGui_EndPopup(ctx)
     end
   end
@@ -18191,7 +18329,13 @@ do
     local s = hs.s
     local batch = K.batch
     local analyzing = state.is_analyzing or batch ~= nil
-    if reaper.ImGui_Button(ctx, HDR_ELLIPSIS .. "###hdr_more", s.more_w, 0) then
+    -- A frameless icon button the size of Panel and Close (its tooltip is set below: it changes while analysing)
+    Theme.align(ctx, nil, s.close_sz)
+    if Theme.icon_btn(ctx, "##hdr_more", Theme.icons.more, {
+      preset = Theme.layout.icon_target,
+      icon_size = Theme.layout.icon_md.size,
+      w = s.more_w, h = s.more_w,
+    }) then
       reaper.ImGui_OpenPopup(ctx, "##hdr_more_popup")
     end
     if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
@@ -18244,6 +18388,11 @@ do
           (not hs.has_notes) and HDR_REASON_NO_NOTES or nil, false, hs.has_notes) then
         request_reset(hs.reset_sel_n, hs.reset_note_n)
       end
+      -- Every value at once: send them to other items, or keep them as a default (each value's own right-click
+      -- has the same for that value alone)
+      reaper.ImGui_Separator(ctx)
+      K.apply_menu_item(ctx, HDR_APPLY_ALL .. "###more_apply", nil)
+      K.default_menu_items(ctx, nil)
       reaper.ImGui_Separator(ctx)
       if reaper.ImGui_BeginMenu(ctx, "Layers") then
         hdr_draw_layers(hs)
@@ -18307,7 +18456,6 @@ do
   --- Draws the top bar. `right_margin` is the room kept free at the right end of every row (the window has no
   --- padding of its own). Returns true when Close was clicked.
   draw_header = function(P, docked, has_target, has_notes, target_take, target_item, right_margin)
-    local L = Theme.layout
     local s = hdr_static
     right_margin = right_margin or 0
     -- Real booleans: a nil reaching MenuItem's `enabled` would mean "enabled"
@@ -18332,22 +18480,43 @@ do
       analyze_label = has_notes and "Re-Analyze…" or "Analyze",
       reset_label = reset_label, reset_sel_n = reset_sel_n, reset_note_n = reset_note_n,
     }
-    -- The Values units draw themselves (see TOP BAR CONTROLS)
+    -- The Values units draw themselves (see TOP BAR CONTROLS); the note menu's Separation row uses the same widths
     local draw_unit = K.bar_frame(ctx, has_target, s.bar)
-    local draw_list = reaper.ImGui_GetWindowDrawList(ctx)
+    K.bar_s = s.bar
 
     local close_clicked = false
     for r, row in ipairs(plan.rows) do
+      -- On row 1 with both the title and the values, the values are centred on the note canvas below (last frame's,
+      -- state.draw_cache.map), where the user's eyes are; without a canvas, in the room between the title and the
+      -- right group. Never closer to either than the group gap.
+      local row_x = reaper.ImGui_GetCursorScreenPos(ctx)
+      local values_w = 0
+      if r == 1 then
+        local title, values = {}, {}
+        for _, id in ipairs(row) do
+          local list = (HDR_GROUP[id] == "clip") and title or values
+          list[#list + 1] = id
+        end
+        if #title > 0 and #values > 0 then values_w = hdr_row_w(values, s, badge_w) end
+      end
       for i, id in ipairs(row) do
         if i > 1 then
           local gap = hdr_gap_before(row[i - 1], id)
-          reaper.ImGui_SameLine(ctx, 0, gap)
-          if HDR_GROUP[row[i - 1]] ~= HDR_GROUP[id] then
-            -- A hairline in the middle of the group break
-            local sep_x, sep_y = reaper.ImGui_GetCursorScreenPos(ctx)
-            sep_x = sep_x - math.floor(gap * 0.5)
-            reaper.ImGui_DrawList_AddLine(draw_list, sep_x, sep_y + L.xs, sep_x, sep_y + s.frame_h - L.xs, P.border)
+          if values_w > 0 and HDR_GROUP[row[i - 1]] ~= HDR_GROUP[id] then
+            local L = Theme.layout
+            local title_end = reaper.ImGui_GetItemRectMax(ctx)
+            local lo_x = title_end + gap
+            local hi_x = row_x + avail_w - s.right_w - L.xl - values_w
+            local m = state.draw_cache and state.draw_cache.map
+            local want
+            if m and m.px and (m.w or 0) > 0 then
+              want = m.px + m.w * 0.5 - values_w * 0.5
+            else
+              want = (lo_x + hi_x) * 0.5
+            end
+            gap = math.floor(math.max(lo_x, math.min(hi_x, want)) - title_end)
           end
+          reaper.ImGui_SameLine(ctx, 0, gap)
         end
         if id == "brand" then
           hdr_draw_app_icon(P, s.brand_sz, s.row_h)
@@ -18391,12 +18560,7 @@ do
   -- Shown in place of a value that does not exist for what is selected
   local BAR_NO_VALUE = "\xE2\x80\x93"
   local BAR_RANGE_SEP = "\xE2\x80\x93"   -- between the lowest and highest value of a mixed selection
-  -- The selection pill: what a drag in the bar changes
-  local BAR_PILL_NONE, BAR_PILL_ONE, BAR_PILL_MANY = "No notes selected", "1 note", "%d notes"
-  local BAR_PILL_TIP_NONE = string.format("Select notes to edit their values (%s+A selects all).\n\nMode sets how your next edits are made. Separation splits this item's notes again.\n\nClick or right-click: apply to other items, save as a default.",
-    K.MOD_LABEL)
-  local BAR_PILL_TIP_NOTES = "Your edits change the selected notes.\n\nEsc clears the selection.\n\nClick or right-click: apply to other items, save as a default."
-  -- Why the controls are disabled (the tooltips say it; the canvas pill carries the state)
+  -- Why the controls are disabled (the tooltips say it; the canvas pill carries the selection)
   local BAR_REASON_ANALYZING = "Wait for the analysis to finish"
   local BAR_REASON_NO_TARGET = "Select an audio item"
   local BAR_REASON_NOT_ANALYZED = "Analyze an item first"
@@ -18430,15 +18594,6 @@ do
   local BAR_SEP_NEXT = "This item's first analysis uses it."
   local BAR_SEP_NOTES = "Splits the selected stretch again: only the notes from the first to the last selected one change."
   local BAR_SEP_LIVE = "Drag to see the split before you let go."
-  -- The named groups of the Values group (K.BAR_GROUP): no caption shows them, so each value's tooltip starts with
-  -- its group's name (the hairline separators show where a group ends)
-  local BAR_GROUP_NAMES = { notes = "Notes", correction = "Correction", shaping = "Shaping" }
-  local BAR_GROUP_TIP = "%s \xC2\xB7 %s"
-  -- The pill's menu (see draw_pill)
-  local BAR_PILL_MENU = {
-    apply = "Apply to Other Items\xE2\x80\xA6",
-    about = "Values edit selected notes. Mode sets how your next edit is made; Separation re-splits this item.",
-  }
   -- The right-click menu of a value (K.value_menu); a disabled entry's reason is in its tooltip
   local BAR_MENU_RESET_ITEM, BAR_MENU_RESET_NOTES = "Reset to Default", "Reset to Default"
   local BAR_MENU_RESET_SAME_ITEM, BAR_MENU_RESET_SAME_NOTES = "Already at the default", "Already at the default"
@@ -18510,8 +18665,6 @@ do
     end
     -- Every value in the default font, the font it is drawn in (LG3)
     for _, spec in ipairs(BAR_VALUES) do s.unit_w[spec.id] = measure_value(spec) end
-    s.unit_w.pill = math.max(bar_text_w(bctx, BAR_PILL_NONE), bar_text_w(bctx, BAR_PILL_ONE),
-      bar_text_w(bctx, string.format(BAR_PILL_MANY, 999))) + s.pad_x
     -- The Mode dropdown: its longest text, the frame padding and the arrow (a square of the frame height)
     local mode_text_w = bar_text_w(bctx, BAR_MODE.mixed)
     for _, name in ipairs(K.MODES) do mode_text_w = math.max(mode_text_w, bar_text_w(bctx, name)) end
@@ -19059,7 +19212,8 @@ do
   end
 
   --- The status line: a status message (set_status) while it lasts, else what the window is doing or waiting
-  --- for; "" when there is nothing to say. `editing` = notes are on the canvas and can be edited (an empty
+  --- for; "" when there is nothing to say. Returns the text, whether it is an idle hint, and whether it is the
+  --- selection count. `editing` = notes are on the canvas and can be edited (an empty
   --- canvas carries its own centred message, and a bypassed one its badge, so neither adds a hint).
   K.status_line = function(editing)
     if state.status.text ~= "" and reaper.time_precise() < state.status.until_time then
@@ -19091,7 +19245,9 @@ do
         if guid and state.stale_takes[guid] then return BAR_HINT_OUTDATED end
         return BAR_HINT_SELECT_NOTE, true
       end
-      if sel_count > 1 then return string.format("%d notes selected", sel_count), true end
+      -- The selection count (it was the top bar's pill): on the selection colour (the third value)
+      if sel_count == 1 then return "1 note selected", true, true end
+      if sel_count > 1 then return string.format("%d notes selected", sel_count), true, true end
     end
     return ""
   end
@@ -19102,10 +19258,14 @@ do
   --- An idle hint (the second value of K.status_line) gives way to the notes: it is not drawn while covered(x1, y1,
   --- x2, y2) says a note block lies under the pill. A message always shows.
   K.canvas_status = function(draw_list, x, bottom_y, max_w, editing, covered)
-    local text, idle = K.status_line(editing)
+    local text, idle, selection = K.status_line(editing)
     if text == "" then return end
     local L = Theme.layout
-    local C = Theme.get_palette().canvas
+    local P = Theme.get_palette()
+    local C = P.canvas
+    -- The selection count on the selection colour (as the selected notes' accent), its text fitted to it
+    local bg, fg = C.pill_bg, C.pill_text
+    if selection then bg, fg = P.accent, Theme.label_on(P.accent) end
     local room = max_w - L.sm * 2
     if room <= 0 then return end
     text = hdr_fit_text(text, room)
@@ -19113,19 +19273,14 @@ do
     if (text_w or 0) > room then return end   -- not even the ellipsis fits
     local top_y = bottom_y - text_h - L.xs * 2
     if idle and covered and covered(x, top_y, x + text_w + L.sm * 2, bottom_y) then return end
-    reaper.ImGui_DrawList_AddRectFilled(draw_list, x, top_y, x + text_w + L.sm * 2, bottom_y, C.pill_bg, L.rounding)
-    reaper.ImGui_DrawList_AddText(draw_list, x + L.sm, top_y + L.xs, C.pill_text, text)
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, x, top_y, x + text_w + L.sm * 2, bottom_y, bg, L.rounding)
+    reaper.ImGui_DrawList_AddText(draw_list, x + L.sm, top_y + L.xs, fg, text)
   end
 
   --- The units of this frame. `has_target` comes from loop_body (the top bar's view of the target); `s` from
-  --- K.bar_measure. Returns draw_unit(id) for "pill" and the ids of BAR_VALUES.
+  --- K.bar_measure. Returns draw_unit(id, opts) for "mode" and the ids of BAR_VALUES (see its own comment).
   K.bar_frame = function(bctx, has_target, s)
     local P = Theme.get_palette()
-    --- The first paragraph of the tooltip of the value `id`: its group's name (no caption shows it) and `title`
-    local function group_tip(id, title)
-      local name = BAR_GROUP_NAMES[K.BAR_GROUP[id]]
-      return name and string.format(BAR_GROUP_TIP, name, title) or title
-    end
     if has_target == nil then has_target = (state.target_take_guid ~= nil) end
 
     local has_data = (#state.results > 0 and state.notes ~= nil and #state.notes > 0)
@@ -19240,7 +19395,13 @@ do
       reaper.ImGui_BeginDisabled(bctx, view.disabled == true)
       reaper.ImGui_PushItemWidth(bctx, s.unit_w[spec.id])
       if dim then reaper.ImGui_PushStyleColor(bctx, reaper.ImGui_Col_Text(), P.text_dim) end
-      local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, view.lo_v, spec.lo, spec.hi, value_format(spec, view))
+      local fmt = value_format(spec, view)
+      local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, view.lo_v, spec.lo, spec.hi, fmt)
+      -- The meter (K.meter_draw): the value's colour fills the frame up to the value, the text readable over it;
+      -- where the value comes from is said by the mark and the tooltip. One colour per parameter, as on the canvas
+      local span = spec.hi - spec.lo
+      K.meter_draw(bctx, view.mixed and (view.lo_v - spec.lo) / span or 0, (view.hi_v - spec.lo) / span,
+        (not view.disabled) and K.param_color(key) or nil, string.format(fmt, view.lo_v))
       if dim then reaper.ImGui_PopStyleColor(bctx) end
       local back = K.drag_revert(id, view.lo_v / spec.scale, cancelled)
       local hovered, active, typed = K.drag_hot.hovered, K.drag_hot.active, K.drag_hot.typed
@@ -19271,14 +19432,9 @@ do
       end
 
       if view.disabled then
-        bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, view.reason), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
+        bar_tooltip(K.tip(spec.title, spec.tip, view.reason), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
         return
       end
-
-      -- The fill is in the value's own colour; where the value comes from is said by the mark and the tooltip
-      local span = spec.hi - spec.lo
-      K.value_fill(bctx, view.mixed and (view.lo_v - spec.lo) / span or 0, (view.hi_v - spec.lo) / span,
-        K.param_color(key))   -- one colour per parameter, the same on the canvas
 
       -- Paragraphs: name, what it does, why it does nothing now (if so), what a drag changes and the levels, gestures
       local scope = BAR_SCOPE_ITEM
@@ -19287,7 +19443,7 @@ do
       end
       local idle = K.tip(unused and BAR_MODE.unused[unused],
         (key == "tolerance" and unused ~= "mode" and tolerance_idle()) and BAR_TOLERANCE_IDLE or nil)
-      bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, idle,
+      bar_tooltip(K.tip(spec.title, spec.tip, idle,
         scope .. "\n" .. levels_line(spec), BAR_GESTURES))
       if dead then return end
 
@@ -19388,43 +19544,6 @@ do
       end
     end
 
-    --- The pill's menu: Apply to Other Items…, the System / Track Default entries (K.default_menu_items) and Reset
-    --- Item to Defaults. A disabled entry has its reason in its tooltip (EP2).
-    local function draw_pill_menu(open_x, open_y)
-      -- Under the pill: set right before BeginPopup (a tooltip in between would take the position)
-      if open_x then reaper.ImGui_SetNextWindowPos(bctx, open_x, open_y) end
-      if not reaper.ImGui_BeginPopup(bctx, "##bar_pill_menu") then return end
-      -- HC5: Esc closes this menu (innermost)
-      if reaper.ImGui_Shortcut(bctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(bctx) end
-      if sel_n == 0 then
-        reaper.ImGui_TextDisabled(bctx, BAR_PILL_MENU.about)
-        reaper.ImGui_Separator(bctx)
-      end
-      K.apply_menu_item(bctx, BAR_PILL_MENU.apply, nil)
-      reaper.ImGui_Separator(bctx)
-      K.default_menu_items(bctx, nil)
-      reaper.ImGui_EndPopup(bctx)
-    end
-
-    --- The selection pill: what a drag on a value changes. A click or a right-click opens its menu (draw_pill_menu),
-    --- under it.
-    local function draw_pill()
-      local text = (sel_n == 0) and BAR_PILL_NONE or (sel_n == 1) and BAR_PILL_ONE or string.format(BAR_PILL_MANY, sel_n)
-      local fg, bg = P.text, P.well
-      if sel_n > 0 then fg, bg = Theme.label_on(P.accent2), P.accent2 end
-      Theme.align(bctx)
-      local open_x, open_y
-      local clicked = Theme.badge(bctx, text, { color = fg, bg = bg, text_color = fg, id = "bar_pill", w = s.unit_w.pill,
-        interactive = true })
-      if clicked or reaper.ImGui_IsItemClicked(bctx, reaper.ImGui_MouseButton_Right()) then
-        open_x = reaper.ImGui_GetItemRectMin(bctx)
-        open_y = select(2, reaper.ImGui_GetItemRectMax(bctx))
-        reaper.ImGui_OpenPopup(bctx, "##bar_pill_menu")
-      end
-      bar_tooltip((sel_n == 0) and BAR_PILL_TIP_NONE or BAR_PILL_TIP_NOTES)
-      draw_pill_menu(open_x, open_y)
-    end
-
     --- Separation: with notes selected, the value they were split at (K.note_sep: a stretch re-split stores it on
     --- each note, else the item's), a range when they differ; with none, this item's (state.separation mirrors
     --- data.separation). While a drag is held the canvas previews the split (K.sep_preview_*: the selected notes'
@@ -19435,8 +19554,16 @@ do
     --- stretch again at the item's value, and they follow the item again. Usable whenever there is a target, no
     --- analysis runs and no confirmation is open: on an item not analysed yet, its first analysis uses it. With notes
     --- selected it needs the analysed frames in memory.
-    local function draw_separation(spec)
+    --- Drawn in the note right-click menu (docs/design/pitch-correct-header.md): opts.w is the row's control width
+    --- and the text is the value alone (the row has the label). With every note selected the item is split again and
+    --- stores the value (a whole-item re-split). Returns the reset (the row's \xE2\x86\xBA calls it) and whether it would
+    --- change something.
+    local function draw_separation(spec, opts)
+      opts = opts or {}
       local key, id = spec.key, "bv_" .. spec.id
+      -- Every note selected: the item's value, not the notes' (a whole-item re-split)
+      local all = sel_n > 0 and sel_n >= #(state.notes or {})
+      local sel_n = all and 0 or sel_n   -- luacheck: ignore 431 (this control's own view of the selection)
       local reason = (state.is_analyzing and BAR_REASON_ANALYZING) or ((not has_target) and BAR_REASON_NO_TARGET)
         or ((sel_n > 0 and not (state.results and #state.results >= 2)) and K.STRETCH_NO_ANALYSIS) or nil
       local disabled = reason ~= nil or state.confirm ~= nil
@@ -19477,33 +19604,45 @@ do
         marked = pct(bar_sep_live or item_v) ~= pct(default)
       end
       reaper.ImGui_BeginDisabled(bctx, disabled)
-      reaper.ImGui_PushItemWidth(bctx, s.unit_w[spec.id])
+      reaper.ImGui_PushItemWidth(bctx, opts.w or s.unit_w[spec.id])
       local unit = spec.unit:gsub("%%", "%%%%")
       local mark = marked and (" " .. BAR_OVERRIDE_MARK) or ""
+      local label = opts.w and "" or (spec.label .. " ")
       local fmt
       if mixed then
-        fmt = spec.label .. " " .. pct(lo) .. BAR_RANGE_SEP .. pct(hi) .. unit .. mark
+        fmt = label .. pct(lo) .. BAR_RANGE_SEP .. pct(hi) .. unit .. mark
       else
-        fmt = spec.label .. " " .. spec.num .. unit .. mark
+        fmt = label .. spec.num .. unit .. mark
       end
+      local span = spec.hi - spec.lo
       local changed, v, committed, reset, cancelled = param_drag(bctx, id, nil, shown * spec.scale, spec.lo, spec.hi, fmt)
       local active, held, typed = K.drag_hot.active, K.drag_hot.held, K.drag_hot.typed
+      K.meter_draw(bctx, mixed and (lo * spec.scale - spec.lo) / span or 0,
+        ((mixed and hi or shown) * spec.scale - spec.lo) / span, (not disabled) and K.param_color(key) or nil,
+        string.format(fmt, shown * spec.scale))
       reaper.ImGui_PopItemWidth(bctx)
       reaper.ImGui_EndDisabled(bctx)
 
-      if disabled then
-        bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, reason), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
-        return
+      -- Reset with notes selected splits their stretch again at the item's value; else the item takes its default
+      local function do_reset()
+        K.sep_preview_end()
+        bar_sep_live, bar_sep_from = nil, nil
+        if sel_n > 0 then
+          K.resplit_stretch(item_v, true)
+        elseif K.value_changed(item_v, default) then
+          K.bar_write(key, default, sel_notes, 0)
+          K.resplit(item_v)
+        end
       end
-      local span = spec.hi - spec.lo
-      if mixed then
-        K.value_fill(bctx, (lo * spec.scale - spec.lo) / span, (hi * spec.scale - spec.lo) / span, P.accent)
-      else
-        K.value_fill(bctx, 0, (shown * spec.scale - spec.lo) / span, P.accent)
+      local own = (sel_n > 0 and marked) or (sel_n == 0 and K.value_changed(item_v, default))
+
+      if disabled then
+        bar_tooltip(K.tip(spec.title, spec.tip, reason), reaper.ImGui_HoveredFlags_AllowWhenDisabled())
+        return nil, false
       end
       local what = (sel_n > 0 and BAR_SEP_NOTES) or (has_data and BAR_SEP_RESPLIT) or BAR_SEP_NEXT
       if has_data and state.results and #state.results >= 2 then what = what .. "\n" .. BAR_SEP_LIVE end
-      bar_tooltip(K.tip(group_tip(spec.id, spec.title), spec.tip, what .. "\n" .. levels_line(spec, item_v), BAR_GESTURES))
+      bar_tooltip(K.tip(spec.title, spec.tip, what .. "\n" .. levels_line(spec, item_v), BAR_GESTURES))
       -- Reset with notes selected splits their stretch again; else it gives the item's default
       local sep_reset_reason = nil
       if sel_n == 0 and not K.value_changed(item_v, default) then sep_reset_reason = BAR_MENU_RESET_SAME_ITEM end
@@ -19527,15 +19666,8 @@ do
         K.sep_preview_end()
         bar_sep_live, bar_sep_from = nil, nil
       elseif reset or menu_reset then
-        K.sep_preview_end()
-        bar_sep_live, bar_sep_from = nil, nil
-        if sel_n > 0 then
-          -- The level above the notes is the item: their stretch is split again at the item's value
-          K.resplit_stretch(item_v, true)
-        elseif K.value_changed(item_v, default) then
-          K.bar_write(key, default, sel_notes, 0)
-          K.resplit(item_v)
-        end
+        -- The level above the notes is the item: their stretch is split again at the item's value
+        do_reset()
         -- Still held (a double-click whose second press goes on into a drag): that drag starts on the next frame,
         -- from the value just committed, and letting go commits it as its own edit
       elseif changed and typed then
@@ -19561,6 +19693,7 @@ do
         if K.sep_preview then K.sep_preview_end() end
         bar_sep_live, bar_sep_from = nil, nil
       end
+      return do_reset, own
     end
 
     --- Mode: the selected notes' mode (Mixed when they differ), else this item's. A choice is stored on every
@@ -19580,7 +19713,7 @@ do
         or string.format(BAR_MODE.scope_notes, sel_n)
       local choice, changed = Theme.combo(bctx, "##bar_mode", K.MODES, idx, {
         w = s.unit_w.mode, placeholder = BAR_MODE.mixed, disabled = inspector_reason ~= nil,
-        tooltip = K.tip(group_tip("mode", BAR_MODE.title), BAR_MODE.tip, inspector_reason or scope),
+        tooltip = K.tip(BAR_MODE.title, BAR_MODE.tip, inspector_reason or scope),
       })
       if inspector_reason then return end
       if K.value_menu(bctx, "correct_mode", sel_n, K.reset_reason("correct_mode", sel_notes, sel_n)) then
@@ -19598,14 +19731,15 @@ do
       end
     end
 
-    return function(id)
-      if id == "pill" then
-        draw_pill()
-      elseif id == "mode" then
+    --- Draws the unit `id` ("mode" or a BAR_VALUES id). "sep" is drawn by the note menu (opts: see
+    --- draw_separation) and returns its reset and whether it would change something.
+    return function(id, opts)
+      if id == "mode" then
         draw_mode()
       elseif BAR_VALUE_BY_ID[id] then
         local spec = BAR_VALUE_BY_ID[id]
-        if spec.id == "sep" then draw_separation(spec) else draw_value(spec) end
+        if spec.id == "sep" then return draw_separation(spec, opts) end
+        draw_value(spec)
       end
     end
   end
