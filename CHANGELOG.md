@@ -4,6 +4,17 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.38.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a tidier side panel.
+  - **Item rows**: under each name a small line shows the item's track, its position (in the project's time format) and its note count, so items with the same name are easy to tell apart. When the panel is narrow the note count goes first, then the position.
+  - **Power icon**: the checkbox is now a quiet power icon. A bypassed item shows a dim icon and a dim name. The "On" label above the rows is gone; the icon's tooltip and the Help say what it does.
+  - **Remove ×**: shows only on the row under the mouse and on the open item. Remove is always in the row's right-click menu.
+  - **One clean column**: icons, headings and keys line up under the headers' arrows, names and titles on one line, and the rows span the panel like the headers. The open item's accent bar no longer moves the row.
+  - **Shortcuts**: six small groups (Select, Pitch, Shape, Notes, View, Play), keys drawn as keycaps like in the Help, mouse gestures as plain text, and every description starts at the same place. Snap now shows its key, S. The keycaps show on the panel at all times.
+  - **Deselect with a click**: with several items selected, a click on an empty spot of the list deselects them, as Esc does.
+  - **Behind a modal**: while Settings, the Help or a confirm is open, the whole panel is dimmed with the rest of the window. Re-Analyze's form still leaves it live for picking items.
+  - **Fixed**: selecting two or more items no longer stops the script with an error.
+- **Shared theme (`_lib/theme.lua`)**: `Theme.icons.power`, an on / off icon for per-row toggles.
+
 - **Fancy Pitch Correct v2.37.0 (`Pitch/Fancy_Pitch Correct.lua`)**: a cleaner top bar.
   - **Item title**: after the item's name, its key, scale and vocal range read as text ("A# ▾ Major ▾ A#3–D4 ▾"), each a fixed width so the bar never moves, each a dropdown. They no longer look like the value boxes.
   - **Vocal range dropdown**: click the range to pick Auto (with what it found), Generic Vocal, Soprano, Alto, Tenor or Bass, each with its notes. A pick analyzes the item again with that range; when notes were edited, the analysis card asks first. Find Range and Key Again and Re-Analyze… are in the same list (right-click opens it too).

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.37.0
+-- @version 2.38.0
 -- @changelog
---   A cleaner top bar. The item's key, scale and vocal range read as a title ("A# Major A#3-D4"), each a dropdown; pick a vocal range there to analyze the item again with it. The values follow in a fixed order, Mode first and centred on the notes, each filled solid up to its value. Separation moved to the note right-click menu (above Mode), the selection count to the bottom of the canvas, and Apply to Other Items and the default entries to the "..." menu. Strength is now violet, Separation blue, Slide In the cyan of the diamonds it moves.
+--   A tidier side panel. Each item row has a small second line with its track, position and note count, so items with the same name are easy to tell apart. The checkbox is now a quiet power icon (a bypassed item shows a dim icon and name), and the row's × shows only on the row under the mouse and the open item. Icons, names, headings and keys line up in one clean column. Shortcuts is regrouped into Select, Pitch, Shape, Notes, View and Play, with keys drawn as keycaps like in the Help; Snap shows its key, S. With several items selected, a click on an empty spot of the list deselects them. Behind Settings, the Help or a confirm the whole panel is dimmed. Fixed: selecting two or more items no longer stops the script.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -471,8 +471,10 @@ local state = {
   -- What the script asked REAPER about, valid for one value of GetProjectStateChangeCount(0) of one project (see
   -- K.refresh_project_cache, K.drop_project_cache): takes by GUID (take = pointer, or false when the item is not in
   -- the project; scanned = the full item scan ran), the item of a take, whether a take's pitch envelope is bypassed,
-  -- the track of a take (false: none) and the Track Default of a track (K.track_defaults)
-  cache = { count = nil, proj = nil, takes = {}, items = {}, bypass = {}, tracks = {}, trackdef = {}, trackscan = {} },
+  -- the track of a take (false: none), the Track Default of a track (K.track_defaults) and the Pitched Items row's
+  -- track name and position text of a GUID (K.row_info)
+  cache = { count = nil, proj = nil, takes = {}, items = {}, bypass = {}, tracks = {}, trackdef = {}, trackscan = {},
+            rowinfo = {} },
   -- The target as loop_body resolved it this frame (see K.frame_target)
   frame = { guid = nil, take = nil, item = nil },
   -- The canvas's drawing cache (see K.canvas_cache_begin): the mapping the cached coordinates belong to (map, gen counts
@@ -1323,7 +1325,7 @@ K.drop_project_cache = function()
   local cache = state.cache
   cache.count, cache.proj = nil, nil
   cache.takes, cache.items, cache.bypass, cache.tracks, cache.trackdef = {}, {}, {}, {}, {}
-  cache.trackscan = {}
+  cache.trackscan, cache.rowinfo = {}, {}
 end
 
 --- Once per frame, before anything reads the cache: one GetProjectStateChangeCount call and one EnumProjects call;
@@ -12266,11 +12268,21 @@ local BODY = {
   panel_tip_narrow = "The side panel does not fit this window.\n\nWiden the window to show it.",
   panel_narrow_status = "Widen the window to show the side panel",
   shortcuts_narrow_status = "Widen the window to show Shortcuts",
-  -- Row states and the checkbox column label (a row is never told apart by colour alone)
-  col_on = "On",
+  -- Row states: a missing item says so on its detail line, an outdated one has its small tag
   tag_missing = "Item missing",
   tag_outdated = "outdated",
   tip_missing = "The item no longer exists in this project",
+  -- The row's power icon (the pitch envelope on / bypassed) and its Remove ×
+  tip_power_on = "Envelope on: click to bypass it",
+  tip_power_off = "Envelope bypassed: click to turn it on",
+  tip_remove = "Remove from Pitched Items and clear its envelope and saved analysis (asks to confirm)",
+  -- The row's detail line (track · position · notes) and the row tooltip's facts
+  detail_sep = " · ",
+  detail_notes_fmt = "%d notes",
+  detail_note_one = "1 note",
+  tip_track_fmt = "Track: %s",
+  tip_position_fmt = "Position: %s",
+  tip_notes_fmt = "Notes: %d",
   tip_outdated = "This item's envelope is not what the current settings would write (a setting changed after it was written).\n\nEdit or re-analyze it to refresh.",
   -- The banner for items whose saved analysis cannot be read (see K.unreadable_guids) and its Clear button
   unreadable_fmt = "%d %s: saved analysis couldn't be read",
@@ -12430,18 +12442,18 @@ K.INFO_SECTIONS = {
     { "Right-click a row", "Rename, or remove this, the selected or all items" },
     { "Select an audio item in REAPER", "Becomes the active item" },
     { "Drag the divider", "Resize Pitched Items" },
-    { "H", "Show / hide the Shortcuts list", panel = { "General", 5, "Hide this list" } },
+    { "H", "Show / hide the Shortcuts list", panel = { "View", 6, "Hide this list" } },
   } },
   { title = "Pitch & Note Editing", rows = {
     { "Drag Center Zone", string.format("Move note pitch (%s = fine adjust)", K.MOD_LABEL) },
     { "Drag Left Zone", string.format("Tighten: steady the note, slow drift first; 100%% is a flat line (%s = fine)", K.MOD_LABEL),
-      panel = { "Edit", 10, "Tighten · Tolerance", "Drag note side" } },
+      panel = { "Shape", 1, "Tighten · Tolerance", "Drag note side" } },
     { "Drag Right Zone", string.format("Tolerance: how far the note may stray from its centre untouched (%s = fine)", K.MOD_LABEL) },
     { "Mode (top bar, note menu)", "Natural, Classic (the pitch jumps between scale notes; Tighten sets how fast) or Hard (one flat scale note). With nothing selected: how your next edits are made" },
     { "Drag a value in the top bar", string.format("Values edit the selected notes (%s+A for all; %s = fine)", K.MOD_LABEL, K.MOD_LABEL) },
-    { "Shift + Drag Note", "Adjust Slide In", panel = { "Edit", 11, "Slide In", "Shift + Drag" } },
-    { "Drag Note Edge", "Trim note start / end boundary", panel = { "Edit", 12, "Trim note", "Drag edge" } },
-    { "Drag a pitch point", string.format("Bend the pitch at that moment (%s = fine)", K.MOD_LABEL), panel = { "Edit", 13, "Pitch point", "Drag dot" } },
+    { "Shift + Drag Note", "Adjust Slide In", panel = { "Shape", 2, "Slide In", "Shift + Drag" } },
+    { "Drag Note Edge", "Trim note start / end boundary", panel = { "Shape", 3, "Trim note", "Drag edge" } },
+    { "Drag a pitch point", string.format("Bend the pitch at that moment (%s = fine)", K.MOD_LABEL), panel = { "Shape", 4, "Pitch point", "Drag dot" } },
     { "Double-click a pitch point", "Put it back to 0" },
     { "Double-click the pitch line", "Add a pitch point" },
     { "Right-click a pitch point", "Point menu: type a value, Reset, Remove" },
@@ -12455,14 +12467,14 @@ K.INFO_SECTIONS = {
     { "F", "Show the whole item, fit the pitch range", panel = { "View", 2, "Fit whole item" } },
     { "Drag the overview strip", "Scroll; drag an end to zoom" },
     { "Drag the pitch strip", "Scroll; drag an end to zoom" },
-    { "↑ / ↓", "Nudge pitch ±1 semitone", panel = { "Edit", 1, "±1 semitone" } },
-    { "Shift + ↑ / ↓", "Move pitch ±1 octave", panel = { "Edit", 1.5, "±1 octave" } },
-    { K.MOD_LABEL .. " + ↑ / ↓", "Fine-tune pitch ±10 cents", panel = { "Edit", 2, "±10 cents" } },
-    { "S / Double-Click", "Snap note to nearest semitone", panel = { "Edit", 5, "Snap to semitone", "Double-click" } },
-    { "Q", "Quantize selected note(s) to scale", panel = { "Edit", 6, "Quantize to scale" } },
-    { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Edit", 4, "Bypass note" } },
-    { "R / Backspace / Delete", "Reset note(s) to original detected pitch", panel = { "Edit", 3, "Reset pitch", "R" } },
-    { "Right-click a note", "Note menu: bypass, reset, pitch points, Separation (re-split the selected notes), values", panel = { "Edit", 9, "Note menu", "Right-click" } },
+    { "↑ / ↓", "Nudge pitch ±1 semitone", panel = { "Pitch", 1, "±1 semitone" } },
+    { "Shift + ↑ / ↓", "Move pitch ±1 octave", panel = { "Pitch", 2, "±1 octave" } },
+    { K.MOD_LABEL .. " + ↑ / ↓", "Fine-tune pitch ±10 cents", panel = { "Pitch", 3, "±10 cents" } },
+    { "S / Double-Click", "Snap note to nearest semitone", panel = { "Pitch", 4, "Snap to semitone", "S" } },
+    { "Q", "Quantize selected note(s) to scale", panel = { "Pitch", 5, "Quantize to scale" } },
+    { "B", "Bypass the selected notes (again: turn bypass off)", panel = { "Pitch", 7, "Bypass note" } },
+    { "R / Backspace / Delete", "Reset note(s) to original detected pitch", panel = { "Pitch", 6, "Reset pitch", "R" } },
+    { "Right-click a note", "Note menu: bypass, reset, pitch points, Separation (re-split the selected notes), values", panel = { "Notes", 3, "Note menu", "Right-click" } },
     { "Click the range in the top bar", "Pick the singer's vocal range: the item is analyzed again with it" },
     { "\xE2\x80\xA6 in the top bar", "Apply Key, Scale and Separation to other items, or save as a default" },
     { "Right-click a top bar value", "Reset, or apply it to other items" },
@@ -12473,13 +12485,13 @@ K.INFO_SECTIONS = {
     { "Drag the bar's grip (its left end)", "Move the bar; double-click it to put it back under the note" },
   } },
   { title = "Note Topology & Transport", rows = {
-    { "X", "Split note at REAPER edit cursor", panel = { "Edit", 7, "Split at cursor" } },
-    { "M", "Merge 2+ contiguous selected notes", panel = { "Edit", 8, "Merge notes" } },
-    { "W", "Edit cursor to the start of the item", panel = { "General", 2, "Go to item start" } },
-    { "C", "Edit cursor to the middle of the selected note", panel = { "General", 3, "Cursor to note" } },
+    { "X", "Split note at REAPER edit cursor", panel = { "Notes", 1, "Split at cursor" } },
+    { "M", "Merge 2+ contiguous selected notes", panel = { "Notes", 2, "Merge notes" } },
+    { "W", "Edit cursor to the start of the item", panel = { "Play", 2, "Go to item start" } },
+    { "C", "Edit cursor to the middle of the selected note", panel = { "Play", 3, "Cursor to note" } },
     { "Hold C + Wheel", string.format("Move the edit cursor (wheel up = later, %s = fine)", K.MOD_LABEL),
-      panel = { "General", 4, "Move cursor", "C + Wheel" } },
-    { "Space", "Runs your REAPER action for Space (default Play/Stop)", panel = { "General", 1, "Play / stop" } },
+      panel = { "Play", 4, "Move cursor", "C + Wheel" } },
+    { "Space", "Runs your REAPER action for Space (default Play/Stop)", panel = { "Play", 1, "Play / stop" } },
     { "Shift / " .. K.MOD_LABEL .. " / Alt + Space", "Your REAPER actions for those chords" },
   } },
   { title = "Buttons & Icons", rows = {
@@ -12489,8 +12501,8 @@ K.INFO_SECTIONS = {
     { "× (top right)", "Close the window (Esc when floating)" },
     { "> / <", "Hide / show the Pitched Items panel" },
     { "▾ / ▸ (section header)", "Collapse / expand the section" },
-    { "Checkbox (item row)", "Pitch envelope active / bypassed" },
-    { "× (item row)", "Remove the item from Pitched Items" },
+    { "Power icon (item row)", "Pitch envelope on / bypassed" },
+    { "× (item row)", "Remove the item from Pitched Items (shows on hover and on the open item)" },
     { "* after a value", "Differs from the default (a note: from its item)" },
   } },
 }
@@ -12517,7 +12529,7 @@ K.HELP_GUIDE = {
     "It works out the singer's range and the song's key from the whole track, then nudges each note toward the right"
       .. " pitch, as gently or as firmly as you set it.",
     string.format("Your audio is never changed. The correction is a pitch envelope on the item, so you can switch it off"
-      .. " with the item's checkbox in Pitched Items, and undo any step."),
+      .. " with the item's power icon in Pitched Items, and undo any step."),
   } },
 }
 K.HELP_TAB_SHORTCUTS, K.HELP_TAB_GUIDE = "Shortcuts", "How it works"
@@ -12592,7 +12604,11 @@ K.keycaps_layout = function(items, text_w, max_w, m)
   local placed, x, y, used, row_h = {}, 0, 0, 0, m.cap_h
   for _, item in ipairs(items) do
     local pad = (item.sep or item.gesture) and 0 or m.pad
-    local w = text_w(item.text) + pad * 2
+    -- A row's first item starts on the column's edge, cap or gesture, so a gesture's text lines up with the caps' left
+    -- edges and the headings; a gesture after another item ("Shift + Click") starts as far in as a cap's text does, so
+    -- "+ Click" reads like "+ A"
+    local lead = (item.gesture and x > 0) and m.pad or 0
+    local w = text_w(item.text) + pad * 2 + lead
     local over = w > max_w
     if over then w = max_w end
     local gap = x > 0 and m.gap or 0
@@ -12604,7 +12620,7 @@ K.keycaps_layout = function(items, text_w, max_w, m)
     -- A gesture too wide wraps (m.wrap_h measures it); a cap too wide is shortened by the caller
     local h = (over and item.gesture and m.wrap_h) and math.max(m.cap_h, m.wrap_h(item.text, w)) or m.cap_h
     row_h = math.max(row_h, h)
-    placed[#placed + 1] = { item = item, x = x, y = y, w = w, h = h, over = over }
+    placed[#placed + 1] = { item = item, x = x, y = y, w = w, h = h, over = over, lead = lead }
     x = x + w
     used = math.max(used, x)
   end
@@ -12655,7 +12671,99 @@ K.help_match_span = function(text, needle)
   return s, e, space and (space - 1) or #text
 end
 
+--- The panel's two shared columns, measured from the panel's left edge in the font in use (never a pixel constant):
+--- a_left and a_mid, the left edge and the centre of the box ImGui draws a header's fold arrow in (its frame padding,
+--- then a box as wide as the font size), and b, the x of the header titles (that box plus L.md), which item names and
+--- their detail lines start on too. Group headings and the first keycap start on a_left, the power icons centre on a_mid.
+K.panel_columns = function(cctx)
+  local L = Theme.layout
+  local pad_x = reaper.ImGui_GetStyleVar(cctx, reaper.ImGui_StyleVar_FramePadding()) or L.md
+  local font_h = reaper.ImGui_GetFontSize(cctx) or Theme.font_sizes.default
+  return { a_left = pad_x, a_mid = pad_x + font_h * 0.5, b = pad_x + font_h + L.md }
+end
+
+--- The power icon's "on" colour on the row surface `surface` (opaque): the accent when it reads at 3:1 there (HC1, a
+--- state indicator), else the text colour (a Match Theme accent can be too close to the background). Cached per colours.
+K.panel_on_color = function(P, surface)
+  local cache = K.panel_on_cache
+  if not cache or cache.accent ~= P.accent or cache.text ~= P.text then
+    cache = { accent = P.accent, text = P.text, by_surface = {} }
+    K.panel_on_cache = cache
+  end
+  local hit = cache.by_surface[surface]
+  if hit then return hit end
+  local function luminance(rgba)
+    local function channel(v)
+      v = v / 255
+      return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4
+    end
+    return 0.2126 * channel((rgba >> 24) & 0xFF) + 0.7152 * channel((rgba >> 16) & 0xFF) + 0.0722 * channel((rgba >> 8) & 0xFF)
+  end
+  local la, lb = luminance(P.accent), luminance(surface)
+  local ratio = (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
+  local color = ratio >= 3 and P.accent or P.text
+  cache.by_surface[surface] = color
+  return color
+end
+
+--- Pure: `fill` (0xRRGGBBAA, its alpha applied) over the opaque colour `under`; the result is opaque.
+K.color_over = function(fill, under)
+  local a = (fill & 0xFF) / 255
+  local out = 0
+  for shift = 24, 8, -8 do
+    local f, u = (fill >> shift) & 0xFF, (under >> shift) & 0xFF
+    out = out | (math.floor(f * a + u * (1 - a) + 0.5) << shift)
+  end
+  return out | 0xFF
+end
+
+--- The track name and the position text of a Pitched Items row (its take), for its detail line and its tooltip:
+--- { track, pos } (either may be nil), kept in the project-state cache (state.cache.rowinfo), so a row is looked up
+--- again only after the project changed. The position is in the project's own time format (as the ruler); an unnamed
+--- track has REAPER's own name ("Track 3").
+K.row_info = function(guid, take)
+  local rows = state.cache.rowinfo
+  local info = rows[guid]
+  if info then return info end
+  info = {}
+  local item = take and K.take_item(take) or nil
+  if item then
+    local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+    local pos_text = pos and reaper.format_timestr_pos(pos, "", -1)
+    if pos_text and pos_text ~= "" then info.pos = pos_text end
+    local track = reaper.GetMediaItem_Track(item)
+    if track then
+      local _, name = reaper.GetTrackName(track)
+      if name and name ~= "" then info.track = name end
+    end
+  end
+  rows[guid] = info
+  return info
+end
+
+--- Pure: the parts of a row's detail line in order, { track, position, "N notes" } (the missing ones left out).
+K.row_detail_parts = function(info, n_notes)
+  local parts = {}
+  if info.track then parts[#parts + 1] = info.track end
+  if info.pos then parts[#parts + 1] = info.pos end
+  parts[#parts + 1] = n_notes == 1 and BODY.detail_note_one or string.format(BODY.detail_notes_fmt, n_notes)
+  return parts
+end
+
+--- The detail line at most max_w wide in the font pushed now (font_tag names it): the parts dropped from the right as
+--- the room runs out (first the note count, then the position), the first one shortened with "…" last.
+K.row_detail_fit = function(dctx, parts, max_w, font_tag)
+  for k = #parts, 2, -1 do
+    local text = table.concat(parts, BODY.detail_sep, 1, k)
+    if (reaper.ImGui_CalcTextSize(dctx, text) or 0) <= max_w then return text end
+  end
+  return fit_text(dctx, parts[1] or "", math.max(max_w, 1), font_tag)
+end
+
 --- The body of the Pitched Items section: the unreadable-data banner, then the item rows (or the empty text).
+--- A row (docs/design/pitch-correct-side-panel.md): a card the panel's width, the power icon centred on column A, the
+--- name and under it a small dim detail line (track · position · notes) on column B, the × at the right edge on the
+--- hovered and the active row only.
 K.draw_items_body = function(sidebar_ctx)
   local P = Theme.get_palette()
   local L = Theme.layout
@@ -12686,61 +12794,35 @@ K.draw_items_body = function(sidebar_ctx)
     return
   end
 
-  -- Row geometry: a card as tall as a table row (or a frame, when the font is larger, or the Remove target), L.xs of
-  -- air above and below it, and every element centred on the card
+  -- Row geometry: a card holding two lines (the name in the default font, L.xs, the detail line in the small font)
+  -- with L.sm above and below them, at least as tall as the 24 px power and Remove targets; L.xs of air above and
+  -- below the card. The columns are the headers' (K.panel_columns).
   local to_remove = nil
   local row_action = nil   -- the row menu's or Remove Selected's choice, run after the list is drawn
   -- While an analysis runs (one item or a batch) the list is read-only: the analysis owns the open item, and an
   -- item's envelope and stored analysis must not change under it. The reason is in each row's tooltip.
   local rows_locked = state.is_analyzing or K.batch ~= nil
   local avail_w = reaper.ImGui_GetContentRegionAvail(sidebar_ctx)
-  local frame_h = reaper.ImGui_GetFrameHeight(sidebar_ctx)
-  local del_sz = L.icon_target.size + L.icon_target.pad * 2   -- Remove is destructive: the 24 px minimum target (WCAG 2.5.8)
-  local card_h = math.max(L.row_h, frame_h, del_sz)
+  local cols = K.panel_columns(sidebar_ctx)
+  local target_sz = L.icon_target.size + L.icon_target.pad * 2   -- the 24 px minimum target (WCAG 2.5.8)
+  local name_lh = reaper.ImGui_GetTextLineHeight(sidebar_ctx) or 0
+  local small_lh
+  do
+    local pushed_small = Theme.push_font(sidebar_ctx, fonts.small)
+    small_lh = reaper.ImGui_GetTextLineHeight(sidebar_ctx) or 0
+    Theme.pop_font(sidebar_ctx, pushed_small)
+  end
+  local block_h = name_lh + L.xs + small_lh
+  local card_h = math.max(block_h + L.sm * 2, target_sz)
+  local block_off = math.floor((card_h - block_h) * 0.5)   -- the two lines' top, from the card's top
   local card_pad_y = L.xs
   local row_h = card_h + card_pad_y * 2
-  local card_margin_x = L.sm
-  local card_pad_x = L.md
   local gap = L.sm
   local bar_w = L.sm
   local name_min_w = L.xxl
 
-  -- Header line: the "On" label over the bypass checkboxes (the checkbox has no text of its own) and, while two or
-  -- more rows are selected, Remove Selected at the right end. The line is always a frame tall, so the rows do not
-  -- move when the button appears.
+  -- The selected rows (Remove Selected is on the section's header, K.draw_sel_remove: no line is kept for it here)
   local sel_list = K.row_sel_sync()
-  do
-    local line_x = reaper.ImGui_GetCursorPosX(sidebar_ctx)
-    local line_y = reaper.ImGui_GetCursorPosY(sidebar_ctx)
-    local pushed = Theme.push_font(sidebar_ctx, fonts.small)
-    local label_w, label_h = reaper.ImGui_CalcTextSize(sidebar_ctx, BODY.col_on)
-    reaper.ImGui_SetCursorPos(sidebar_ctx, line_x + card_margin_x + card_pad_x + math.floor((frame_h - label_w) * 0.5), line_y)
-    Theme.vcenter(sidebar_ctx, label_h, frame_h, line_y)
-    reaper.ImGui_TextColored(sidebar_ctx, P.text_dim, BODY.col_on)
-    Theme.pop_font(sidebar_ctx, pushed)
-
-    if #sel_list >= 2 then
-      local btn_w = (reaper.ImGui_CalcTextSize(sidebar_ctx, BODY.sel_remove)) + L.md * 2
-      local btn_x = line_x + avail_w - card_margin_x - card_pad_x - btn_w
-      reaper.ImGui_SetCursorPos(sidebar_ctx, math.max(line_x + card_margin_x + card_pad_x + frame_h + gap, btn_x), line_y)
-      if rows_locked then reaper.ImGui_BeginDisabled(sidebar_ctx) end
-      K.push_danger(P)
-      local remove_clicked = reaper.ImGui_Button(sidebar_ctx, BODY.sel_remove .. "###sel_remove", btn_w, frame_h)
-      K.pop_danger()
-      if rows_locked then
-        reaper.ImGui_EndDisabled(sidebar_ctx)
-        if reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
-          Theme.tooltip(sidebar_ctx, K.REASON_ANALYZING)
-        end
-      elseif reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-        Theme.tooltip(sidebar_ctx, string.format(BODY.sel_remove_tip_fmt, #sel_list))
-      end
-      if remove_clicked and not rows_locked then row_action = { kind = "remove_selected" } end
-    end
-
-    reaper.ImGui_SetCursorPos(sidebar_ctx, line_x, line_y)
-    reaper.ImGui_Dummy(sidebar_ctx, avail_w, frame_h)
-  end
 
   -- Only the rows in view are drawn, and only those ask REAPER anything: the clipper skips the rest, each of which takes
   -- the height of a row here (its card plus the window's item spacing, since every row ends in a Dummy). The clipper
@@ -12776,6 +12858,9 @@ K.draw_items_body = function(sidebar_ctx)
         end
         local is_missing = flagged_missing or take_obj == nil
         local is_stale = (not is_missing) and state.stale_takes[guid] == true
+        local is_bypassed = (not is_missing) and is_take_pitch_bypassed(take_obj)
+        local n_notes = data.notes and #data.notes or 0
+        local info = (not is_missing) and K.row_info(guid, take_obj) or nil
 
         reaper.ImGui_PushID(sidebar_ctx, guid)
 
@@ -12783,68 +12868,77 @@ K.draw_items_body = function(sidebar_ctx)
         local start_x = reaper.ImGui_GetCursorPosX(sidebar_ctx)
         local start_y = reaper.ImGui_GetCursorPosY(sidebar_ctx)
 
-        -- 1. Card: the active row is the selection tint (P.select) with a leading accent bar, a hovered row the
-        -- hover fill (P.hover); no border, as the library's rows
-        local card_x1 = rx + card_margin_x
+        -- 1. Card, the panel's width like the headers: a selected row the selection tint (P.select), a hovered row the
+        -- hover fill (P.hover); no border, as the library's rows. The active row's accent bar is drawn over the card's
+        -- left edge and moves nothing.
+        local card_x1 = rx
         local card_y1 = ry + card_pad_y
-        local card_x2 = rx + avail_w - card_margin_x
+        local card_x2 = rx + avail_w
         local card_y2 = card_y1 + card_h
 
         local dl = reaper.ImGui_GetWindowDrawList(sidebar_ctx)
         -- Not while a popup (the row menu) covers the list: the rows under it do not take the hover
         local is_row_hovered = reaper.ImGui_IsWindowHovered(sidebar_ctx)
           and reaper.ImGui_IsMouseHoveringRect(sidebar_ctx, card_x1, card_y1, card_x2, card_y2)
-        -- A selected row takes the selection tint; the active row keeps its accent bar (and bold name) either way
+        local surface = P.inset
         if is_selected then
           reaper.ImGui_DrawList_AddRectFilled(dl, card_x1, card_y1, card_x2, card_y2, P.select, L.rounding)
+          surface = K.color_over(P.select, P.inset)
         elseif is_row_hovered then
           reaper.ImGui_DrawList_AddRectFilled(dl, card_x1, card_y1, card_x2, card_y2, P.hover, L.rounding)
+          surface = K.color_over(P.hover, P.inset)
         end
         if is_active then
           reaper.ImGui_DrawList_AddRectFilled(dl, card_x1, card_y1 + L.xs, card_x1 + bar_w, card_y2 - L.xs, P.accent)
         end
         -- P.text_dim reads at 4.5:1 on the window, not on those fills (3.8:1 on the tint, 4.0:1 on the hover fill):
-        -- on a filled card the dim name and the state tag take P.text (the tag's words still say the state)
+        -- on a filled card the dim name, the detail line and the state tag take P.text
         local dim_col = (is_selected or is_row_hovered) and P.text or P.text_dim
 
-        -- 2. Elements on one line inside the card, each centred on it
-        local x_left = start_x + card_margin_x + card_pad_x
-        local x_right = start_x + avail_w - card_margin_x - card_pad_x
         local line_y = start_y + card_pad_y
-        reaper.ImGui_SetCursorPos(sidebar_ctx, x_left, line_y)
+        local name_x = start_x + cols.b
+        local del_x = start_x + avail_w - L.sm - target_sz   -- the × and Remove Selected end on one right edge
+        local target_y = line_y + math.floor((card_h - target_sz) * 0.5)
 
-        -- Bypass checkbox: default frame padding; disabled (and unchecked) when the item no longer exists
-        local is_enabled = (not is_missing) and not is_take_pitch_bypassed(take_obj)
-        Theme.vcenter(sidebar_ctx, frame_h, card_h, line_y)
-        local cb_off = is_missing or rows_locked
-        if cb_off then reaper.ImGui_BeginDisabled(sidebar_ctx) end
-        -- The panel's surface is the recessed one, so the box takes the button face to keep its boundary visible
-        reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_FrameBg(), P.btn)
-        reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_FrameBgHovered(), P.btn_h)
-        reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_FrameBgActive(), P.btn_a)
-        local cb_changed, new_en = reaper.ImGui_Checkbox(sidebar_ctx, "##bp", is_enabled)
-        reaper.ImGui_PopStyleColor(sidebar_ctx, 3)
-        if cb_off then reaper.ImGui_EndDisabled(sidebar_ctx) end
-        local cb_w = reaper.ImGui_GetItemRectSize(sidebar_ctx)
-        if cb_changed and not cb_off then
-          toggle_take_pitch_bypass(take_obj)
+        -- 2. Power icon on column A: the pitch envelope on (the accent at 3:1 on the row, else P.text) or bypassed
+        -- (P.text_dim); disabled, its reason in the tooltip, while the rows are locked or the item is missing
+        local power_off = is_missing or rows_locked
+        local on_col = K.panel_on_color(P, surface)
+        local is_on = (not is_missing) and not is_bypassed
+        reaper.ImGui_SetCursorPos(sidebar_ctx, start_x + math.floor(cols.a_mid - target_sz * 0.5), target_y)
+        if power_off then reaper.ImGui_BeginDisabled(sidebar_ctx) end
+        -- A click is reported on the release: that frame already draws the new state
+        local function power_glyph(gdl, gx, gy, ghs, gcol)
+          if reaper.ImGui_IsItemDeactivated(sidebar_ctx) and reaper.ImGui_IsItemHovered(sidebar_ctx) then
+            gcol = is_on and P.text_dim or on_col
+          end
+          Theme.icons.power(gdl, gx, gy, ghs, gcol)
         end
-        if cb_off then
+        local power_clicked = Theme.icon_btn(sidebar_ctx, "##bp", power_glyph, {
+          preset = L.icon_target,
+          icon_size = L.icon_md.size,   -- the glyph matches the other icons; only the click target is 24 px
+          w = target_sz, h = target_sz,
+          color = is_on and on_col or P.text_dim,
+          tooltip = (not power_off) and (is_on and BODY.tip_power_on or BODY.tip_power_off) or nil,
+        })
+        if power_off then
+          reaper.ImGui_EndDisabled(sidebar_ctx)
           if reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
             Theme.tooltip(sidebar_ctx, is_missing and BODY.tip_missing or K.REASON_ANALYZING)
           end
-        elseif reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-          Theme.tooltip(sidebar_ctx, new_en and "Envelope Active — click to bypass it" or "Envelope Bypassed — click to enable it")
+        else
+          if power_clicked then toggle_take_pitch_bypass(take_obj) end
+          -- Right-click on the icon opens the row menu, as on the name
+          reaper.ImGui_OpenPopupOnItemClick(sidebar_ctx, "##row_menu", reaper.ImGui_PopupFlags_MouseButtonRight())
         end
 
-        -- Room for the name and the state tag between the checkbox and the X. The tag shows only when the
+        -- Room for the name (and the outdated tag after it on the name line) between column B and the × slot. The ×
+        -- slot is kept on every row, so a name does not change its length when the × shows. The tag shows only when the
         -- name keeps a readable part; the tooltip of the name always says the state.
-        local name_x = x_left + cb_w + gap
-        local del_x = x_right - del_sz
         local room = del_x - gap - name_x
         local state_tag, state_tip = nil, nil
         if is_missing then
-          state_tag, state_tip = BODY.tag_missing, BODY.tip_missing
+          state_tip = BODY.tip_missing
         elseif is_stale then
           state_tag, state_tip = BODY.tag_outdated, BODY.tip_outdated
         end
@@ -12857,21 +12951,24 @@ K.draw_items_body = function(sidebar_ctx)
         end
         local name_w = math.max(name_min_w, room - (tag_w > 0 and (tag_w + gap) or 0))
 
-        -- Name: the whole card height is the hit area, the text is centred in it; bold marks the active row.
-        -- Placed by position, not SameLine: after SameLine a Selectable inherits the checkbox's text-baseline
+        -- 3. Name: the whole card height is the hit area (the detail line under the name is part of it), the name on the
+        -- first of the two lines; bold marks the active row, P.text_dim a bypassed or missing item.
+        -- Placed by position, not SameLine: after SameLine a Selectable inherits the previous item's text-baseline
         -- offset (its frame padding) and ImGui pushes the whole item, and so the text, down by that amount.
         reaper.ImGui_SetCursorPos(sidebar_ctx, name_x, line_y)
         local full_name = data.name or "Item"
         local name_font = is_active and Theme.push_font(sidebar_ctx, fonts.default_bold)
         local sel_text = fit_text(sidebar_ctx, K.display_name(full_name), name_w, is_active and "bold" or "regular")
-        local name_col = (is_missing and dim_col) or P.text
+        local name_col = (is_missing or is_bypassed) and dim_col or P.text
         reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_Text(), name_col)
         -- The row card draws its own hover fill: the selectable adds none (an opaque P.hover would cover the
         -- active row's blue tint in the name area)
         reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_HeaderHovered(), Theme.with_alpha(P.hover, 0))
         reaper.ImGui_PushStyleColor(sidebar_ctx, reaper.ImGui_Col_HeaderActive(),  Theme.with_alpha(P.hover, 0))
         reaper.ImGui_PushStyleVar(sidebar_ctx, reaper.ImGui_StyleVar_ItemSpacing(), 0, 0)
-        reaper.ImGui_PushStyleVar(sidebar_ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), 0, 0.5)
+        -- The text's vertical alignment puts the name on the block's first line inside the full-height hit area
+        local align_y = (card_h > name_lh) and (block_off / (card_h - name_lh)) or 0.5
+        reaper.ImGui_PushStyleVar(sidebar_ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), 0, align_y)
         reaper.ImGui_SetCursorPosY(sidebar_ctx, line_y)
         if rows_locked then reaper.ImGui_BeginDisabled(sidebar_ctx) end
         local renaming = K.rename ~= nil and K.rename.guid == guid and not rows_locked and not is_missing
@@ -12910,16 +13007,28 @@ K.draw_items_body = function(sidebar_ctx)
             Theme.tooltip(sidebar_ctx, K.tip("Item: " .. full_name, K.REASON_ANALYZING))
           end
         elseif not renaming and reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
-          -- Name and note count, then the state, then the clicks: one paragraph each
+          -- Name, track, position and note count, then the state, then the clicks: one paragraph each
           local facts, state_para = "Item: " .. full_name, state_tip
           if not is_missing then
-            facts = facts .. string.format("\nNotes: %d", data.notes and #data.notes or 0)
+            if info and info.track then facts = facts .. "\n" .. string.format(BODY.tip_track_fmt, info.track) end
+            if info and info.pos then facts = facts .. "\n" .. string.format(BODY.tip_position_fmt, info.pos) end
+            facts = facts .. "\n" .. string.format(BODY.tip_notes_fmt, n_notes)
             if state_tip then state_para = "Outdated: " .. state_tip end
           end
           Theme.tooltip(sidebar_ctx, K.tip(facts, state_para, BODY.row_click_tip))
         end
 
-        -- The row menu (opened on the name above), outside the row's pushed style
+        -- 4. Detail line under the name, in the small font: track · position · notes, its parts dropped from the right
+        -- when the room runs out; "Item missing" for an item no longer in the project
+        if not renaming then
+          local pushed_small = Theme.push_font(sidebar_ctx, fonts.small)
+          local detail = is_missing and fit_text(sidebar_ctx, BODY.tag_missing, math.max(room, 1), "small")
+            or K.row_detail_fit(sidebar_ctx, K.row_detail_parts(info or {}, n_notes), room, "small")
+          reaper.ImGui_DrawList_AddText(dl, rx + cols.b, card_y1 + block_off + name_lh + L.xs, dim_col, detail)
+          Theme.pop_font(sidebar_ctx, pushed_small)
+        end
+
+        -- The row menu (opened on the name or the power icon above), outside the row's pushed style
         if not renaming and not rows_locked and reaper.ImGui_BeginPopup(sidebar_ctx, "##row_menu") then
           if reaper.ImGui_Shortcut(sidebar_ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(sidebar_ctx) end
           -- A disabled entry has its reason in its tooltip (EP2); the shortcut column only carries real gestures
@@ -12947,11 +13056,12 @@ K.draw_items_body = function(sidebar_ctx)
           reaper.ImGui_EndPopup(sidebar_ctx)
         end
 
-        -- State tag (dim text, never colour alone), right before the X
+        -- State tag (dim text, never colour alone) on the name line, in its own slot before the × slot: it shows on rows
+        -- without a × too
         if tag_w > 0 then
-          reaper.ImGui_SameLine(sidebar_ctx, 0, gap)
           local pushed_small = Theme.push_font(sidebar_ctx, fonts.small)
-          Theme.vcenter(sidebar_ctx, tag_h, card_h, line_y)
+          reaper.ImGui_SetCursorPos(sidebar_ctx, name_x + name_w + gap,
+            line_y + block_off + math.floor((name_lh - tag_h) * 0.5))
           reaper.ImGui_TextColored(sidebar_ctx, dim_col, state_tag)
           if reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
             Theme.tooltip(sidebar_ctx, state_tip)
@@ -12959,27 +13069,19 @@ K.draw_items_body = function(sidebar_ctx)
           Theme.pop_font(sidebar_ctx, pushed_small)
         end
 
-        -- 3. Remove button at the right end of the card. SameLine takes the Y of the previous item (the state tag is
-        -- centred lower), so the row's top is set first: Theme.vcenter does nothing when the target is as tall as the card
-        reaper.ImGui_SameLine(sidebar_ctx, del_x)
-        reaper.ImGui_SetCursorPosY(sidebar_ctx, line_y)
-        Theme.vcenter(sidebar_ctx, del_sz, card_h, line_y)
-        if rows_locked then reaper.ImGui_BeginDisabled(sidebar_ctx) end
-        if Theme.icon_btn(sidebar_ctx, "##del", Theme.icons.close, {
-          preset = L.icon_target,
-          icon_size = L.icon_md.size,   -- the glyph matches the other icons; only the click target is 24 px
-          w = del_sz, h = del_sz,       -- icon_btn sizes the button from icon_size unless told otherwise
-          color = P.text_dim,
-          hover_color = P.red,
-          tooltip = "Remove from Pitched Items and clear its envelope and saved analysis (asks to confirm)"
-        }) and not rows_locked then
-          to_remove = guid
-        end
-        if rows_locked then
-          reaper.ImGui_EndDisabled(sidebar_ctx)
-          -- A theme widget's own tooltip does not show on a disabled item: the reason is given here
-          if reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
-            Theme.tooltip(sidebar_ctx, K.REASON_ANALYZING)
+        -- 5. Remove × at the right edge, centred on the two lines: only on the hovered and the active row, never while
+        -- the rows are locked (Remove is always in the row menu)
+        if (is_row_hovered or is_active) and not rows_locked then
+          reaper.ImGui_SetCursorPos(sidebar_ctx, del_x, target_y)
+          if Theme.icon_btn(sidebar_ctx, "##del", Theme.icons.close, {
+            preset = L.icon_target,
+            icon_size = L.icon_md.size,   -- the glyph matches the other icons; only the click target is 24 px
+            w = target_sz, h = target_sz, -- icon_btn sizes the button from icon_size unless told otherwise
+            color = P.text_dim,
+            hover_color = P.red,
+            tooltip = BODY.tip_remove,
+          }) then
+            to_remove = guid
           end
         end
 
@@ -13147,7 +13249,25 @@ K.rename_take = function(guid, text)
 end
 
 -- The panel's Shortcuts groups, in the order they are drawn
-K.PANEL_GROUPS = { "Select", "Edit", "View", "General" }
+K.PANEL_GROUPS = { "Select", "Pitch", "Shape", "Notes", "View", "Play" }
+-- In the panel's Shortcuts list a key part that starts with one of these words is a mouse gesture, drawn as plain text
+-- without a cap ("Drag empty", the "Drag" of "Shift + Drag", "Click", "Right-click", "Wheel"); the Help modal keeps
+-- its own rule (K.keycap_items)
+K.PANEL_GESTURE_WORDS = { Drag = true, Click = true, ["Right-click"] = true, Wheel = true }
+
+--- Pure: the keycap items of a key of the panel's Shortcuts list (K.keycap_items, each part that is a mouse gesture,
+--- see K.PANEL_GESTURE_WORDS, marked gesture). Built once per key.
+K.panel_key_items = function(key)
+  local cache = K.panel_key_items_cache or {}
+  K.panel_key_items_cache = cache
+  if cache[key] then return cache[key] end
+  local items = K.keycap_items(key)
+  for _, item in ipairs(items) do
+    if not item.sep and K.PANEL_GESTURE_WORDS[item.text:match("^%S+") or ""] then item.gesture = true end
+  end
+  cache[key] = items
+  return items
+end
 
 --- The Shortcuts list of the panel: { { group = name, rows = { { key, text }, ... } }, ... } in K.PANEL_GROUPS order,
 --- built once from the rows of K.INFO_SECTIONS that carry a `panel` field.
@@ -13171,25 +13291,6 @@ K.panel_rows = function()
   end
   K.panel_rows_cache = out
   return out
-end
-
---- The colour of the key text in the Shortcuts list: the accent when it reads at 4.5:1 on the
---- panel's surface (HC1), else the text colour (a Match Theme accent can be too close to the background).
-K.panel_key_color = function(P)
-  local c = K.panel_key_cache
-  if c and c.accent == P.accent and c.inset == P.inset and c.text == P.text then return c.color end
-  local function luminance(rgba)
-    local function channel(v)
-      v = v / 255
-      return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4
-    end
-    return 0.2126 * channel((rgba >> 24) & 0xFF) + 0.7152 * channel((rgba >> 16) & 0xFF) + 0.0722 * channel((rgba >> 8) & 0xFF)
-  end
-  local la, lb = luminance(P.accent), luminance(P.inset)
-  local ratio = (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
-  local color = ratio >= 4.5 and P.accent or P.text
-  K.panel_key_cache = { accent = P.accent, inset = P.inset, text = P.text, color = color }
-  return color
 end
 
 --- Fold or unfold a section of the panel ("items" or "shortcuts"); the preference is stored when it changes.
@@ -13241,66 +13342,100 @@ K.toggle_shortcuts = function()
   end
 end
 
---- Measure the widest key and the widest description of the Shortcuts list in the font pushed now (K.panel_key_w,
---- K.panel_text_w); measured again only when the font size changes.
+--- Measure the widest key of the Shortcuts list as keycaps (K.keycaps_layout in the keycap font, K.keycap_metrics)
+--- and the widest description in the font pushed now (K.panel_key_w, K.panel_text_w); measured again only when the
+--- font size changes. Every group uses the one key width, so the descriptions start on one x in all of them.
 K.panel_measure = function(measure_ctx)
   local font_h = reaper.ImGui_GetFontSize(measure_ctx)
   if K.panel_key_w_font == font_h then return end
-  local key_w, text_w = 0, 0
+  local text_w = 0
   for _, g in ipairs(K.panel_rows()) do
     for _, row in ipairs(g.rows) do
-      key_w = math.max(key_w, (reaper.ImGui_CalcTextSize(measure_ctx, row.key)) or 0)
       text_w = math.max(text_w, (reaper.ImGui_CalcTextSize(measure_ctx, row.text)) or 0)
     end
   end
+  local key_w = 0
+  local pushed = Theme.push_font(measure_ctx, fonts.default_bold)
+  local m = K.keycap_metrics()
+  local function cap_text_w(text) return (reaper.ImGui_CalcTextSize(measure_ctx, text)) or 0 end
+  for _, g in ipairs(K.panel_rows()) do
+    for _, row in ipairs(g.rows) do
+      local _, w = K.keycaps_layout(K.panel_key_items(row.key), cap_text_w, math.huge, m)
+      key_w = math.max(key_w, w)
+    end
+  end
+  if pushed then Theme.pop_font(measure_ctx, pushed) end
   K.panel_key_w, K.panel_text_w, K.panel_key_w_font = key_w, text_w, font_h
 end
 
 --- The panel width at which every Shortcuts row fits on one line: the default width, taken from the text in the font in
---- use (never a pixel constant). The parts mirror draw_body_split (the panel's inset) and K.draw_shortcuts_body (the
---- list's indent, the key column, both columns' cell padding) plus the room of the body's scrollbar.
+--- use (never a pixel constant). The parts mirror draw_body_split (the panel's inset at both sides) and
+--- K.draw_shortcuts_body (column A's left edge, the keycap column, the gap to the description, L.sm at the right) plus
+--- the room of the body's scrollbar.
 K.panel_fit_w = function(measure_ctx)
   local L = Theme.layout
   K.panel_measure(measure_ctx)
+  local cols = K.panel_columns(measure_ctx)
   local scrollbar_w = reaper.ImGui_GetStyleVar(measure_ctx, reaper.ImGui_StyleVar_ScrollbarSize()) or 0
-  return math.ceil(L.sm * 2 + L.sm * 2 + (K.panel_key_w + L.sm) + K.panel_text_w + L.xs * 4 + scrollbar_w) + 1
+  return math.ceil(L.sm * 2 + cols.a_left + K.panel_key_w + K.MODAL_SPACE.key_desc_gap + K.panel_text_w + L.sm
+    + scrollbar_w) + 1
 end
 
---- The body of the Shortcuts section: one heading per group, the key in a fixed column as wide as the widest key, the
---- description wrapping in the rest. Reference text only (no hover, no click).
+--- The body of the Shortcuts section: six fixed groups, each a heading (Theme.section_divider, P.text_dim) on column
+--- A's left edge, then its rows: the key as keycaps (a mouse gesture as plain text) from column A's left edge, the
+--- description from one x shared by all groups (the widest key + K.MODAL_SPACE.key_desc_gap), wrapping in the rest,
+--- its first line level with the caps' middle. Reference text only (no hover, no click).
 K.draw_shortcuts_body = function(sidebar_ctx)
   local P = Theme.get_palette()
   local L = Theme.layout
   local groups = K.panel_rows()
-  local key_col = K.panel_key_color(P)
+  local cols = K.panel_columns(sidebar_ctx)
 
   -- The widest key in the font drawn now, measured again only when the font size changes
   K.panel_measure(sidebar_ctx)
+  local key_w = K.panel_key_w
+  local desc_x = cols.a_left + key_w + K.MODAL_SPACE.key_desc_gap
+  local line_h = reaper.ImGui_GetTextLineHeight(sidebar_ctx) or 0
 
-  local avail_w = reaper.ImGui_GetContentRegionAvail(sidebar_ctx)
-  local table_w = math.max(1, avail_w - L.sm * 2)
-  local table_flags = reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_NoSavedSettings()
-  reaper.ImGui_Indent(sidebar_ctx, L.sm)
-  reaper.ImGui_PushStyleVar(sidebar_ctx, reaper.ImGui_StyleVar_CellPadding(), L.xs, L.xs)
+  reaper.ImGui_Indent(sidebar_ctx, cols.a_left)
   for i, g in ipairs(groups) do
-    -- Theme.section_divider brings its own air above and below: no extra gap between the groups
-    Theme.section_divider(sidebar_ctx, g.group, { color = P.yellow })
-    if reaper.ImGui_BeginTable(sidebar_ctx, "##panel_keys_" .. i, 2, table_flags, table_w, 0) then
-      reaper.ImGui_TableSetupColumn(sidebar_ctx, "##key", reaper.ImGui_TableColumnFlags_WidthFixed(), K.panel_key_w + L.sm)
-      reaper.ImGui_TableSetupColumn(sidebar_ctx, "##text", reaper.ImGui_TableColumnFlags_WidthStretch(), 1)
-      for _, row in ipairs(g.rows) do
-        reaper.ImGui_TableNextRow(sidebar_ctx)
-        reaper.ImGui_TableSetColumnIndex(sidebar_ctx, 0)
-        reaper.ImGui_TextColored(sidebar_ctx, key_col, row.key)
-        reaper.ImGui_TableSetColumnIndex(sidebar_ctx, 1)
-        reaper.ImGui_TextWrapped(sidebar_ctx, row.text)
-      end
-      reaper.ImGui_EndTable(sidebar_ctx)
+    -- The group gap (L.md) is twice the row gap (L.sm); Theme.section_divider brings its own air above and below
+    if i > 1 then K.gap(L.md) end
+    Theme.section_divider(sidebar_ctx, g.group, { color = P.text_dim })
+    for r, row in ipairs(g.rows) do
+      if r > 1 then K.gap(L.sm) end
+      local row_y = reaper.ImGui_GetCursorPosY(sidebar_ctx) or 0
+      reaper.ImGui_SetCursorPosX(sidebar_ctx, cols.a_left)
+      -- The caps take the button face: P.well, their face in the Help modal, is about as dark as the panel's P.inset
+      local key_h = K.keycaps_draw(row.key, key_w, K.panel_key_items(row.key), P.btn)
+      reaper.ImGui_SameLine(sidebar_ctx, 0, 0)
+      reaper.ImGui_SetCursorPosX(sidebar_ctx, desc_x)
+      reaper.ImGui_SetCursorPosY(sidebar_ctx, row_y + math.max(0, math.floor((key_h - line_h) * 0.5)))
+      reaper.ImGui_TextWrapped(sidebar_ctx, row.text)
     end
   end
-  reaper.ImGui_PopStyleVar(sidebar_ctx, 1)
-  reaper.ImGui_Unindent(sidebar_ctx, L.sm)
+  reaper.ImGui_Unindent(sidebar_ctx, cols.a_left)
   reaper.ImGui_Dummy(sidebar_ctx, 0, L.sm)
+end
+
+--- Remove Selected, on the Pitched Items header while two or more rows are selected (n): danger style, disabled with
+--- its reason while the rows are locked; a click asks to confirm (K.request_remove_selected_confirm).
+K.draw_sel_remove = function(actx, n, btn_w, btn_h)
+  local P = Theme.get_palette()
+  local rows_locked = state.is_analyzing or K.batch ~= nil
+  if rows_locked then reaper.ImGui_BeginDisabled(actx) end
+  K.push_danger(P)
+  local clicked = reaper.ImGui_Button(actx, BODY.sel_remove .. "###sel_remove", btn_w, btn_h)
+  K.pop_danger()
+  if rows_locked then
+    reaper.ImGui_EndDisabled(actx)
+    if reaper.ImGui_IsItemHovered(actx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+      Theme.tooltip(actx, K.REASON_ANALYZING)
+    end
+  elseif reaper.ImGui_IsItemHovered(actx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+    Theme.tooltip(actx, string.format(BODY.sel_remove_tip_fmt, n))
+  end
+  if clicked and not rows_locked then K.request_remove_selected_confirm() end
 end
 
 --- The panel: two sections, Pitched Items and Shortcuts, each a header that folds its body. Each body scrolls on its own
@@ -13312,8 +13447,19 @@ local function render_pitched_items_sidebar(sidebar_ctx)
 
   -- 1. Pitched Items header: the fold arrow and the count (the panel itself is shown and hidden from the top bar)
   reaper.ImGui_SetNextItemOpen(sidebar_ctx, state.items_open, reaper.ImGui_Cond_Always())
+  -- Both titles on column B, the x the rows' names start on (K.panel_columns); folded or open, only the title and count
+  local hdr_opts = { text_offset = K.panel_columns(sidebar_ctx).b }
+  -- While two or more rows are selected and the section is open, Remove Selected sits at the header's right end (on
+  -- the rows' × edge), so the rows never move when it appears
+  local sel_n = state.items_open and #K.row_sel_sync() or 0
+  if sel_n >= 2 then
+    local L = Theme.layout
+    local btn_w = (reaper.ImGui_CalcTextSize(sidebar_ctx, BODY.sel_remove)) + L.md * 2
+    hdr_opts.close_w, hdr_opts.close_h, hdr_opts.margin = btn_w, frame_h, L.sm
+    hdr_opts.action_fn = function(actx) K.draw_sel_remove(actx, sel_n, btn_w, frame_h) end
+  end
   local items_open = Theme.collapsing_header(sidebar_ctx,
-    string.format("Pitched Items (%d)##pitch_items_hdr", #state.session_order))
+    string.format("Pitched Items (%d)##pitch_items_hdr", #state.session_order), hdr_opts)
   K.set_panel_open("items", items_open)
 
   -- The room under the two headers (the Shortcuts header and the gaps around the bodies come off what is left here)
@@ -13328,17 +13474,30 @@ local function render_pitched_items_sidebar(sidebar_ctx)
       K.draw_items_body(sidebar_ctx)
       -- The cursor ends under the last row (the clipper counts the rows it skipped): the content's height
       state.items_content_h = reaper.ImGui_GetCursorPosY(sidebar_ctx)
+      -- A click on the list's empty space (no row, no button under the mouse) deselects the rows, as Esc does: the
+      -- selection goes back to just the active row, in REAPER too
+      if reaper.ImGui_IsWindowHovered(sidebar_ctx) and not reaper.ImGui_IsAnyItemHovered(sidebar_ctx)
+        and reaper.ImGui_IsMouseClicked(sidebar_ctx, reaper.ImGui_MouseButton_Left()) and K.row_sel_extra() then
+        K.row_sel_reset()
+        K.mirror_row_sel_to_arrange()
+      end
+      K.panel_dim_hole()
+      K.child_dim("pitch_items_body", K.window_modal_now == true)
       reaper.ImGui_EndChild(sidebar_ctx)
     end
   end
 
   -- 3. Shortcuts header and body
   reaper.ImGui_SetNextItemOpen(sidebar_ctx, state.shortcuts_open, reaper.ImGui_Cond_Always())
-  local shortcuts_open = Theme.collapsing_header(sidebar_ctx, "Shortcuts##pitch_shortcuts_hdr")
+  -- Its own options: the Pitched Items header's may carry Remove Selected, which belongs to that header only
+  local shortcuts_open = Theme.collapsing_header(sidebar_ctx, "Shortcuts##pitch_shortcuts_hdr",
+    { text_offset = hdr_opts.text_offset })
   K.set_panel_open("shortcuts", shortcuts_open)
   if state.shortcuts_open and shortcuts_h >= 1 then
     if reaper.ImGui_BeginChild(sidebar_ctx, "##pitch_shortcuts_body", 0, shortcuts_h, 0) then
       K.draw_shortcuts_body(sidebar_ctx)
+      K.panel_dim_hole()
+      K.child_dim("pitch_shortcuts_body", K.window_modal_now == true)
       reaper.ImGui_EndChild(sidebar_ctx)
     end
   end
@@ -13400,15 +13559,31 @@ local function draw_body_split(P, avail_w, total_h)
     local grip_x, grip_y = reaper.ImGui_GetCursorScreenPos(ctx)
     local column_w = reaper.ImGui_GetContentRegionAvail(ctx)
     state.sidebar_w = column_w
-    -- The panel has its own recessed surface, so it reads as a panel beside the canvas
-    reaper.ImGui_DrawList_AddRectFilled(reaper.ImGui_GetWindowDrawList(ctx),
-      grip_x, grip_y, grip_x + column_w, grip_y + total_h, P.inset)
     reaper.ImGui_SetCursorPosX(ctx, reaper.ImGui_GetCursorPosX(ctx) + L.sm)
     local panel_w = math.max(column_w, BODY.min_sidebar_w) - L.sm * 2
     -- The panel never scrolls itself: each of its two sections scrolls its own body
     local panel_flags = reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse()
     if reaper.ImGui_BeginChild(ctx, "##pitched_items_sidebar", panel_w, total_h, 0, panel_flags) then
+      -- The panel has its own recessed surface, so it reads as a panel beside the canvas. It is drawn on the panel's
+      -- own draw list (over the whole column, its insets too), not the main window's: a modal's scrim, drawn on the
+      -- main window's list, would darken the surface but not the panel's contents above it
+      local panel_dl = reaper.ImGui_GetWindowDrawList(ctx)
+      reaper.ImGui_DrawList_PushClipRect(panel_dl, grip_x, grip_y, grip_x + column_w, grip_y + total_h, false)
+      reaper.ImGui_DrawList_AddRectFilled(panel_dl, grip_x, grip_y, grip_x + column_w, grip_y + total_h, P.inset)
+      reaper.ImGui_DrawList_PopClipRect(panel_dl)
+      K.panel_dim_holes = {}
       render_pitched_items_sidebar(ctx)
+      -- Under a modal of the window (none of them uses the panel; Re-Analyze's form card is no modal and leaves it
+      -- live) the panel sits behind the scrim like the canvas: dimmed over the whole column, its insets too, as its
+      -- surface is. Each body child dims itself (K.child_dim, drawn above this list), so their rects are left out here
+      -- and nothing is dimmed twice. The modal already blocks its input.
+      if K.child_dim_due("pitch_panel", K.window_modal_now == true) then
+        reaper.ImGui_DrawList_PushClipRect(panel_dl, grip_x, grip_y, grip_x + column_w, grip_y + total_h, false)
+        for _, r in ipairs(K.rect_minus_holes(grip_x, grip_y, grip_x + column_w, grip_y + total_h, K.panel_dim_holes)) do
+          reaper.ImGui_DrawList_AddRectFilled(panel_dl, r[1], r[2], r[3], r[4], P.dim_bg)
+        end
+        reaper.ImGui_DrawList_PopClipRect(panel_dl)
+      end
       reaper.ImGui_EndChild(ctx)
     end
 
@@ -13968,6 +14143,36 @@ K.child_dim_due = function(key, open)
     return false
   end
   return true
+end
+
+--- Record the child window being drawn now as a hole in the panel's dim (K.panel_dim_holes: it dims itself).
+K.panel_dim_hole = function()
+  local x, y = reaper.ImGui_GetWindowPos(ctx)
+  local w, h = reaper.ImGui_GetWindowSize(ctx)
+  if x and y and w and h and K.panel_dim_holes then
+    K.panel_dim_holes[#K.panel_dim_holes + 1] = { x, y, x + w, y + h }
+  end
+end
+
+--- Pure: the rect x0, y0, x1, y1 less the rects `holes` ({ { x0, y0, x1, y1 }, ... }, inside it and not overlapping
+--- each other's rows), as rects { { x0, y0, x1, y1 }, ... } that cover the rest once: per band of rows, the rect at
+--- full width where no hole is, else the parts left and right of the hole.
+K.rect_minus_holes = function(x0, y0, x1, y1, holes)
+  local sorted = {}
+  for _, h in ipairs(holes or {}) do sorted[#sorted + 1] = h end
+  table.sort(sorted, function(a, b) return a[2] < b[2] end)
+  local out, y = {}, y0
+  for _, h in ipairs(sorted) do
+    local hy0, hy1 = math.max(h[2], y0), math.min(h[4], y1)
+    if hy1 > hy0 then
+      if hy0 > y then out[#out + 1] = { x0, y, x1, hy0 } end
+      if h[1] > x0 then out[#out + 1] = { x0, hy0, math.min(h[1], x1), hy1 } end
+      if h[3] < x1 then out[#out + 1] = { math.max(h[3], x0), hy0, x1, hy1 } end
+      y = math.max(y, hy1)
+    end
+  end
+  if y < y1 then out[#out + 1] = { x0, y, x1, y1 } end
+  return out
 end
 
 --- Dim the child window being drawn now (call right before its EndChild) while a modal is over it. A modal's scrim
@@ -15067,8 +15272,10 @@ end
 --- A key as keycaps (K.keycap_items laid out by K.keycaps_layout, at most max_w wide): each cap a P.well rect with a
 --- darker P.border bottom edge (L.rounding) behind bold text (K.MODAL_SPACE cap padding), a dim "+" between the keys
 --- of a chord and a dim "/" between alternatives. Reserves its room with a Dummy; a cap too wide for max_w is
---- shortened, its full text in a tooltip. Returns the height it took.
-K.keycaps_draw = function(key, max_w)
+--- shortened, its full text in a tooltip. `items` (optional) are the caps to draw (the panel marks its mouse gestures,
+--- K.panel_key_items); without them, K.keycap_items(key). `cap_fill` (optional) is the caps' face, P.well without it.
+--- Returns the height it took.
+K.keycaps_draw = function(key, max_w, items, cap_fill)
   local P = Theme.get_palette()
   local L = Theme.layout
   local S = K.MODAL_SPACE
@@ -15076,7 +15283,7 @@ K.keycaps_draw = function(key, max_w)
   local m = K.keycap_metrics()
   local function text_w(text) return (reaper.ImGui_CalcTextSize(ctx, text)) or 0 end
   m.wrap_h = function(text, w) return K.text_wrap_h(text, w, S.line_gap) end
-  local placed, used_w, used_h = K.keycaps_layout(K.keycap_items(key), text_w, max_w, m)
+  local placed, used_w, used_h = K.keycaps_layout(items or K.keycap_items(key), text_w, max_w, m)
   local x0, y0 = reaper.ImGui_GetCursorScreenPos(ctx)
   local dl = reaper.ImGui_GetWindowDrawList(ctx)
   local shortened = false
@@ -15087,10 +15294,11 @@ K.keycaps_draw = function(key, max_w)
         reaper.ImGui_DrawList_AddText(dl, ax, ay + S.cap_pad_y, P.text_dim, p.item.text)
       elseif p.item.gesture then
         -- A mouse gesture: bold text, no cap, wrapped when the column is narrower than it
-        local lines = p.over and K.text_wrap_lines(p.item.text, p.w) or { { text = p.item.text } }
+        local lead = p.lead or 0
+        local lines = p.over and K.text_wrap_lines(p.item.text, p.w - lead) or { { text = p.item.text } }
         local lh = reaper.ImGui_GetTextLineHeight(ctx) or 0
         for i, line in ipairs(lines) do
-          reaper.ImGui_DrawList_AddText(dl, ax, ay + S.cap_pad_y + (i - 1) * (lh + S.line_gap), P.text, line.text)
+          reaper.ImGui_DrawList_AddText(dl, ax + lead, ay + S.cap_pad_y + (i - 1) * (lh + S.line_gap), P.text, line.text)
         end
       else
         local text = p.item.text
@@ -15099,7 +15307,7 @@ K.keycaps_draw = function(key, max_w)
           shortened = true
         end
         reaper.ImGui_DrawList_AddRectFilled(dl, ax, ay, ax + p.w, ay + m.cap_h, P.border, L.rounding)
-        reaper.ImGui_DrawList_AddRectFilled(dl, ax, ay, ax + p.w, ay + m.cap_h - S.cap_edge, P.well, L.rounding)
+        reaper.ImGui_DrawList_AddRectFilled(dl, ax, ay, ax + p.w, ay + m.cap_h - S.cap_edge, cap_fill or P.well, L.rounding)
         reaper.ImGui_DrawList_AddText(dl, ax + m.pad, ay + S.cap_pad_y, P.text, text)
       end
     end

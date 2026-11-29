@@ -81,7 +81,7 @@
 --   Pass via opts.preset: Theme.icon_btn(ctx, id, fn, {preset = L.icon_sm})
 --
 -- ICONS -- Theme.icons.<name>(dl, cx, cy, half_size, color), vector shapes for the draw list:
---   play pause close plus info tri_down tri_up tri_left tri_right slider gear check dot ring panel_right
+--   play pause close plus info tri_down tri_up tri_left tri_right slider gear check dot ring power panel_right
 --   snap quantize split merge (note editing: a note is a rounded bar, the edit cursor a triangle with a line)
 --
 -- FONTS -- Theme.font_sizes: small=11 default=13 medium=14 large=16 header=18  (Fira Sans, bundled in _lib/fonts/)
@@ -1638,6 +1638,18 @@ end
 function Theme.icons.ring(dl, cx, cy, hs, col)
   local th = math.max(1.0, hs * 0.25)
   reaper.ImGui_DrawList_AddCircle(dl, cx, cy, hs * 0.7, col, 0, th)
+end
+
+--- Power (an open ring, its gap at the top, with a vertical bar through the gap), stroked like ring.
+--- Use for: per-row on / off (enabled / bypassed) toggles.
+function Theme.icons.power(dl, cx, cy, hs, col)
+  local th = math.max(1.0, hs * 0.25)
+  local r = hs * 0.7
+  local top = -math.pi * 0.5   -- ImGui angles run clockwise from +x: -pi/2 is straight up
+  local gap = math.pi * 0.25   -- half the opening, either side of the top
+  reaper.ImGui_DrawList_PathArcTo(dl, cx, cy, r, top + gap, top + math.pi * 2 - gap)
+  reaper.ImGui_DrawList_PathStroke(dl, col, 0, th)
+  reaper.ImGui_DrawList_AddLine(dl, cx, cy - hs, cx, cy - r * 0.15, col, th)
 end
 
 --- ▾ Triangle down (downward-pointing).
