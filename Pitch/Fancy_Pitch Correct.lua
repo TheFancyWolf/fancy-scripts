@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.41.1
+-- @version 2.42.0
 -- @changelog
---   Fixed: while dragging a value on a note (Tolerance, Tighten, Strength...), its shading no longer blinks out when the pointer passes back over the height where the drag began, and the value keeps following the pointer there.
+--   Changed: Tighten now steadies the whole note, the slide into it included, and Slide In sets how much of that reaches the slide: 100% (the new default) tightens the slide with the note, lower values keep more of the slide as sung, 0% keeps it exactly as sung. Slide In no longer flattens a slide on its own, so raise Tighten first. Notes that had a Slide In value may sound different.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -195,7 +195,7 @@ local DEFAULTS = {
   separation = 0.5,          -- 0–1 how readily the analysis splits notes (see K.separation_params)
   correct_mode = 0,          -- 0 Natural, 1 Classic, 2 Hard
   tighten = 0,               -- 0–1 how much of a note's wobble is taken out
-  slide_in = 0,              -- 0–1 how much of the slide into a note is corrected
+  slide_in = 1,              -- 0–1 how much of Tighten reaches the slide into a note (1 = all of it)
   note_bar_size = 2,         -- Settings > Appearance: the note action bar's size, an index into K.NOTE_BAR_SIZES (Medium)
 }
 -- Analysis engine (Settings > Advanced DSP): the values of the default presets, so a preset table and its default pick
@@ -231,7 +231,7 @@ local K = {
   -- The note action bar's grip offset is kept within this many pixels of its place under the note
   NOTE_BAR_OFFSET_MAX = 2000,
 
-  -- The most Slide In may move one slide frame, in semitones (see K.correction_build)
+  -- The most Tighten may move one frame of a slide or release, in semitones (see K.tighten_line)
   SCOOP_MAX_ST = 3.0,
 
   -- How long a status message replaces the hint on the canvas's status pill
@@ -1961,7 +1961,7 @@ K.VALUE_TIP = {
   tighten = "Steadies a wobbly note. Low values take out slow drift, higher values also take out wobble and then vibrato; 100% is a flat line.",
   retune_speed = "How far each note is pulled to its target pitch. 0% leaves the singing as recorded, 100% puts the note fully in tune.",
   tolerance = "How far a tightened note may wander from its centre before Tighten pulls it in. Higher values keep more natural movement.",
-  slide_in = "How much of the slide into the note is corrected. 0% keeps the slide as sung, 100% removes it.",
+  slide_in = "How much Tighten reaches the slide into the note. 100% tightens the slide with the note, 0% keeps it as sung.",
   separation = "How readily the analysis splits the singing into notes. Raise it when separate notes are joined, lower it when one note is cut up.",
 }
 --- Mode: what it does, and the line a value's tooltip gains when the note's mode does not use it (K.mode_unused).
@@ -3846,7 +3846,7 @@ K.NOTE_CONTROLS = {
   { key = "tighten",       merge = "weighted", edited = "set" },   -- 0 (as sung) .. 1 (a flat line)
   { key = "tolerance",     merge = "first",    edited = "set" },   -- cents
   { key = "retune_speed",  merge = "first",    edited = "set" },
-  { key = "slide_in",      merge = "first",    edited = "set" },   -- 0 (natural) .. 1 (corrected)
+  { key = "slide_in",      merge = "first",    edited = "set" },   -- 0 (the slide as sung) .. 1 (tightened with the note)
   { key = "correct_mode",  merge = "first",    edited = "set" },   -- 0 Natural, 1 Classic, 2 Hard
 }
 
@@ -4384,12 +4384,35 @@ K.note_body = function(note)
   return bc.a, bc.b
 end
 
+--- The frame where `note` lands on its pitch after the slide into it: the first frame from the body start `a` (at
+--- most K.SLIDE_LAND_S into the body) where the smoothed pitch reaches the centre (within K.SLIDE_LAND_ST, or past
+--- it), else `a`. 1 when the note starts on pitch. No REAPER calls.
+K.SLIDE_LAND_ST = 0.05      -- this close to the centre counts as landed
+K.SLIDE_LAND_S = 0.15       -- the furthest into the body the landing is looked for
+K.SLIDE_FADE_S = 0.030      -- below 100 % Slide In, Tighten fades in over this much of the body after the landing
+K.slide_landing = function(note, a, hop)
+  local sm, centre = note.smooth, note.avg_note
+  if not a or a <= 1 then return 1 end
+  local side = sm[1] - centre
+  local last = math.min(#sm, a + math.max(1, math.ceil(K.SLIDE_LAND_S / hop)))
+  for i = a, last do
+    local d = sm[i] - centre
+    if math.abs(d) <= K.SLIDE_LAND_ST or (d > 0) ~= (side > 0) then return i end
+  end
+  return a
+end
+
 --- The per-frame pitch (semitones) Tighten takes away from `note`, or nil when it takes nothing (Tighten at 0, or
---- a note with no body to measure). Its Tighten is the one in force: its own, else the item's (get_effective).
---- No REAPER calls. Only the body of the note is measured, so a slide into or out of the note does not bend the
---- line; the frames before and after the body take the value at the body's edge
---- (the slide keeps its shape and lands on the tightened note). Cached on the note: the filtered line until the
---- note's analysis or its Tighten changes, the result until the Tolerance it uses changes too.
+--- a note with no body to measure). Its Tighten and Slide In are the ones in force: its own, else the item's
+--- (get_effective). No REAPER calls.
+--- The body (K.note_body) is measured on its own, so the slide does not bend its line. The slide into the note
+--- (the frames before its landing, K.slide_landing) and the release after the body are tightened by the same
+--- rule measured over the whole note, joined to the body's line at its edge so nothing steps; one slide frame
+--- moves at most K.SCOOP_MAX_ST (an octave error cannot write a jump that size). Slide In scales what Tighten does
+--- to the slide: 100 % = all of it, 0 % = the slide as sung, with Tighten fading in over K.SLIDE_FADE_S after the
+--- landing so the sung slide meets the tightened body without a step.
+--- Cached on the note: the lines until the note's analysis or its Tighten changes, the result until the Tolerance
+--- or Slide In it uses changes too.
 K.tighten_line = function(note)
   local sm, frames = note.smooth, note.frames
   local amount = note.controls and tonumber(get_effective(note, "tighten")) or 0
@@ -4399,40 +4422,67 @@ K.tighten_line = function(note)
 
   local tc = note.tighten_cache
   if not (tc and tc.frames == frames and tc.smooth == sm and tc.avg == centre and tc.amount == amount) then
-    tc = { frames = frames, smooth = sm, avg = centre, amount = amount, line = false }
+    tc = { frames = frames, smooth = sm, avg = centre, amount = amount, raw = false }
     note.tighten_cache = tc
     local a, b = K.note_body(note)
     local hop = (frames[nf].time - frames[1].time) / (nf - 1)
     if a and hop > 0 then
-      local dev = {}
-      for i = a, b do dev[#dev + 1] = sm[i] - centre end
       local window = K.TIGHTEN_WINDOW_S * (1 - amount) ^ 2
-      local line = (window > 0) and gaussian_filter(dev, window / hop) or dev
       local gain = smoothstep(amount / K.TIGHTEN_FADE)
-      for k = 1, #line do line[k] = line[k] * gain end
-      tc.line, tc.a, tc.b = line, a, b
+      local function filtered(dev)
+        local line = (window > 0) and gaussian_filter(dev, window / hop) or dev
+        for k = 1, #line do line[k] = line[k] * gain end
+        return line
+      end
+      local dev_body, dev_all = {}, {}
+      for i = a, b do dev_body[#dev_body + 1] = sm[i] - centre end
+      for i = 1, nf do dev_all[i] = sm[i] - centre end
+      local body, all = filtered(dev_body), filtered(dev_all)
+      local land = K.slide_landing(note, a, hop)
+      local raw = {}
+      for k = 1, #body do raw[a + k - 1] = body[k] end
+      local function clamp(v) return math.max(-K.SCOOP_MAX_ST, math.min(K.SCOOP_MAX_ST, v)) end
+      for i = 1, land - 1 do raw[i] = clamp(all[i] - all[land] + raw[land]) end
+      for i = b + 1, nf do raw[i] = clamp(all[i] - all[b] + raw[b]) end
+      tc.raw, tc.land, tc.b = raw, land, b
+      tc.fade = math.max(1, math.floor(K.SLIDE_FADE_S / hop + 0.5))
     end
   end
-  local line = tc.line
-  if not line then return nil end
+  local raw = tc.raw
+  if not raw then return nil end
 
   local tol = math.max(0, tonumber(get_effective(note, "tolerance")) or 0) / 100
-  if tc.tol ~= tol then
-    local a, b = tc.a, tc.b
+  local slide = math.max(0, math.min(1, tonumber(get_effective(note, "slide_in")) or 1))
+  if tc.tol ~= tol or tc.slide ~= slide then
     local out = {}
-    for k = 1, #line do
-      local v = line[k]
+    for i = 1, nf do
+      local v = raw[i]
       if tol > 0 then
         local mag = math.abs(v)
         v = (mag > tol) and v * (1 - tol / mag) or 0
       end
-      out[a + k - 1] = v
+      out[i] = v
     end
-    for i = 1, a - 1 do out[i] = out[a] end
-    for i = b + 1, nf do out[i] = out[b] end
-    tc.tol, tc.out = tol, out
+    if slide < 1 then
+      local land, fade = tc.land, tc.fade
+      for i = 1, land - 1 do out[i] = out[i] * slide end
+      if land > 1 then
+        for i = land, math.min(tc.b, land + fade - 1) do
+          out[i] = out[i] * (slide + (1 - slide) * smoothstep((i - land) / fade))
+        end
+      end
+    end
+    tc.tol, tc.slide, tc.out = tol, slide, out
   end
   return tc.out
+end
+
+--- The frames of `note`'s slide into its pitch that Slide In acts on: 1 .. the returned index, or nil when Tighten
+--- does not reach the note or it starts on pitch. Call after K.tighten_line (it reads its cache).
+K.slide_frames = function(note)
+  local tc = note.tighten_cache
+  if not (tc and tc.raw and tc.frames == note.frames and tc.land and tc.land > 1) then return nil end
+  return tc.land - 1
 end
 
 local function is_note_modified(note)
@@ -5518,8 +5568,8 @@ K.JOIN = { FADE_S = 0.030, MIN_S = 0.010, MAX_S = 0.120, MAX_PART = 0.4 }
 --- Returns { points, spans, ranges }:
 ---   points  { time, val } in semitones, in generation order (the envelope writer simplifies and sorts them)
 ---   spans   { kind, t0, t1, a, b }: "onset" / "release" (the fade before / after note a), "glide" (the join of
----           notes a and b, across the slide between their bodies), "scoop" (the slide of note a that Slide In
----           flattens). a and b are note indices.
+---           notes a and b, across the slide between their bodies), "scoop" (the slide of note a, where Slide In
+---           scales Tighten). a and b are note indices.
 ---   ranges  { t0, t1 }, sorted and merged: the time ranges an edited, non-bypassed note corrects (with its
 ---           fades and joins)
 --- No timing setting: joins and fades follow K.JOIN.
@@ -5551,28 +5601,10 @@ K.natural_build = function(notes, item_len)
           n.frame_shifts[i] = tight and (coarse - (tight[i] or 0)) or coarse
         end
 
-        -- Slide In: flatten the slide into the note. The slide is the frames before the note's body (K.note_body).
-        -- Each is pulled toward the pitch the corrected note has at its body start: fully at 100 %, not at all at
-        -- 0 % (the slide as sung). No taper, so the slide meets the body without a step. The pull of one frame is
-        -- limited to K.SCOOP_MAX_ST, so a mis-detected frame (an octave error) cannot write a jump of that size
-        -- into the envelope. A note that starts on pitch has no slide.
-        local slide_in = is_mod and tonumber(get_effective(n, "slide_in")) or 0
-        if slide_in > 0 then
-          local a = K.note_body(n)
-          local settle = a and a > 1 and n.frames[a] and n.frames[a].note
-          if settle then
-            local settle_pitch = settle + n.frame_shifts[a]
-            for i = 1, a - 1 do
-              local sung = n.frames[i].note
-              if sung then
-                local natural = n.frame_shifts[i]
-                local pull = (settle_pitch - sung) - natural   -- what would put this frame on the settled pitch
-                pull = math.max(-K.SCOOP_MAX_ST, math.min(K.SCOOP_MAX_ST, pull))
-                n.frame_shifts[i] = natural + pull * slide_in
-              end
-            end
-            spans[#spans + 1] = { kind = "scoop", t0 = n.frames[1].time, t1 = n.frames[a - 1].time, a = idx }
-          end
+        -- The slide into the note, where Slide In scales what Tighten does (K.tighten_line): shaded by its hint
+        local last = tight and K.slide_frames(n)
+        if last then
+          spans[#spans + 1] = { kind = "scoop", t0 = n.frames[1].time, t1 = n.frames[last].time, a = idx }
         end
 
         -- Pitch points: the note's own offset curve, last and literal (Strength does not scale it)
@@ -8715,7 +8747,7 @@ do
                      read = "Slide In: %.0f%%", hover = "Slide In: %.0f%% (Shift+Drag)", undo = "Adjust Slide In" }
   for _, by_shift in pairs(K.ZONE_CONTROLS) do by_shift[true] = slide_in end
 end
-K.TOLERANCE_IDLE = " (not used yet: raise Tighten first)"   -- appended where a note's Tolerance is shown while its Tighten is 0
+K.TOLERANCE_IDLE = " (not used yet: raise Tighten first)"   -- appended where a note's Tolerance or Slide In is shown while its Tighten is 0
 -- Appended where a value is shown on a note whose mode does not use it (K.zone_text): Tolerance and Slide In on a
 -- Classic or Hard note, Tighten on a Hard one
 K.MODE_IDLE = " (not used in Classic or Hard mode)"
@@ -8751,7 +8783,7 @@ K.zone_text = function(zc, note, hover)
     if zc.key == "tighten" and mode == 2 then return idle(K.HARD_IDLE) end
     return text
   end
-  if zc.key == "tolerance" and (tonumber(get_effective(note, "tighten")) or 0) <= 0 then
+  if (zc.key == "tolerance" or zc.key == "slide_in") and (tonumber(get_effective(note, "tighten")) or 0) <= 0 then
     return idle(K.TOLERANCE_IDLE)
   end
   return text
@@ -10769,7 +10801,7 @@ local function draw_graph(draw_ctx, w, h)
       if hint.dragging and marks == 0 and not hint.said then
         hint.said = true
         set_status((hint.key == "tolerance" and "No note uses Tolerance yet: raise Tighten first")
-          or (hint.key == "slide_in" and "Nothing to flatten: no note in view slides into its pitch")
+          or (hint.key == "slide_in" and "No tightened note in view slides into its pitch: raise Tighten first")
           or "No note in view uses this value")
       end
     end
@@ -11476,7 +11508,7 @@ local function draw_graph(draw_ctx, w, h)
         -- Tighten: the row is dim (still editable)
         local unused = K.mode_unused(key, { note }, 1)
         local mode_off = unused == "mode" or unused == "hard"
-        local idle = key == "tolerance" and not mode_off and (tonumber(get_effective(note, "tighten")) or 0) <= 0
+        local idle = (key == "tolerance" or key == "slide_in") and not mode_off and (tonumber(get_effective(note, "tighten")) or 0) <= 0
         local s_changed, new_val, committed, reset
         local icon_reset = K.menu_row(draw_ctx, lay, { id = "cm_reset_" .. key, label = label, own = own_value(key),
           lit_tip = RESET_LIT, dim_tip = RESET_DIM,
@@ -19682,7 +19714,7 @@ do
       end
     end
 
-    --- Tolerance does nothing yet: no note it reaches has a Tighten above 0 (the selected notes, else every note
+    --- Tolerance (and Slide In) does nothing yet: no note it reaches has a Tighten above 0 (the selected notes, else every note
     --- of this item).
     local function tolerance_idle()
       if sel_n > 0 then
@@ -19761,7 +19793,7 @@ do
         scope = (sel_n == 1) and BAR_SCOPE_NOTE or string.format(BAR_SCOPE_NOTES, sel_n)
       end
       local idle = K.tip(unused and BAR_MODE.unused[unused],
-        (key == "tolerance" and unused ~= "mode" and tolerance_idle()) and BAR_TOLERANCE_IDLE or nil)
+        ((key == "tolerance" or key == "slide_in") and unused ~= "mode" and tolerance_idle()) and BAR_TOLERANCE_IDLE or nil)
       bar_tooltip(K.tip(spec.title, spec.tip, idle,
         scope .. "\n" .. levels_line(spec), BAR_GESTURES))
       if dead then return end

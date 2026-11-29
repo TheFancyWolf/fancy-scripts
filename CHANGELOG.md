@@ -4,6 +4,11 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.42.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Tighten steadies the whole note, and Slide In decides how much of that reaches the slide.
+  - **Tighten** now steadies the slide into a note and its release too, with the same rule as the body: slow drift goes first, the slide's fast movement only at high values, and 100% is a flat line for the whole note. The body is still measured on its own, so the slide does not bend its line.
+  - **Slide In** sets how much of Tighten reaches the slide: 100% (the new default) tightens it with the note, lower values keep more of the slide as sung, 0% keeps it exactly as sung whatever Tighten is. Tighten fades in over 30 ms after the note lands on its pitch, so a sung slide meets the tightened note without a step. The slide now runs up to where the pitch reaches the note's centre, not half a semitone before it.
+  - **Slide In needs Tighten**: with Tighten at 0 it does nothing, and its tooltips and the canvas say "raise Tighten first". Notes that had a Slide In value may sound different.
+
 - **Fancy Pitch Correct v2.41.1 (`Pitch/Fancy_Pitch Correct.lua`)**: a value dragged on a note keeps its shading. The Tolerance band (and Strength's outline, Slide In's spans) no longer disappears mid-drag when the pointer comes back near the height where you pressed, and the value keeps following the pointer there instead of freezing.
 
 - **Fancy Pitch Correct v2.41.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Find Range and Key Again replaces a key picked by hand.
