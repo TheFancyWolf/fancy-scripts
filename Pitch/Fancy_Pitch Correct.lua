@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.1
+-- @version 2.42.2
 -- @changelog
---   Fixed: the window no longer crashes when another script removes the open item or its track without an undo point; the item shows as missing, as after REAPER's own Delete.
+--   Fixed: corrections land on their notes on items with a play rate other than 1 (the Pitch envelope is written in the take's own time).
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -6111,6 +6111,14 @@ K.take_len = function(item)
   return math.max(0.1, reaper.GetMediaItemInfo_Value(item, "D_LENGTH") or 0)
 end
 
+--- The play rate of `take` (D_PLAYRATE), 1 when it cannot be read. A take envelope is timed in take time, which runs
+--- at the play rate: item seconds t sit at t * rate on the envelope. The model's notes are in item seconds.
+K.take_rate = function(take)
+  local rate = take and reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") or 1
+  if not rate or rate <= 0 then rate = 1 end
+  return rate
+end
+
 --- The correction K.write_take_envelope writes for the model `data` of the take `guid`, built with `guid` standing in
 --- as the target (get_effective and K.item_scale read the target's item values from state.session_takes[guid]): nil
 --- when it reaches no note (all bypassed or unedited, or none). Raises when it cannot
@@ -6164,15 +6172,16 @@ K.write_take_envelope = function(guid, data, keep_pitch_mode, take, item, opts)
     reaper.SetMediaItemTakeInfo_Value(take, "I_PITCHMODE", state.pitchmode_value)
   end
 
-  -- Clear existing points across the entire item
-  reaper.DeleteEnvelopePointRange(env, 0, item_len + 1.0)
+  -- Clear existing points across the entire item (in take time: item seconds times the play rate)
+  local rate = K.take_rate(take)
+  reaper.DeleteEnvelopePointRange(env, 0, item_len * rate + 1.0)
 
   if build then
     local SHAPE = 5   -- Bezier
     local TENSION = 0 -- Neutral tension
     -- 3. Adaptive decimation with sub-cent tolerance (0.01 st / 1 cent)
     for _, pt in ipairs(rdp_simplify(build.points, 0.01)) do
-      local t = math.max(0.0, math.min(item_len, pt.time))
+      local t = math.max(0.0, math.min(item_len, pt.time)) * rate
       reaper.InsertEnvelopePointEx(env, -1, t, pt.val, SHAPE, TENSION, 0, true)
     end
   end
@@ -6553,8 +6562,10 @@ K.envelope_check = function(guid)
     local ok, build = pcall(K.correction_build, notes, item_len)
     state.target_take_guid = saved
     if not ok then return false end   -- a model this script cannot compute is not called stale
+    -- In take time, as K.write_take_envelope writes it
+    local rate = K.take_rate(take)
     for _, pt in ipairs(rdp_simplify(build.points, 0.01)) do
-      expected[#expected + 1] = { time = math.max(0.0, math.min(item_len, pt.time)), val = pt.val }
+      expected[#expected + 1] = { time = math.max(0.0, math.min(item_len, pt.time)) * rate, val = pt.val }
     end
     table.sort(expected, by_time)
   end
@@ -12055,7 +12066,8 @@ local function clear_take_analysis(guid)
       wrote = true
       reaper.Undo_BeginBlock()
       if env and item then
-        reaper.DeleteEnvelopePointRange(env, 0, reaper.GetMediaItemInfo_Value(item, "D_LENGTH") + 1.0)
+        reaper.DeleteEnvelopePointRange(env, 0,
+          reaper.GetMediaItemInfo_Value(item, "D_LENGTH") * K.take_rate(take) + 1.0)
         reaper.Envelope_SortPointsEx(env, -1)
       end
       reaper.GetSetMediaItemTakeInfo_String(take, K.TAKE_DATA_KEY, "", true)

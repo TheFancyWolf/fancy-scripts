@@ -4,6 +4,8 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.42.2 (`Pitch/Fancy_Pitch Correct.lua`)**: corrections land on their notes on items with a play rate other than 1. The Pitch envelope is now written in the take's own time (item seconds times the play rate), so at 0.8 or 1.25 a correction no longer drifts onto the neighbouring notes along the item. Items corrected at such a rate with an older version show as outdated; any edit rewrites them.
+
 - **Fancy Pitch Correct v2.42.1 (`Pitch/Fancy_Pitch Correct.lua`)**: the window no longer crashes when another script removes the open item or its track without an undo point (`DeleteTrackMediaItem`, `DeleteTrack`). The item shows as missing in Pitched Items, as it does after REAPER's own Delete.
 
 - **Fancy Pitch Correct v2.42.0 (`Pitch/Fancy_Pitch Correct.lua`)**: Tighten steadies the whole note, and Slide In decides how much of that reaches the slide.

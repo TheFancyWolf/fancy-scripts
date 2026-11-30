@@ -155,6 +155,10 @@ return function(QA)
       t.note("corrected_per_note", table.concat(list, " "))
       t.note("corrected_worst_cents", worst)
       t.ok(worst <= TOL_CENTS, string.format("the corrected sound lands on target (worst %.1f c)", worst))
+      -- the envelope just written reads as current (K.envelope_check compares in take time too)
+      local guid = P.take_guid(take)
+      local stale = H.main(function() K.refresh_project_cache(); return K.envelope_check(guid) end)
+      t.ok(not stale, "the written envelope matches the model (K.envelope_check)")
     end)
   end
 
