@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.0
+-- @version 2.42.1
 -- @changelog
---   Changed: Tighten now steadies the whole note, the slide into it included, and Slide In sets how much of that reaches the slide: 100% (the new default) tightens the slide with the note, lower values keep more of the slide as sung, 0% keeps it exactly as sung. Slide In no longer flattens a slide on its own, so raise Tighten first. Notes that had a Slide In value may sound different.
+--   Fixed: the window no longer crashes when another script removes the open item or its track without an undo point; the item shows as missing, as after REAPER's own Delete.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -1339,6 +1339,17 @@ K.refresh_project_cache = function()
   if count == nil or cache.count ~= count or cache.proj ~= proj then
     K.drop_project_cache()
     cache.count, cache.proj = count, proj
+    return
+  end
+  -- Another script can remove items or tracks without moving the count (DeleteTrackMediaItem, DeleteTrack with no
+  -- undo point). The open item's remembered take is checked once per frame (one ValidatePtr2 call): a take that is
+  -- gone counts as a project change, so this frame resolves it again and sync_with_project flags it as missing.
+  local entry = state.target_take_guid and cache.takes[state.target_take_guid]
+  local take = entry and entry.take
+  if take and not reaper.ValidatePtr2(0, take, "MediaItem_Take*") then
+    K.drop_project_cache()
+    cache.count, cache.proj = count, proj
+    state.last_change_count = nil
   end
 end
 
@@ -1780,11 +1791,11 @@ local function get_target_track_color(take, item)
   if not item then
     item = reaper.GetMediaItemTake_Item(take)
   end
-  if not item then return nil end
+  if not (item and reaper.ValidatePtr2(0, item, "MediaItem*")) then return nil end
 
   -- 1. Check track color explicitly first
   local track = reaper.GetMediaItem_Track(item)
-  if track then
+  if track and reaper.ValidatePtr2(0, track, "MediaTrack*") then
     local tr_col = reaper.GetTrackColor(track)
     if tr_col and tr_col ~= 0 then
       return Theme.bgr_to_rgba(tr_col)
