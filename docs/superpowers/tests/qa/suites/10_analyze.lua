@@ -1,0 +1,181 @@
+-- Layer 1, Task 6: analyse, re-analyse, cancel, batch, per-item settings, re-split.
+-- Docs: pitch-correct-analysis-card, -analyze-selected, -analyze-settings, -empty-state, -separation-live.
+return function(QA)
+  local H, S, P, Q, A = QA.H, QA.S, QA.P, QA.Q, QA.A
+  local K, state = S.K, S.state
+  local SUITE = "analyze"
+
+  local function note_count(take)
+    local data = P.take_data(take)
+    return data and #data.notes or nil
+  end
+
+  H.case(SUITE, "analyze_writes_one_undo", function(t)
+    t.timeout(240)
+    Q.reopen(t)
+    local take = A.open(t, "scale_Cmaj")
+    -- A first single analysis adds two steps by design: "Show Pitch Envelope", then "Analyze Pitch"
+    -- (pitch-correct-analyze-selected.md: "A single analysis keeps its separate step")
+    A.act(t, take, function() S.start_analysis() end,
+      { label = "Analyze Pitch", points = 2, data = true, timeout_s = 120, what = "first analysis" })
+    t.ok(K.card and K.card.phase == "done", "the Analysis card shows the result")
+    A.close_card(t)
+    t.eq(note_count(take), 8, "the C major scale has 8 notes")
+    t.note("notes", note_count(take))
+    -- Analyze again: the same audio gives the same model, so the project does not change and REAPER adds no undo
+    -- point (seen 2026-11-29: the history stays "Show Pitch Envelope", "Analyze Pitch"). Not "Show Pitch Envelope"
+    -- again either: the envelope is shown already.
+    local before = A.snap(take)
+    H.main(S.start_analysis)
+    t.wait_frames(1)
+    A.wait_idle(t, 60, "the second analysis")
+    A.close_card(t)
+    local after = A.snap(take)
+    t.ok(after.raw == before.raw, "re-analysis of the same audio stores the same model")
+    t.ok(A.env_same(after.chunk, before.chunk), "and the same envelope")
+    t.eq(after.undo, before.undo, "no new undo step for an identical result")
+    t.eq(note_count(take), 8, "re-analysis keeps 8 notes")
+  end)
+
+  H.case(SUITE, "reanalyze_reads_uncorrected_audio", function(t)
+    t.timeout(180)
+    local take = A.analyze(t, "detuned_Cmaj")
+    local first = {}
+    for i, n in ipairs(A.notes()) do first[i] = n.avg_note end
+    t.eq(#first, 8, "8 notes on the first analysis")
+    A.select_all()
+    A.act(t, take, function() K.note_action("snap") end, { label = "Snap Note to Semitone", env = true })
+    -- the envelope is active now: a second analysis must still hear the uncorrected audio
+    A.act(t, take, function() S.start_analysis() end, { label = "Analyze Pitch", timeout_s = 60, what = "re-analysis" })
+    A.close_card(t)
+    local second = A.notes()
+    t.eq(#second, #first, "the same notes")
+    local worst = 0
+    for i = 1, math.min(#first, #second) do
+      worst = math.max(worst, math.abs(P.cents(second[i].avg_note, first[i])))
+    end
+    t.note("worst_cents", worst)
+    t.ok(worst <= 2, string.format("re-analysis reads the uncorrected audio: worst note %.2f cents apart", worst))
+  end)
+
+  H.case(SUITE, "cancel_restores_previous_model", function(t)
+    t.timeout(240)
+    local take = A.open(t, "long_10min")
+    local before = A.snap(take)
+    H.main(S.start_analysis)
+    -- past the track pre-pass, into the analysis itself, then 20 frames
+    t.wait_until(function() return state.is_analyzing and not state.pre end, 120, "the analysis proper to begin")
+    t.wait_frames(20)
+    local cancelled = H.main(K.cancel_analysis)
+    t.eq(cancelled, true, "K.cancel_analysis says something ran")
+    t.wait_frames(3)
+    local after = A.snap(take)
+    t.eq(A.busy(), false, "nothing runs after Cancel")
+    t.ok(after.raw == before.raw, "no data stored")
+    t.note("undo_after_cancel", after.undo)
+    t.note("env_after_cancel", not A.env_same(after.chunk, before.chunk))
+    t.eq(after.undo, before.undo, "Cancel leaves no undo point (\"nothing written\", K.card_cancel)")
+    t.ok(A.env_same(after.chunk, before.chunk), "Cancel leaves the envelope as it was")
+  end)
+
+  H.case(SUITE, "batch_is_one_undo", function(t)
+    t.timeout(240)
+    Q.reopen(t)
+    local names = { "steady_A3", "scale_Cmaj", "vibrato_A3", "glide_A3_E4" }
+    local takes, items = {}, {}
+    for i, name in ipairs(names) do takes[i], items[i] = Q.take(name) end
+    H.main(Q.select_items, items)
+    t.wait_frames(3)
+    local before = {}
+    for i = 1, #takes do before[i] = A.snap(takes[i]) end
+    local entries = H.main(function() return K.batch_selection().takes end)
+    t.eq(#entries, 4, "4 entries in the batch selection")
+    A.act(t, takes[1], function() K.batch_start(entries) end,
+      { label = "Analyze Pitch (4 items)", data = true, timeout_s = 180, no_roundtrip = true, no_envelope_check = true })
+    A.close_card(t)
+    for i = 1, #takes do t.ok(P.take_data(takes[i]), names[i] .. " has data") end
+    A.undo(t, 1)
+    for i = 1, #takes do
+      local s = A.snap(takes[i])
+      t.ok(s.raw == before[i].raw, "one undo clears the data of " .. names[i])
+      t.ok(A.env_same(s.chunk, before[i].chunk), "one undo gives back the envelope of " .. names[i])
+    end
+    t.eq(P.undo_label(), before[1].undo, "one undo reaches the earlier undo point")
+    A.redo(t, 1)
+    for i = 1, #takes do t.ok(P.take_data(takes[i]), "redo gives back " .. names[i]) end
+  end)
+
+  H.case(SUITE, "batch_skips_midi_and_empty", function(t)
+    t.timeout(240)
+    local synth = Q.track(Q.QA_PREFIX .. "Synth")
+    local steady, steady_item = Q.take("steady_A3")
+    local quiet_take, quiet_item = Q.take("quiet")
+    local midi_item = H.main(function()
+      local item = reaper.CreateNewMIDIItemInProj(synth, 900, 902, false)
+      reaper.UpdateArrange()
+      return item
+    end)
+    t.ok(midi_item, "a MIDI item was made")
+    H.main(Q.select_items, { steady_item, quiet_item, midi_item })
+    t.wait_frames(3)
+    local sel = H.main(K.batch_selection)
+    t.note("entries", #sel.takes); t.note("skipped", sel.skipped)
+    t.eq(#sel.takes, 2, "the two audio items are in the batch")
+    t.ok((sel.skipped or 0) >= 1, "the MIDI item is counted as skipped")
+    H.main(K.batch_start, sel.takes)
+    A.wait_idle(t, 120, "the batch")
+    t.ok(state.fatal == nil, "no fatal window")
+    t.note("card_lines", K.card and K.card.lines and table.concat(K.card.lines, " | ") or "")
+    t.note("status", A.status())
+    A.close_card(t)
+    t.ok(P.take_data(steady), "steady_A3 analysed")
+    t.ok(P.take_raw(quiet_take) ~= "", "quiet analysed (stored, even if it holds no notes)")
+  end)
+
+  H.case(SUITE, "analysis_settings_per_item", function(t)
+    t.timeout(180)
+    Q.reopen(t)
+    local other = A.analyze(t, "scale_Cmaj")
+    local other_raw = P.take_raw(other)
+    local values = { min_freq = 100, max_freq = 600, threshold = 0.15, block_size = 2048, hop_size = 256,
+                     auto_range = false }
+    local take = A.analyze(t, "steady_A3", values)
+    local data = t.ok(P.take_data(take), "steady_A3 analysed")
+    local used = data.analysis or {}
+    for k, v in pairs(values) do t.eq(used[k], v, "the item records " .. k) end
+    t.ok(P.take_raw(other) == other_raw, "the other item is unchanged")
+  end)
+
+  H.case(SUITE, "separation_resplit", function(t)
+    t.timeout(180)
+    local take = A.analyze(t, "glide_A3_E4")
+    local counts = {}
+    for _, v in ipairs({ 0.0, 1.0 }) do
+      local prev = state.separation
+      A.act(t, take, function()
+        K.bar_write("separation", v, {}, 0)
+        K.resplit(prev)
+      end, { label = "Re-split item", what = "separation " .. v, no_roundtrip = (v == 0.0) })
+      counts[#counts + 1] = #A.notes()
+    end
+    t.note("note_counts", table.concat(counts, ","))
+    t.ok(counts[1] ~= counts[2], "Separation 0 and 1 split the glide differently: " .. table.concat(counts, " vs "))
+  end)
+
+  H.case(SUITE, "silence_and_noise_give_no_notes", function(t)
+    t.timeout(180)
+    for _, name in ipairs({ "silence", "noise" }) do
+      local take = A.analyze(t, name, nil, { keep_card = true })
+      local data = P.take_data(take)
+      t.note(name .. "_notes", data and #data.notes or -1)
+      t.note(name .. "_status", A.status())
+      t.note(name .. "_card", K.card and table.concat(K.card.lines or {}, " | ") or "")
+      A.close_card(t)
+      t.eq(data and #data.notes or 0, 0, name .. " has no notes")
+      local env = P.env(take)
+      local pts = env and #env.points or 0
+      t.note(name .. "_env_points", pts)
+      t.ok(pts <= 1, name .. ": no correction points written (" .. pts .. ")")
+    end
+  end)
+end

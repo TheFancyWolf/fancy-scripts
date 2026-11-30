@@ -22,3 +22,6 @@ _fancy_*.json
 agents.md
 AGENTS.md
 .mcp.json
+
+# Fancy Pitch Correct QA runner output (docs/superpowers/tests/qa)
+docs/superpowers/tests/qa/out/

@@ -20445,7 +20445,7 @@ local function loop()
     end
   end
 
-  if open then
+  if open and not K.qa_quit then   -- K.qa_quit: set only by the QA runner (docs/superpowers/tests/qa), never here
     reaper.defer(loop)
   else
     pcall(K.cancel_analysis)   -- closed while analysing: stop reading audio before the script ends
@@ -20519,8 +20519,11 @@ local function main()
   loop()
 end
 
-if FANCY_PITCH_TEST then   -- luacheck: ignore 113 (set by docs/superpowers/tests/pitch_correct_spec.lua)
-  return { K = K, state = state, DEFAULTS = DEFAULTS, VOCAL_RANGES = VOCAL_RANGES, extract_note_features = extract_note_features,
+-- Test switches (both unset for users: nothing here runs). FANCY_PITCH_TEST: docs/superpowers/tests/pitch_correct_spec.lua
+-- gets the internals instead of a running script. FANCY_PITCH_QA: the QA runner (docs/superpowers/tests/qa) gets the
+-- same internals plus the action functions it calls, and the script runs as normal.
+if FANCY_PITCH_TEST or FANCY_PITCH_QA then   -- luacheck: ignore 113
+  K.internals = { K = K, state = state, DEFAULTS = DEFAULTS, VOCAL_RANGES = VOCAL_RANGES, extract_note_features = extract_note_features,
            SCALE_DEFINITIONS = SCALE_DEFINITIONS, rdp_simplify = rdp_simplify,
            run_hybrid_segmentation = run_hybrid_segmentation, yin_process_block = yin_process_block,
            request_confirm = request_confirm, draw_confirm_modal = draw_confirm_modal, sync_with_project = sync_with_project,
@@ -20530,5 +20533,20 @@ if FANCY_PITCH_TEST then   -- luacheck: ignore 113 (set by docs/superpowers/test
            start_analysis = start_analysis, COMBO_LABELS = COMBO_LABELS, reset_analysis_model = reset_analysis_model,
            switch_active_target = switch_active_target, load_take_data = load_take_data,
            update_scale_pitch_classes = update_scale_pitch_classes }
+  if FANCY_PITCH_TEST then return K.internals end   -- luacheck: ignore 113
+  K.internals.apply_envelope_to_take = apply_envelope_to_take
+  K.internals.nudge_selected_notes = nudge_selected_notes
+  K.internals.service_nudge_burst = service_nudge_burst
+  K.internals.remove_take_from_session = remove_take_from_session
+  K.internals.toggle_take_pitch_bypass = toggle_take_pitch_bypass
+  K.internals.request_reset = request_reset
+  K.internals.save_take_data = save_take_data
+  K.internals.read_take_raw = read_take_raw
+  K.internals.get_target_take = get_target_take
+  K.internals.scan_project_for_saved_takes = scan_project_for_saved_takes
+  K.internals.set_status = set_status
+  K.internals.persist_take_model = persist_take_model
+  K.internals.process_analysis_step = process_analysis_step
+  FANCY_PITCH_QA.S = K.internals   -- luacheck: ignore 112
 end
 main()

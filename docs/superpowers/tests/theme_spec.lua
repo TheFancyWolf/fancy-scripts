@@ -698,12 +698,16 @@ local CANVAS_KEYS = {
   "zone_divider", "zone_drift", "zone_shift",
   -- one colour per parameter of Pitch Correct (2026-11-23)
   "param_tighten", "param_strength", "param_tolerance", "param_slide_in",
+  -- added by later releases, list brought up to date on 2026-11-29 (QA baseline): the trace's two dimmer steps
+  -- (v2.14.0, aa76959), the time ruler (v2.18.0, 269b358), the note readout (4a8b367), Separation (v2.37.0, d741dc9)
+  "trace_far", "trace_note", "ruler_edge", "ruler_text", "ruler_tick",
+  "readout_cents_in", "readout_cents_off", "readout_name", "readout_name_dim", "readout_name_tonic", "param_separation",
 }
 
 local CANVAS_PALETTES = { { mode = "fancy" }, { mode = "match", theme = REAPERTIPS }, { mode = "match", theme = LIGHT } }
 
 test("canvas: key set unchanged, both modes", function()
-  assert(#CANVAS_KEYS == 86)
+  assert(#CANVAS_KEYS == 97)
   for _, o in ipairs(CANVAS_PALETTES) do
     local C = load_theme(o).build_palette().canvas
     for _, k in ipairs(CANVAS_KEYS) do assert(C[k] ~= nil, k) end
@@ -717,7 +721,7 @@ test("canvas: curated values", function()
   assert(C.row_dim == 0x282828FF and C.row_dim_black == 0x262626FF)
   assert(C.row_plain == 0x2E2E2EFF and C.row_plain_black == 0x2A2A2AFF)
   assert(C.grid_dim == 0x1D1D1DFF and C.grid_plain == 0x1D1D1DFF and C.grid_plain_black == 0x1D1D1DFF)
-  assert(C.gutter_bg == 0x333333FF and C.overview_bg == P.well)
+  assert(C.gutter_bg == 0x333333FF and C.overview_bg == P.inset)   -- P.inset since v2.14.0 (aa76959); it was P.well
   assert(C.note_border == P.accent and C.note_edited_border == P.green and C.note_selected_border == 0xEDEDEDFF)
   assert(C.marker_split & 0xFFFFFF00 == P.accent2 & 0xFFFFFF00, "split markers follow the secondary accent")
 end)
@@ -784,7 +788,8 @@ local function delta_e(c1, c2)
 end
 
 test("canvas: the four value colours stay apart and keep their hue, all three palettes", function()
-  local SOURCE = { param_tighten = "green", param_strength = "accent", param_tolerance = "yellow", param_slide_in = "orange" }
+  -- v2.37.0 (d741dc9): Strength is the violet accent2 (it was the accent); Slide In is the canvas anchor (below)
+  local SOURCE = { param_tighten = "green", param_strength = "accent2", param_tolerance = "yellow" }
   local KEYS = { "param_tighten", "param_strength", "param_tolerance", "param_slide_in" }
   for _, o in ipairs(CANVAS_PALETTES) do
     local P = load_theme(o).build_palette(); local C = P.canvas
@@ -797,20 +802,16 @@ test("canvas: the four value colours stay apart and keep their hue, all three pa
       end
       -- Its hue survives the fit: still colourful (C* >= 20) and within 10 degrees of the palette colour's hue
       local _, c, h = lch(C[k])
-      local _, _, h0 = lch(P[SOURCE[k]])
+      local _, _, h0 = lch(SOURCE[k] and P[SOURCE[k]] or C.anchor)
       local dh = math.abs(h - h0); dh = math.min(dh, 360 - dh)
       assert(c >= 20, string.format("%s: %s chroma %.1f", tag, k, c))
       assert(dh <= 10, string.format("%s: %s hue %.0f vs %.0f", tag, k, h, h0))
     end
   end
-  -- Fancy Dark: the colours the user chose; Slide In is the palette orange, lightened at its hue to reach 3:1
+  -- Fancy Dark: the colours the user chose; since v2.37.0 (d741dc9) Slide In is the cyan of the diamonds it moves
   local P = load_theme({ mode = "fancy" }).build_palette(); local C = P.canvas
-  assert(P.orange == 0xF5853FFF)
-  assert(C.param_tighten == P.green and C.param_strength == P.accent and C.param_tolerance == P.yellow)
-  local _, _, h_o = lch(P.orange)
-  local l_s, _, h_s = lch(C.param_slide_in)
-  local l_o = lch(P.orange)
-  assert(l_s > l_o and math.abs(h_s - h_o) <= 2, "slide in: the orange, lighter, same hue")
+  assert(C.param_tighten == P.green and C.param_strength == P.accent2 and C.param_tolerance == P.yellow)
+  assert(C.param_slide_in == C.anchor, "slide in: the anchor diamonds' colour")
 end)
 
 test("canvas: Match Theme keeps its derivation (the note column follows the theme's panel)", function()

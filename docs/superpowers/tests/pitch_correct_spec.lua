@@ -7481,14 +7481,17 @@ test("find_again_replaces_record", function() t7_ext(function(ext)
     local p = K.analysis_progress()
     eq(p > 0 and p < 1, true, "progress: " .. p)
     auto_run_out()
-    eq(table.concat(w.log, ","), "begin,track:tr,end:Find Range and Key: V _ Main", "only the record, one block")
+    -- v2.41.0 (0d6605e): the open item takes the key found, in the same undo block as the record
+    eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Find Range and Key: V _ Main", "the item and the record, one block")
     local rec = t7_stored(w)
     eq(rec.takes["{a}"], true); eq(rec.takes["{b}"], true); eq(rec.takes["{old}"], nil, "heard afresh")
     eq(rec.st["40"], nil, "the old tally is gone"); eq(rec.lo_st, 57); eq(rec.hi_st, 57)
-    eq(data.key_idx, 7, "the item keeps its key"); eq(data.key_from_track, true); eq(st.key_idx, 7)
+    eq(rec.key_idx ~= 7, true, "another key was found")
+    eq(data.key_idx, rec.key_idx, "the item it was asked from takes the key found (v2.41.0)")
+    eq(data.key_from_track, true); eq(st.key_idx, rec.key_idx)
     eq(K.card.rows[1].value, "A3 \xE2\x80\x93 A3"); eq(K.card.rows[2].value, K.key_text(rec.key_idx, rec.scale_idx))
     eq(#K.card.lines, 0, "revision 2: not a line of the card")
-    eq(K.card.info[#K.card.info], "Items already analyzed keep theirs.", "the \xE2\x93\x98's last line"); eq(st.status.text, "")
+    eq(K.card.info[#K.card.info], K.CARD_AGAIN_KEEP, "the \xE2\x93\x98's last line"); eq(st.status.text, "")
     eq(next(K.track_records_pending), nil); eq(K.auto_run, nil); eq(st.is_analyzing, false)
     eq(next(ext), nil, "no ExtState")
   end)
@@ -7777,6 +7780,9 @@ test("help_tiles_are_the_sections_then_words_used", function()
   for _, row in ipairs(tiles[5].rows) do words[#words + 1] = row[1] .. " — " .. row[2] end
   eq(table.concat(words, "; "), "Reset — Undo your edits to the notes; "
     .. "Clear — Throw away an item's analysis and pitch correction; "
+    -- Clear This Track: added in v2.32.0 (daf9a16)
+    .. "Clear This Track — Clear every item on the open item's track (or the selected track) and forget the range "
+    .. "and key heard on it; "
     .. "Clear All — Clear every item and empty Pitched Items; Remove — Take an item off Pitched Items")
   local ids = {}
   for _, t in ipairs(tiles) do
@@ -7913,7 +7919,7 @@ test("pre_external_change_survives_find_again", function()
       if bump then w.count = w.count + 1 end
       until_second_take()
       auto_run_out()
-      eq(table.concat(w.log, ","), "begin,track:tr,end:Find Range and Key: V _ Main")
+      eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Find Range and Key: V _ Main")   -- v2.41.0 (0d6605e)
       if bump then eq(st.last_change_count, nil) else eq(st.last_change_count, w.count) end
     end)
   end
@@ -10037,10 +10043,10 @@ test("find_again_drops_the_user_set", function()
     local data = user_open(7, 1, { 0, 4, 7 }, true)
     K.find_again_request()
     auto_run_out()
-    eq(table.concat(w.log, ","), "begin,track:tr,end:Find Range and Key: V _ Main")
+    eq(table.concat(w.log, ","), "begin,take:{a},track:tr,end:Find Range and Key: V _ Main")   -- v2.41.0 (0d6605e)
     local rec = t7_stored(w)
     eq(rec.key_idx ~= nil, true, "a key was found"); eq(rec.scale_user, nil, "the fresh record has no set")
-    eq(steps_text(data.scale_user), "0,4,7", "the item keeps its own")
+    eq(data.scale_user, nil, "the item it was asked from takes the fresh record's: no set (v2.41.0, 0d6605e)")
   end)
 end)
 
@@ -10364,7 +10370,8 @@ end)
 
 test("again_card_keeps_its_note_in_the_info", function()
   local K = S.K
-  eq(K.CARD_AGAIN_KEEP, "Items already analyzed keep theirs.")
+  eq(K.CARD_AGAIN_KEEP,   -- reworded in v2.41.0 (0d6605e)
+    "This item and items not analyzed yet take the key found. Other analyzed items keep theirs.")
   eq(#K.card_lines({ again = true }), 0, "never a line of the card")
 end)
 
