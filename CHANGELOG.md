@@ -4,6 +4,8 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.42.5 (`Pitch/Fancy_Pitch Correct.lua`)**: no freeze at the end of a long analysis. The steps after the audio is read (choosing each moment's pitch, splitting the notes, preparing the saved data) now run a few milliseconds at a time, so the window keeps answering until the notes appear. A 10-minute item used to hold the window for about 0.75 s there. Short items finish as before, and the notes found are the same. Cancel during those steps still writes nothing.
+
 - **Fancy Pitch Correct v2.42.4 (`Pitch/Fancy_Pitch Correct.lua`)**: cancelling an analysis writes nothing. An item analysed for the first time no longer keeps a "Show Pitch Envelope" undo step and an empty Pitch lane after Cancel. A finished analysis now creates or shows the Pitch envelope inside its own "Analyze Pitch" step, so one undo takes the analysis and the lane away together, as a batch already did.
 
 - **Fancy Pitch Correct v2.42.3 (`Pitch/Fancy_Pitch Correct.lua`)**: Cmd-drag on a selected note fine-adjusts it. The Cmd press no longer takes the note out of the selection, so with several notes selected the drag moves all of them, the one you pressed included, at the fine speed. Cmd-click still toggles a note in or out of the selection, on release when you did not drag; Cmd-drag on an unselected note adds it and moves it with the rest.

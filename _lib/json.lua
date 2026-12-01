@@ -7,7 +7,9 @@ local JSON = {}
 -------------------------------------------------------------------------------
 -- 1. ENCODER
 -------------------------------------------------------------------------------
-function JSON.encode(v)
+--- raw (optional): { [table] = its text, as JSON.encode gave it }. A table found there is written as that text, not
+--- encoded again (a caller that encoded parts of a large value earlier, a slice at a time, passes them here).
+function JSON.encode(v, raw)
   local t = type(v)
   if t == "nil"     then return "null" end
   if t == "boolean" then return tostring(v) end
@@ -20,16 +22,18 @@ function JSON.encode(v)
                    :gsub('\n', '\\n'):gsub('\r', '\\r') .. '"'
   end
   if t == "table" then
+    local done = raw and raw[v]
+    if done then return done end
     local n = 0
     for _ in pairs(v) do n = n + 1 end
     if n == #v then
       local p = {}
-      for i, x in ipairs(v) do p[i] = JSON.encode(x) end
+      for i, x in ipairs(v) do p[i] = JSON.encode(x, raw) end
       return "[" .. table.concat(p, ",") .. "]"
     else
       local p = {}
       for k, x in pairs(v) do
-        p[#p + 1] = JSON.encode(tostring(k)) .. ":" .. JSON.encode(x)
+        p[#p + 1] = JSON.encode(tostring(k)) .. ":" .. JSON.encode(x, raw)
       end
       table.sort(p)
       return "{" .. table.concat(p, ",") .. "}"

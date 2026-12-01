@@ -10375,6 +10375,104 @@ test("again_card_keeps_its_note_in_the_info", function()
   eq(#K.card_lines({ again = true }), 0, "never a line of the card")
 end)
 
+-- WEB-54: the end of an analysis runs a slice at a time (K.finish_begin / K.finish_step)
+
+-- Frames of a sung line with two pitch candidates each (the period and twice it), as the detector leaves them
+local function finish_frames()
+  local sr, out = 48000, {}
+  local fr = frames({ { dur = 0.8, note = 60 }, { dur = 0.1, note = nil }, { dur = 0.6, note = function(t) return 64 + 0.3 * math.sin(t * 30) end },
+    { dur = 0.05, note = nil }, { dur = 0.5, note = 67 }, { dur = 0.3, note = 55, lvl = 0.0001 }, { dur = 0.7, note = 62 } }, HOP)
+  for i, f in ipairs(fr) do
+    local c = { time = f.time, rms = f.rms, lvl = f.lvl }
+    if f.note then
+      local freq = 440 * 2 ^ ((f.note - 69) / 12)
+      c.freq, c.note = freq, f.note
+      c.cands = { { tau = sr / freq, d = 0.05 + 0.01 * (i % 3) }, { tau = 2 * sr / freq, d = 0.2 } }
+    end
+    out[i] = c
+  end
+  return out, sr
+end
+
+local function notes_digest(notes)
+  local out = {}
+  for i, n in ipairs(notes) do
+    out[i] = string.format("%.9f %.9f %.9f %d %d", n.start_time, n.end_time, n.avg_note or -1, n.display_note or -1, n.count)
+  end
+  return table.concat(out, "\n")
+end
+
+test("finish_sliced_gives_the_same_notes_and_frame_text", function()
+  local K, st = S.K, S.state
+  local saved = { st.results, st.notes, st.split_points, st.sample_rate, st.separation, reaper.time_precise }
+  local ok, err = pcall(function()
+    -- At once (as a re-split or the old one-frame end ran it)
+    local results, sr = finish_frames()
+    st.results, st.sample_rate, st.separation = results, sr, 0.5
+    S.run_hybrid_segmentation()
+    local plain = notes_digest(st.notes)
+    local plain_results = JSON.encode(st.results)
+    eq(#st.notes >= 3, true, "the line gives notes")
+
+    -- A slice at a time: a clock that moves on at every read makes every check yield
+    local now = 0
+    reaper.time_precise = function() now = now + 1; return now end
+    results = finish_frames()
+    st.results, st.notes = results, nil
+    K.finish_begin({ block_size = 1024 })
+    local steps = 0
+    repeat steps = steps + 1 until K.finish_step() or steps > 100000
+    eq(st.finish, nil, "done")
+    eq(steps > 10, true, "it ran over many slices (" .. steps .. ")")
+    eq(notes_digest(st.notes), plain, "the same notes")
+    eq(JSON.encode(st.results), plain_results, "the same frames")
+    local missing = 0
+    for _, f in ipairs(st.results) do
+      if K.frame_json[f] ~= JSON.encode(f) then missing = missing + 1 end
+    end
+    eq(missing, 0, "every frame's text is what JSON.encode gives")
+  end)
+  K.frame_json, st.finish = nil, nil
+  st.results, st.notes, st.split_points, st.sample_rate, st.separation, reaper.time_precise =
+    saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
+  if not ok then error(err, 0) end
+end)
+
+test("take_json_with_frame_text_is_the_same", function()
+  local K = S.K
+  local results = finish_frames()
+  for _, f in ipairs(results) do f.cands = nil end
+  local data = { guid = "{a}", name = "A", results = results, item_len = 4, sample_rate = 48000,
+    notes = { { start_time = 0, end_time = 0.5, avg_note = 60, display_note = 60, frames = { results[1], results[2], results[3] } } } }
+  local plain = K.take_json(data)
+  local text = {}
+  for _, f in ipairs(results) do text[f] = JSON.encode(f) end
+  K.frame_json = text
+  local ok, cached = pcall(K.take_json, data)
+  K.frame_json = nil
+  if not ok then error(cached, 0) end
+  eq(cached, plain, "byte for byte")
+end)
+
+test("release_drops_the_finishing_work", function()
+  local K, st = S.K, S.state
+  local saved = { st.results, st.notes, reaper.time_precise }
+  local now = 0
+  reaper.time_precise = function() now = now + 1; return now end
+  st.results, st.notes = finish_frames(), { "old" }
+  local ok, err = pcall(function()
+    K.finish_begin({ block_size = 1024 })
+    eq(K.finish_step(), false, "still working after one slice")
+    eq(st.notes[1], "old", "the notes shown stay until the work is done")
+    K.release_analysis()
+    eq(st.finish, nil, "dropped")
+    eq(K.frame_json, nil, "no frame text kept")
+  end)
+  st.finish, K.frame_json = nil, nil
+  st.results, st.notes, reaper.time_precise = saved[1], saved[2], saved[3]
+  if not ok then error(err, 0) end
+end)
+
 -- Tests appended by later tasks go above this line.
 local failed = false
 for _, t in ipairs(tests) do

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.4
+-- @version 2.42.5
 -- @changelog
---   Fixed: cancelling a first analysis leaves no "Show Pitch Envelope" undo step and no empty Pitch lane; the envelope is now shown inside the "Analyze Pitch" step.
+--   Fixed: the window no longer freezes for a moment at the end of analysing a long item; the last steps run over several frames.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -255,6 +255,8 @@ local K = {
   -- reaper.time_precise). Small on purpose: the window keeps answering (Cancel, Esc, scrolling) and the analysis
   -- simply takes more frames
   ANALYSIS_SLICE_S = 0.008,
+  -- The end of an analysis checks the clock once every this many K.finish_yield calls (a call is one loop step)
+  FINISH_CHECK_EVERY = 16,
 
   -- Analysis Cancel: More's Analyze item turns into this while an analysis runs (see hdr_draw_more)
   CANCEL_TEXT = "Cancel",
@@ -2254,6 +2256,8 @@ K.release_analysis = function()
   state.buffer = nil
   state.is_analyzing = false
   state.analysis_params = nil
+  state.finish = nil      -- the end of the analysis, if it had started, is dropped unfinished
+  K.frame_json = nil
   if accessor then pcall(reaper.DestroyAudioAccessor, accessor) end
   -- A running pre-analysis stops too. Records a finished one left pending stay for a running batch's undo block (it
   -- releases the analysis between its items); a single analysis that is released never writes, so its records go
@@ -4575,7 +4579,8 @@ K.take_json = function(data)
       })
     end
   end
-  return JSON.encode(save_data)
+  -- K.frame_json: each frame's text, prepared a slice at a time at the end of the analysis being written now
+  return JSON.encode(save_data, K.frame_json)
 end
 
 --- Store the model `data` on `take`. json: its text when the caller prepared it already (K.take_json), so a write
@@ -7213,6 +7218,7 @@ K.pitch_track = function(results, sample_rate)
       if cost < low then pick, low = ci, cost end
     end
     for k = m, 1, -1 do
+      K.finish_yield()
       local f = results[line[k].i]
       f.freq = sample_rate / f.cands[pick].tau
       f.note = freq_to_note(f.freq)
@@ -7223,6 +7229,7 @@ K.pitch_track = function(results, sample_rate)
     line = {}
   end
   for i = 1, n do
+    K.finish_yield()
     local f = results[i]
     local cands = f.cands
     if cands and #cands > 0 then
@@ -7279,6 +7286,7 @@ K.octave_fix = function(results)
   if not (hop > 0) then return 0 end   -- luacheck: ignore 581 (also catches NaN)
   local changed, i = 0, 1
   while i <= n do
+    K.finish_yield()
     if not results[i].note then
       i = i + 1
     else
@@ -7398,6 +7406,7 @@ K.segment = function(results, sep, floor_db)
   -- 1. Levels in dB; a frame is voiced when it has a pitch and is not silent relative to the item's loud level
   local db, loud = {}, {}
   for i, f in ipairs(results) do
+    K.finish_yield()
     db[i] = 20 * math.log(math.max(f.lvl or f.rms or 0, 1e-10), 10)
     if f.note then loud[#loud + 1] = db[i] end
   end
@@ -7407,7 +7416,10 @@ K.segment = function(results, sep, floor_db)
     floor_db = loud[math.max(1, math.ceil(0.95 * #loud))] - SEG.SILENCE_DB
   end
   local voiced = {}
-  for i, f in ipairs(results) do voiced[i] = f.note ~= nil and db[i] >= floor_db end
+  for i, f in ipairs(results) do
+    K.finish_yield()
+    voiced[i] = f.note ~= nil and db[i] >= floor_db
+  end
 
   -- 2. Runs of voiced frames; a short unvoiced stretch with matching pitch on both sides is bridged
   local function side_pitch(list, from, to)
@@ -7417,6 +7429,7 @@ K.segment = function(results, sep, floor_db)
   end
   local runs, run = {}, nil   -- run: { idx = voiced result indices }
   for i = 1, n do
+    K.finish_yield()
     if voiced[i] then
       if run then
         local last = run.idx[#run.idx]
@@ -7448,6 +7461,7 @@ K.segment = function(results, sep, floor_db)
     -- 3. Median-filtered pitch of the run's voiced frames (working data; the frames keep their own pitch)
     local pf = {}
     for k = 1, m do
+      K.finish_yield()
       local win = {}
       for q = math.max(1, k - half_w), math.min(m, k + half_w) do win[#win + 1] = results[idx[q]].note end
       pf[k] = median(win)
@@ -7469,6 +7483,7 @@ K.segment = function(results, sep, floor_db)
         return a
       end
       for k = 1, m do
+        K.finish_yield()
         local want_lo = math.max(1, math.min(k - cyc_half, m - cyc_w + 1))
         local want_hi = want_lo + cyc_w - 1
         while hi < want_hi do hi = hi + 1; table.insert(sorted, find(pf[hi]), pf[hi]) end
@@ -7504,6 +7519,7 @@ K.segment = function(results, sep, floor_db)
       elseif #body_hi > #body_lo then hpush(body_lo, hpop(body_hi, lt), gt) end
     end
     while k <= m do
+      K.finish_yield()
       local split = false
       if #body_lo > 0 then
         local centre = #body_lo > #body_hi and body_lo[1] or (body_lo[1] + body_hi[1]) * 0.5
@@ -7546,6 +7562,7 @@ K.segment = function(results, sep, floor_db)
       local from, to = first, last
       if step < 0 then from, to = last, first end
       for i = from, to, step do
+        K.finish_yield()
         if i ~= from then
           local q = i - step
           while tl >= h and db[dq[tl]] <= db[q] do tl = tl - 1 end
@@ -7560,6 +7577,7 @@ K.segment = function(results, sep, floor_db)
     local left, right = side_max(1), side_max(-1)
     local i = first
     while i <= last do
+      K.finish_yield()
       local function dip(q)
         return left[q] and right[q] and db[q] <= left[q] - P.dip_db and db[q] <= right[q] - P.dip_db
       end
@@ -7621,6 +7639,7 @@ K.segment = function(results, sep, floor_db)
     if dur < P.min_note_s then hpush(heap, { dur = dur, seg = seg, ver = seg.ver }, before) end
   end
   for x, seg in ipairs(segs) do
+    K.finish_yield()
     seg.ord, seg.prv, seg.nxt = x, segs[x - 1], segs[x + 1]
     seg.sorted = {}
     for q, i in ipairs(seg.voiced) do seg.sorted[q] = runs[seg.run].pf[i] end
@@ -7630,6 +7649,7 @@ K.segment = function(results, sep, floor_db)
   for _, seg in ipairs(segs) do push(seg) end
   local head = segs[1]
   while #heap > 0 do
+    K.finish_yield()
     local e = hpop(heap, before)
     local seg = e.seg
     if not seg.gone and e.ver == seg.ver then
@@ -7678,6 +7698,7 @@ K.segment = function(results, sep, floor_db)
 
   -- Notes: start at the first voiced frame; end where the touching next note starts, else at the last voiced frame
   for x, seg in ipairs(segs) do
+    K.finish_yield()
     local fr, sum = {}, 0
     for q, i in ipairs(seg.voiced) do
       fr[q] = results[i]
@@ -7769,23 +7790,96 @@ K.resplit_match = function(old_notes, new_notes, tol_s, is_modified)
 end
 
 local function run_hybrid_segmentation()
+  local results = state.results or {}
   -- Before the split, so the notes and their centres are made from the final frames: each voiced frame's period is
   -- chosen across the frames, then any short octave-off stretch that is left is put back
-  K.pitch_track(state.results or {}, state.sample_rate)
-  K.octave_fix(state.results or {})
+  K.pitch_track(results, state.sample_rate)
+  K.octave_fix(results)
   -- Both rewrite frames in place: the pitch range kept for drawing (K.results_range) starts over
   state.draw_cache.range.results = nil
-  state.notes, state.split_points = K.segment(state.results or {}, state.separation)
+  local notes, split_points = K.segment(results, state.separation)
 
   -- Anchor pitch
-  for _, n in ipairs(state.notes) do
+  for _, n in ipairs(notes) do
+    K.finish_yield()
     if n.count > 0 then
       n.avg_note = n.sum_note / n.count
       n.display_note = math.floor(n.avg_note + 0.5)
       extract_note_features(n)
     end
   end
+  -- Shown once every note is complete: at the end of an analysis this runs over several frames, drawn meanwhile
+  state.notes, state.split_points = notes, split_points
 end
+
+--- The end of an analysis (state.finish): the work after the last block is read (pitch tracking, octave fix,
+--- segmentation, note features, each frame's saved text) runs in a coroutine a slice at a time, so a long item does
+--- not hold the window for one long frame (WEB-54: a 10-minute item held it for about 0.75 s). The work only
+--- computes: the model is stored and written in one frame once it is done (finish_analysis), as before. It touches no
+--- reaper.array (those return nothing inside a coroutine). Cancel, closing the window or an error drop it
+--- (K.release_analysis): nothing of it is kept.
+
+--- Called from every loop step of that work: yields when the slice's time is used up (checking the clock every
+--- K.FINISH_CHECK_EVERY calls). Anywhere else (a re-split, the specs, another coroutine) it does nothing.
+K.finish_calls = 0
+K.finish_yield = function()
+  K.finish_calls = K.finish_calls + 1
+  if K.finish_calls < K.FINISH_CHECK_EVERY then return end
+  K.finish_calls = 0
+  local fin = state.finish
+  if fin and coroutine.running() == fin.co and reaper.time_precise() - fin.slice_start > K.ANALYSIS_SLICE_S then
+    coroutine.yield()
+  end
+end
+
+--- Each frame's text as JSON.encode gives it ({ [frame] = text }), for the one write at the end of the analysis
+--- that prepared it (K.take_json passes it to JSON.encode, so the write only joins it). nil otherwise: it is cleared
+--- right after that write, and by K.release_analysis, so a frame changed later is never saved from it.
+K.frame_json = nil
+
+--- The finishing work itself (inside the coroutine).
+K.finish_work = function()
+  run_hybrid_segmentation()
+  local text = setmetatable({}, { __mode = "k" })
+  for _, f in ipairs(state.results or {}) do
+    text[f] = JSON.encode(f)
+    K.finish_yield()
+  end
+  K.frame_json = text
+end
+
+--- The last block was read: stop reading and set up the finishing work (K.finish_step runs it).
+K.finish_begin = function(params)
+  local accessor = state.accessor
+  state.accessor, state.buffer = nil, nil
+  if accessor then reaper.DestroyAudioAccessor(accessor) end
+  state.progress = 1.0
+  K.frame_json = nil
+  -- The developer switch: the frames as the detector left them, before the candidates are chosen from and dropped
+  pcall(K.dev_dump, state.target_take_name, state.target_take_guid, params, state.sample_rate, state.results)
+  local fin = { slice_start = reaper.time_precise() }
+  fin.co = coroutine.create(function()
+    local ok, err = xpcall(K.finish_work, debug.traceback)
+    if not ok then error(err, 0) end
+  end)
+  state.finish = fin
+end
+
+--- One slice of the finishing work. Returns true once it is done; raises what the work raised.
+K.finish_step = function()
+  local fin = state.finish
+  fin.slice_start = reaper.time_precise()
+  local ok, err = coroutine.resume(fin.co)
+  if not ok then
+    state.finish, K.frame_json = nil, nil
+    error(err, 0)
+  end
+  if coroutine.status(fin.co) ~= "dead" then return false end
+  state.finish = nil
+  return true
+end
+
+local finish_analysis   -- (defined below process_analysis_step)
 
 local function process_analysis_step()
   if not state.is_analyzing then return end
@@ -7829,18 +7923,29 @@ local function process_analysis_step()
   end
 
   if not K.block_fits(state.current_time, params, state.sample_rate, state.end_time) then
+    -- The end of the analysis runs a slice per frame (K.finish_begin); the model is stored and written once it is done
+    -- (a short item finishes in this same frame, as before)
+    if not state.finish then K.finish_begin(params) end
+    if not K.finish_step() then return end
+    finish_analysis(params)
+    K.frame_json = nil   -- the frames' text was for that write only
+  elseif state.item_len > 0 then
+    state.progress = state.current_time / state.item_len
+  end
+end
+
+--- The finishing work is done (K.finish_step): store the model and write it, in this frame.
+finish_analysis = function(params)
+  do
     -- The resync is paused while analysing: remember whether the project changed meanwhile so the
     -- next frame still picks up external changes (undo etc.) after this script's own writes.
     local external_change = (state.last_change_count ~= reaper.GetProjectStateChangeCount(0))
 
-    reaper.DestroyAudioAccessor(state.accessor)
-    state.accessor = nil
     state.is_analyzing = false
     state.analysis_params = nil
     state.progress = 1.0
-    -- The developer switch: the frames as the detector left them, before the candidates are chosen from and dropped
-    pcall(K.dev_dump, state.target_take_name, state.target_take_guid, params, state.sample_rate, state.results)
-    run_hybrid_segmentation()
+    -- The finished frames were drawn while the work ran (cached): the canvas builds them again
+    state.draw_cache.gen = state.draw_cache.gen + 1
     state.analysis_empty = (not state.notes or #state.notes == 0)
     K.reset_view()   -- the new model is shown whole
 
@@ -7931,8 +8036,6 @@ local function process_analysis_step()
     end
     if not K.batch then K.auto_drop() end   -- written above, or never: nothing waits for a later undo block
     if external_change then state.last_change_count = nil end
-  elseif state.item_len > 0 then
-    state.progress = state.current_time / state.item_len
   end
 end
 

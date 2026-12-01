@@ -106,6 +106,33 @@ return function(QA)
     t.ok(A.env_same(after.chunk, before.chunk), "Cancel leaves the envelope as it was")
   end)
 
+  -- WEB-54: the end of an analysis runs over several frames (state.finish); a Cancel then writes nothing either
+  H.case(SUITE, "cancel_while_finishing", function(t)
+    t.timeout(240)
+    local take = A.open(t, "scale_Cmaj")
+    local before = A.snap(take)
+    local slice = K.ANALYSIS_SLICE_S
+    K.ANALYSIS_SLICE_S = 0.0005   -- short slices: the end of this short item takes several frames
+    local ok, err = pcall(function()
+      H.main(S.start_analysis)
+      t.wait_until(function() return state.finish ~= nil end, 120, "the end of the analysis to begin")
+      t.wait_frames(1)
+      t.ok(state.finish ~= nil, "still finishing a frame later")
+      local cancelled = H.main(K.cancel_analysis)
+      t.eq(cancelled, true, "K.cancel_analysis says something ran")
+    end)
+    K.ANALYSIS_SLICE_S = slice
+    if not ok then error(err, 0) end
+    t.wait_frames(3)
+    local after = A.snap(take)
+    t.eq(A.busy(), false, "nothing runs after Cancel")
+    t.eq(state.finish, nil, "the finishing work is dropped")
+    t.eq(K.frame_json, nil, "no frame text kept")
+    t.ok(after.raw == before.raw, "no data stored")
+    t.eq(after.undo, before.undo, "Cancel leaves no undo point")
+    t.ok(A.env_same(after.chunk, before.chunk), "Cancel leaves the envelope as it was")
+  end)
+
   H.case(SUITE, "batch_is_one_undo", function(t)
     t.timeout(240)
     Q.reopen(t)
