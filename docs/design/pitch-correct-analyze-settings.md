@@ -234,7 +234,7 @@ Keyboard map: Esc closes the innermost first (HC5): open combo → Save as Defau
 | tooltips | Vocal Range: "Vocal Range\n\nThe pitch range searched for this analysis. Pick the singer's range to avoid octave errors." · Detection Mode: "Detection Mode\n\nHow sure the detector must be before it calls a sound a note. Lenient finds breathy notes; Strict ignores noise." · Quality / CPU: "Quality / CPU\n\nFiner timing or finer pitch, and how long the analysis takes." · Reset: "Back to your default (from Settings)" / disabled "Already the default" · Save as Default: "Use these values for every new analysis" · Re-Analyze… menu: "Analyzed with <range> · <mode> · <quality>" · Change…: "Change the values this item is analyzed with" |
 | empty / error / confirm | Save as Default confirm title "Make these your defaults?" body "New analyses will start with: Soprano (was Generic Vocal), Breathy / Lenient (was Clean / Strict). Items already analyzed keep their own settings." buttons "Cancel" / "Save as Default" · Re-analyze modal title "Re-analyze <item>?" (existing body lines kept) · batch modal title "Analyze <N> items" · no-notes hint "Try another Vocal Range or Detection Mode." |
 | status messages | "Defaults saved." · existing "Re-analyzing <item>…" · existing analysis-start error |
-| undo labels | unchanged: "Analyze Pitch", the batch label, "Show Pitch Envelope" |
+| undo labels | unchanged: "Analyze Pitch", the batch label ("Show Pitch Envelope" folded into "Analyze Pitch" in v2.42.4) |
 
 ## Theme mapping
 

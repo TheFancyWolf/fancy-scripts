@@ -14,17 +14,16 @@ return function(QA)
     t.timeout(240)
     Q.reopen(t)
     local take = A.open(t, "scale_Cmaj")
-    -- A first single analysis adds two steps by design: "Show Pitch Envelope", then "Analyze Pitch"
-    -- (pitch-correct-analyze-selected.md: "A single analysis keeps its separate step")
+    -- A first single analysis adds one step: "Analyze Pitch" also creates and shows the Pitch envelope (v2.42.4,
+    -- WEB-53: a cancelled analysis writes nothing), so one undo takes the analysis and the lane away together
     A.act(t, take, function() S.start_analysis() end,
-      { label = "Analyze Pitch", points = 2, data = true, timeout_s = 120, what = "first analysis" })
+      { label = "Analyze Pitch", data = true, timeout_s = 120, what = "first analysis" })
     t.ok(K.card and K.card.phase == "done", "the Analysis card shows the result")
     A.close_card(t)
     t.eq(note_count(take), 8, "the C major scale has 8 notes")
     t.note("notes", note_count(take))
     -- Analyze again: the same audio gives the same model, so the project does not change and REAPER adds no undo
-    -- point (seen 2026-11-29: the history stays "Show Pitch Envelope", "Analyze Pitch"). Not "Show Pitch Envelope"
-    -- again either: the envelope is shown already.
+    -- point (seen 2026-11-29: the history stays at "Analyze Pitch").
     local before = A.snap(take)
     H.main(S.start_analysis)
     t.wait_frames(1)
@@ -35,6 +34,35 @@ return function(QA)
     t.ok(A.env_same(after.chunk, before.chunk), "and the same envelope")
     t.eq(after.undo, before.undo, "no new undo step for an identical result")
     t.eq(note_count(take), 8, "re-analysis keeps 8 notes")
+  end)
+
+  -- WEB-53: the envelope is shown inside the "Analyze Pitch" step, not before the analysis. A bypassed envelope is
+  -- turned back on by a finished re-analysis, in that one step, and one undo bypasses it again
+  H.case(SUITE, "reanalyze_unbypasses_envelope_in_one_step", function(t)
+    t.timeout(240)
+    local take = A.analyze(t, "steady_A3")
+    local function act_on()
+      local _, chunk = reaper.GetEnvelopeStateChunk(reaper.GetTakeEnvelopeByName(take, "Pitch"), "", false)
+      return chunk and chunk:match("ACT%s+(%d)")
+    end
+    H.main(function()
+      local env = reaper.GetTakeEnvelopeByName(take, "Pitch")
+      local _, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
+      reaper.Undo_BeginBlock()
+      reaper.SetEnvelopeStateChunk(env, (chunk:gsub("ACT%s+1", "ACT 0")), false)
+      reaper.Undo_EndBlock("QA bypass Pitch envelope", -1)
+    end)
+    t.wait_frames(3)
+    t.eq(H.main(act_on), "0", "the envelope is bypassed before the re-analysis")
+    H.main(S.start_analysis)
+    t.wait_frames(1)
+    A.wait_idle(t, 60, "the re-analysis")
+    A.close_card(t)
+    t.eq(H.main(act_on), "1", "the finished re-analysis turns the envelope back on")
+    t.eq(P.undo_label(), "Analyze Pitch", "in the Analyze Pitch step, with no Show Pitch Envelope step of its own")
+    A.undo(t, 1)
+    t.eq(H.main(act_on), "0", "one undo bypasses it again")
+    t.eq(P.undo_label(), "QA bypass Pitch envelope", "one undo reaches the bypass")
   end)
 
   H.case(SUITE, "reanalyze_reads_uncorrected_audio", function(t)

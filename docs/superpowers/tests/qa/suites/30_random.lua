@@ -5,7 +5,7 @@ return function(QA)
   local K, state = S.K, S.state
   local SUITE = "random"
   local STEPS = tonumber(QA.request.random_steps) or 200
-  local STOP_AT = { ["Analyze Pitch"] = true, ["Show Pitch Envelope"] = true }   -- undo never goes past the analysis
+  local STOP_AT = { ["Analyze Pitch"] = true }   -- undo never goes past the analysis
 
   --- One sequence on the take named `name`. `t.rng` drives every choice.
   local function sequence(t, name, seed_label)

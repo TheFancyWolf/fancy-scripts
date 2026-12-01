@@ -212,7 +212,7 @@ return function(S, P, Q)
   --- Runs `fn` (the script's own action function, called in the main state) on the open item `take`, waits until the
   --- script is idle, then checks what every action must do:
   ---   expect.label   the undo label it must leave on top (nil: it must add no undo point and change nothing)
-  ---   expect.points  how many undo points it adds (default 1; a first analysis adds 2)
+  ---   expect.points  how many undo points it adds (default 1)
   ---   expect.env / expect.data  true: the envelope / the stored data must change; false: must not; nil: either
   ---   expect.no_roundtrip  skip the undo / redo check (when a case does its own)
   --- With a label: the envelope matches the model (K.envelope_check), `points` undos give back the envelope and the

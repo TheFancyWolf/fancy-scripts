@@ -4,6 +4,8 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.42.4 (`Pitch/Fancy_Pitch Correct.lua`)**: cancelling an analysis writes nothing. An item analysed for the first time no longer keeps a "Show Pitch Envelope" undo step and an empty Pitch lane after Cancel. A finished analysis now creates or shows the Pitch envelope inside its own "Analyze Pitch" step, so one undo takes the analysis and the lane away together, as a batch already did.
+
 - **Fancy Pitch Correct v2.42.3 (`Pitch/Fancy_Pitch Correct.lua`)**: Cmd-drag on a selected note fine-adjusts it. The Cmd press no longer takes the note out of the selection, so with several notes selected the drag moves all of them, the one you pressed included, at the fine speed. Cmd-click still toggles a note in or out of the selection, on release when you did not drag; Cmd-drag on an unselected note adds it and moves it with the rest.
 
 - **Fancy Pitch Correct v2.42.2 (`Pitch/Fancy_Pitch Correct.lua`)**: corrections land on their notes on items with a play rate other than 1. The Pitch envelope is now written in the take's own time (item seconds times the play rate), so at 0.8 or 1.25 a correction no longer drifts onto the neighbouring notes along the item. Items corrected at such a rate with an older version show as outdated; any edit rewrites them.

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.3
+-- @version 2.42.4
 -- @changelog
---   Fixed: Cmd-drag on a selected note fine-adjusts it (and every selected note) instead of dropping it from the selection; Cmd-click toggles on release.
+--   Fixed: cancelling a first analysis leaves no "Show Pitch Envelope" undo step and no empty Pitch lane; the envelope is now shown inside the "Analyze Pitch" step.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -2694,16 +2694,6 @@ local function reset_analysis_model()
   K.reset_view()   -- the canvas shows the whole item again
 end
 
---- True when the take has no Pitch envelope yet, or it is bypassed / hidden, i.e. when
---- ensure_take_pitch_envelope(take, item, true) would change project state.
-local function pitch_envelope_needs_setup(take)
-  local env = reaper.GetTakeEnvelopeByName(take, "Pitch")
-  if not env then return true end
-  local ok, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
-  if not ok or not chunk then return false end
-  return chunk:match("ACT%s+0") ~= nil or chunk:match("VIS%s+0") ~= nil
-end
-
 --- An audio accessor that reads the take without its pitch correction. REAPER's take accessor returns the audio with
 --- the take's active Pitch envelope applied (seen 2026-11-23: a note quantized by -0.59 st was read 0.59 st low), and
 --- it keeps the take state it was made with until AudioAccessorValidateState / AudioAccessorUpdate is called, which
@@ -3047,7 +3037,6 @@ end
 ---   sample_rate     the rate to read at, when the caller already knows it (a batch records it when it starts:
 ---                   REAPER can report 0 for every source while it is in the background, see K.batch_selection)
 ---   values          the detection values to analyse with (K.analysis_defaults() shape); omitted: the Settings' now
----   defer_envelope  do not create or show the take's Pitch envelope now (a batch does it in its one undo block)
 --- Returns true, or false and why: "offline" (the source has no sample rate: its media is offline) or "accessor"
 --- (REAPER gave no audio accessor). Nothing is changed when it returns false.
 K.analysis_begin = function(take, item, opts)
@@ -3115,14 +3104,8 @@ K.analysis_begin = function(take, item, opts)
   state.nudge_burst = nil
   K.reset_view()   -- the canvas shows the whole item again
 
-  -- Ensure take pitch envelope is created and active on the take upfront (own named undo point,
-  -- and only when it actually changes something)
-  if not opts.defer_envelope and pitch_envelope_needs_setup(take) then
-    reaper.Undo_BeginBlock()
-    ensure_take_pitch_envelope(take, item, true)
-    reaper.Undo_EndBlock("Show Pitch Envelope", -1)
-    note_own_write()
-  end
+  -- Nothing is written to the project here: the take's Pitch envelope is created or shown when the analysis is
+  -- written ("Analyze Pitch", or a batch's one undo step), so a Cancel leaves no undo point and no lane behind
   return true
 end
 
@@ -5188,8 +5171,7 @@ K.batch_next = function()
       -- Vocal Range Auto: the range found on the item's own track (K.auto_values; a fixed range as it is)
       local track = reaper.GetMediaItemTake_Track(take)
       local values = K.auto_values(batch.values, track and K.track_record(track) or nil)
-      if K.analysis_begin(take, item, { sample_rate = entry.sample_rate, defer_envelope = true,
-          values = values }) then return end
+      if K.analysis_begin(take, item, { sample_rate = entry.sample_rate, values = values }) then return end
     end
     batch.failed = batch.failed + 1
     batch.done_len = batch.done_len + (entry.len or 0)
@@ -6204,7 +6186,9 @@ end
 --- strict (a Key, Scale or note-name change, whose model is set before the write): when the envelope cannot be
 --- written, neither the model nor the records are written either (the block closes with nothing in it, under
 --- undo_desc); the caller puts its model back. Otherwise the model is kept, as for an edit.
-local function apply_envelope_to_take(undo_desc, keep_pitch_mode, flush_records, strict)
+--- show_env (a finished analysis): the take's Pitch envelope is also created, shown and unbypassed inside the block
+--- (K.analysis_begin writes nothing, so a cancelled analysis leaves no trace).
+local function apply_envelope_to_take(undo_desc, keep_pitch_mode, flush_records, strict, show_env)
   -- A pending arrow-key nudge is committed as its own undo point first
   if state.nudge_burst then flush_nudge_burst() end
 
@@ -6222,6 +6206,7 @@ local function apply_envelope_to_take(undo_desc, keep_pitch_mode, flush_records,
   reaper.Undo_BeginBlock()
   state.undo_open = true
   K.frame_view_memo.frame = nil   -- the canvas fetches the changed correction again (K.frame_view)
+  if show_env then ensure_take_pitch_envelope(take, item, true) end
 
   -- An open item without a session model still gets its envelope (nothing is stored: see K.write_take_envelope)
   if not K.write_take_envelope(guid, data or { notes = state.notes }, keep_pitch_mode, take, item) then
@@ -7928,7 +7913,7 @@ local function process_analysis_step()
       local run = K.auto_run
       if run and run.guid ~= state.target_take_guid then run = nil end
       if resolve_take_by_guid(state.target_take_guid, true) then
-        if apply_envelope_to_take("Analyze Pitch", true, (run ~= nil) or picked_track) then
+        if apply_envelope_to_take("Analyze Pitch", true, (run ~= nil) or picked_track, nil, true) then
           -- What was found and used shows in the Analysis card, which stays open until the user closes it; an item
           -- whose values went back to the defaults is told so there (K.request_analyze)
           K.card_done({ data = take_data, run = run,
