@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.7
+-- @version 2.42.8
 -- @changelog
---   Fixed: an item with its own pitch shift (Item Properties > Pitch adjust) is analysed into the right notes, with the right edges, instead of being split into extra notes.
+--   Fixed: an item no longer reads as outdated after some undo steps when its envelope is what its notes write.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -6595,17 +6595,43 @@ K.envelope_check = function(guid)
     table.remove(written, 1)
   end
 
-  local same = (#written == #expected)
-  if same then
-    for i = 1, #expected do
-      if math.abs(written[i].time - expected[i].time) > 0.0002 or math.abs(written[i].val - expected[i].val) > 0.0002 then
-        same = false
-        break
-      end
-    end
-  end
-  if same then return false end
+  -- The curves are compared, not the point lists: after an undo the model is read back from its stored text (10
+  -- digits), and the thinning (rdp_simplify) of a build from it can keep or drop a point the envelope's build did not,
+  -- on the same curve. Each curve is read at every point time of both, as straight lines between its points (the
+  -- value of its first / last point before / after them, 0 when it has none).
+  if K.curve_gap(written, expected) <= K.ENV_STALE_ST then return false end
   return true, actual
+end
+
+-- How far (semitones) an item's Pitch envelope may be from what its model writes and still be current: twice the
+-- thinning tolerance of K.write_take_envelope, far below a difference anyone hears
+K.ENV_STALE_ST = 0.02
+
+--- The largest difference (semitones) between two point lists { time, val } sorted by time, read as curves at the
+--- point times of both.
+K.curve_gap = function(a, b)
+  local function at(pts, t, j)   -- the value of pts at t; j: the index to search from (times only grow)
+    local n = #pts
+    if n == 0 then return 0, 1 end
+    if t <= pts[1].time then return pts[1].val, 1 end
+    if t >= pts[n].time then return pts[n].val, n end
+    while pts[j + 1].time < t do j = j + 1 end
+    local p, q = pts[j], pts[j + 1]
+    if q.time <= p.time then return q.val, j end
+    return p.val + (q.val - p.val) * (t - p.time) / (q.time - p.time), j
+  end
+  local gap, i, k, ja, jb = 0, 1, 1, 1, 1
+  while i <= #a or k <= #b do
+    local t
+    if k > #b or (i <= #a and a[i].time <= b[k].time) then t = a[i].time; i = i + 1
+    else t = b[k].time; k = k + 1 end
+    local va, vb
+    va, ja = at(a, t, ja)
+    vb, jb = at(b, t, jb)
+    local d = math.abs(va - vb)
+    if d > gap then gap = d end
+  end
+  return gap
 end
 
 --- Ask for the envelope of every session take to be compared again (after the project changed, or a global

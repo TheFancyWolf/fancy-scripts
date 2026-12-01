@@ -4664,6 +4664,46 @@ test("batch_writes_the_correction_of_edited_notes", function() with_point_stubs(
   eq(st.target_take_guid, "{other}", "the open item is still the target")
 end) end)
 
+-- WEB-56: after an undo the model is read back from its 10-digit text, and the thinned envelope built from it can
+-- keep or drop one point on a flat stretch. The same curve is not Outdated; a curve that moved is.
+test("envelope_check_compares_the_curve_not_the_points", function() with_point_stubs(function(_, pts)
+  local K = S.K
+  local data = { guid = "{a}", name = "A", results = {}, item_len = 10, sample_rate = 44100,
+    notes = { wobbly_edited(0.1) } }
+  K.item_seed(data)
+  K.batch_write({ { guid = "{a}", data = data, json = K.take_json(data), empty = false } })
+  local orig = {}
+  for i, p in ipairs(pts.env_a or {}) do orig[i] = { time = p.time, val = p.val, shape = p.shape } end
+  eq(#orig >= 2, true, "the correction has points")
+  eq(K.envelope_check("{a}"), false, "as written: current")
+  local function fresh() local c = {} for i, p in ipairs(orig) do c[i] = { time = p.time, val = p.val, shape = p.shape } end return c end
+  local function on_line(env, i)   -- a point halfway between points i and i + 1, on the line between them
+    local a, b = env[i], env[i + 1]
+    return { time = (a.time + b.time) / 2, val = (a.val + b.val) / 2, shape = 5 }
+  end
+
+  -- One extra point on the line between two points (what the other thinning keeps), with a 1e-8 wobble
+  pts.env_a = fresh()
+  local extra = on_line(pts.env_a, 1); extra.val = extra.val + 1e-8
+  table.insert(pts.env_a, 2, extra)
+  eq(K.envelope_check("{a}"), false, "one point more on the same curve: not Outdated")
+
+  -- The other way round: the stored model's build would keep a point the envelope does not hold
+  pts.env_a = fresh()
+  local mid = #orig // 2
+  table.insert(pts.env_a, mid + 1, on_line(pts.env_a, mid))
+  eq(K.envelope_check("{a}"), false, "a point on the line: current")
+
+  -- A real change: one point moved by 5 cents
+  pts.env_a = fresh()
+  pts.env_a[mid].val = pts.env_a[mid].val + 0.05
+  eq(K.envelope_check("{a}"), true, "a point 5 cents off: Outdated")
+
+  -- The envelope cleared: Outdated
+  pts.env_a = {}
+  eq(K.envelope_check("{a}"), true, "no points where a correction is expected: Outdated")
+end) end)
+
 test("batch_leaves_a_fresh_item_uncorrected", function() with_point_stubs(function(rec, pts, modes)
   local K = S.K
   local data = { guid = "{a}", name = "A", results = {}, item_len = 10, sample_rate = 44100,
