@@ -2492,9 +2492,10 @@ local function with_envelope(chunk, create, fn)   -- runs fn(log) with the envel
   reaper.GetEnvelopeStateChunk = function() return true, chunk end
   reaper.SetEnvelopeStateChunk = function(_, c) log[#log + 1] = "set:" .. c; return true end
   reaper.CreateTakeAudioAccessor = function() log[#log + 1] = "create"; return create() end
+  reaper.GetMediaItemTakeInfo_Value = function() return 0 end   -- the take has no pitch offset (D_PITCH)
   local ok, err = pcall(fn, log)
   reaper.GetTakeEnvelopeByName, reaper.GetEnvelopeStateChunk, reaper.SetEnvelopeStateChunk,
-    reaper.CreateTakeAudioAccessor = nil, nil, nil, nil
+    reaper.CreateTakeAudioAccessor, reaper.GetMediaItemTakeInfo_Value = nil, nil, nil, nil, nil
   if not ok then error(err, 0) end
 end
 
@@ -2545,16 +2546,17 @@ test("analysis_begin_uses_the_rate_it_is_given", function()
   reaper.GetMediaSourceSampleRate = function() return 0 end   -- REAPER in the background: no rate to be had
   reaper.CreateTakeAudioAccessor = function() return "ACC" end
   reaper.GetMediaItemInfo_Value = function() return 3 end
+  reaper.GetMediaItemTakeInfo_Value = function() return 0 end   -- the take has no pitch offset (D_PITCH)
   local undo_blocks = 0
   reaper.Undo_BeginBlock = function() undo_blocks = undo_blocks + 1 end
-  local ok = S.K.analysis_begin("TAKE", "ITEM", { sample_rate = 44100, defer_envelope = true })
+  local ok = S.K.analysis_begin("TAKE", "ITEM", { sample_rate = 44100 })
   local got = { ok, st.sample_rate, st.is_analyzing, st.accessor, st.item_len }
   S.K.release_analysis()
   reaper.GetMediaItemTake_Source, reaper.GetMediaSourceSampleRate, reaper.CreateTakeAudioAccessor,
-    reaper.GetMediaItemInfo_Value, reaper.Undo_BeginBlock = nil, nil, nil, nil, nil
+    reaper.GetMediaItemInfo_Value, reaper.GetMediaItemTakeInfo_Value, reaper.Undo_BeginBlock = nil, nil, nil, nil, nil, nil
   st.target_take_guid, st.target_take_name, st.results, st.sample_rate, st.item_len, st.end_time = table.unpack(saved, 1, 6)
   eq(got[1], true); eq(got[2], 44100); eq(got[3], true); eq(got[4], "ACC"); eq(got[5], 3)
-  eq(undo_blocks, 0, "defer_envelope: no undo point of its own")
+  eq(undo_blocks, 0, "no undo point of its own: the envelope is set up when the analysis is written")
 end)
 
 -- The developer switch (ExtState FancyScripts / pitch_dev_dump): what the detector saw, one file per item
@@ -2715,7 +2717,7 @@ local function with_batch(fn)
   local saved_model = { st.results, st.notes, st.split_points, st.analysis_empty, st.progress }
   local rec = { begun = {}, writes = {} }
   K.analysis_begin = function(take, _, opts)
-    rec.begun[#rec.begun + 1] = { take = take, sr = opts and opts.sample_rate, defer = opts and opts.defer_envelope,
+    rec.begun[#rec.begun + 1] = { take = take, sr = opts and opts.sample_rate,
       sep = st.separation, key_idx = st.key_idx, scale_idx = st.scale_idx }
     if rec.refuse and rec.refuse[take] then return false, "accessor" end
     st.is_analyzing = true
@@ -2747,7 +2749,7 @@ local function model(guid, notes) return { guid = guid, name = guid, results = {
 test("batch_runs_queue_in_order", function() with_batch(function(rec)
   local K = S.K
   K.batch_start(entries3())
-  eq(#rec.begun, 1); eq(rec.begun[1].take, "a"); eq(rec.begun[1].sr, 48000); eq(rec.begun[1].defer, true)
+  eq(#rec.begun, 1); eq(rec.begun[1].take, "a"); eq(rec.begun[1].sr, 48000)
   eq(S.state.target_take_guid, "{a}", "the canvas follows the item in progress")
   K.batch_item_done(model("{a}")); K.batch_item_done(model("{b}")); eq(#rec.writes, 0, "nothing is written while it runs")
   near(K.analysis_progress(), 20 / 30, 1e-12)
@@ -2958,21 +2960,21 @@ test("analysis_begin_snapshots_opts_values", function()
   local names = { "GetTakeName", "GetMediaItemInfo_Value", "new_array", "GetSetMediaItemTakeInfo_String" }
   local old = {}
   for _, n in ipairs(names) do old[n] = reaper[n] end
-  K.open_accessor = function() return "acc" end
+  K.open_accessor = function() return "acc", 1 end
   reaper.GetTakeName = function() return "t" end
   reaper.GetMediaItemInfo_Value = function() return 2 end
   reaper.new_array = function() return {} end
   reaper.GetSetMediaItemTakeInfo_String = function(_, key) if key == "GUID" then return true, "{z}" end return true, "" end
   local before = { st.block_size, st.hop_size, st.min_freq }
   local ok, err = pcall(function()
-    local began = K.analysis_begin("take", "item", { sample_rate = 48000, defer_envelope = true,
+    local began = K.analysis_begin("take", "item", { sample_rate = 48000,
       values = { min_freq = 250, max_freq = 1200, threshold = 0.25, block_size = 2048, hop_size = 256 } })
     eq(began, true)
     eq(st.analysis_params.min_freq, 250); eq(st.analysis_params.block_size, 2048)
     eq(st.analysis_params.hop_size, 256); eq(st.analysis_params.max_freq, 1200); eq(st.analysis_params.threshold, 0.25)
     eq(st.min_freq, before[3], "state.min_freq unchanged"); eq(st.block_size, before[1]); eq(st.hop_size, before[2])
     -- no values: the defaults, copied from state
-    K.analysis_begin("take", "item", { sample_rate = 48000, defer_envelope = true })
+    K.analysis_begin("take", "item", { sample_rate = 48000 })
     eq(st.analysis_params.min_freq, st.min_freq)
   end)
   K.open_accessor = saved[1]
@@ -3117,8 +3119,8 @@ test("reanalyse_resets_the_values_and_keeps_key_and_scale", function()
     reaper.GetMediaItemTake_Source = function() return "src" end
     reaper.GetMediaSourceSampleRate = function() return 48000 end
     reaper.GetSetMediaItemTakeInfo_String = function(_, key) if key == "GUID" then return true, "{z}" end return true, "" end
-    K.open_accessor = function() return "acc" end
-    eq(K.analysis_begin("z", "item_z", { defer_envelope = true }), true, "the re-analysis starts")
+    K.open_accessor = function() return "acc", 1 end
+    eq(K.analysis_begin("z", "item_z", {}), true, "the re-analysis starts")
     eq(st.separation, S.DEFAULTS.separation, "it splits at the default Separation, not the item's 80%")
     eq(st.key_idx, 5, "the bar keeps the item's Key"); eq(st.scale_idx, 3)
     at_analysis_end(st)
@@ -4860,8 +4862,8 @@ test("clearing_the_open_item_starts_it_at_a_new_items_values", function() with_w
     eq(st.key_idx, C_KEY, "the default key: a new item's"); eq(st.scale_idx, CHROMATIC)
     reaper.GetMediaItemTake_Source = function() return "src" end
     reaper.GetMediaSourceSampleRate = function() return 48000 end
-    K.open_accessor = function() return "acc" end
-    eq(K.analysis_begin("a", "item_a", { defer_envelope = true }), true, "the next analysis starts")
+    K.open_accessor = function() return "acc", 1 end
+    eq(K.analysis_begin("a", "item_a", {}), true, "the next analysis starts")
     eq(st.separation, S.DEFAULTS.separation, "it splits at 50%")
   end)
   reaper.GetMediaItemInfo_Value, reaper.GetMediaItemTake_Source, reaper.GetMediaSourceSampleRate = nil, nil, nil
@@ -4929,7 +4931,7 @@ local function reanalyse_stubs(K)
   reaper.GetTakeName = function(take) return take end
   reaper.time_precise = function() return 0 end
   local saved = { K.open_accessor, K.write_take_envelope }
-  K.open_accessor = function() return "acc" end
+  K.open_accessor = function() return "acc", 1 end
   K.write_take_envelope = function() return true end
   return function()
     reaper.GetMediaItemTake_Source, reaper.GetMediaSourceSampleRate, reaper.GetMediaItemInfo_Value = nil, nil, nil
@@ -5318,7 +5320,7 @@ test("batch_start_snapshots_given_values", function()
     local old, saved_acc, saved_min = {}, K.open_accessor, st.min_freq
     for _, n in ipairs(names) do old[n] = reaper[n] end
     K.analysis_begin = real_begin
-    K.open_accessor = function() return "acc" end
+    K.open_accessor = function() return "acc", 1 end
     reaper.GetTakeName = function() return "t" end
     reaper.GetMediaItemInfo_Value = function() return 2 end
     reaper.new_array = function() return {} end
@@ -5420,7 +5422,7 @@ test("batch_uses_and_stores_modal_values", function()
       K.batch_selection
     for _, n in ipairs(names) do old[n] = reaper[n] end
     K.analysis_begin = real_begin
-    K.open_accessor = function() return "acc" end
+    K.open_accessor = function() return "acc", 1 end
     reaper.GetTakeName = function() return "t" end
     reaper.GetMediaItemInfo_Value = function() return 2 end
     reaper.new_array = function() return {} end
@@ -5862,9 +5864,9 @@ test("analysis_begin_falls_back_when_min_is_not_below_max", function()
   end
   for k, f in pairs(stubs) do reaper[k] = f end
   local ok, err = pcall(function()
-    K.open_accessor = function() return "acc" end
+    K.open_accessor = function() return "acc", 1 end
     local bad = { min_freq = 200, max_freq = 200, threshold = 0.25, block_size = 2048, hop_size = 512 }
-    eq(K.analysis_begin("take", "item", { values = bad, defer_envelope = true }), true)
+    eq(K.analysis_begin("take", "item", { values = bad }), true)
     local d = K.analysis_defaults()
     eq(st.analysis_params.min_freq, d.min_freq, "zero-width range: the Settings' values")
     eq(st.analysis_params.max_freq, d.max_freq)
@@ -6089,7 +6091,7 @@ local function pre_world(opts, fn)
   K.open_accessor = function(take)
     w.opened[#w.opened + 1] = take
     if take == opts.unreadable then return nil end
-    return "acc_" .. take
+    return "acc_" .. take, 1
   end
   K.track_record = function(track) if track == "tr" then return opts.prev end return nil end
   local ok, err = pcall(fn, w)
@@ -6582,13 +6584,13 @@ test("analysis_begin_freezes_auto_range", function()
   end
   for k, f in pairs(stubs) do reaper[k] = f end
   local ok, err = pcall(function()
-    K.open_accessor = function() return "acc" end
+    K.open_accessor = function() return "acc", 1 end
     local v = K.analysis_defaults(); v.auto_range = true
-    eq(K.analysis_begin("take", "item", { values = v, defer_envelope = true }), true)
+    eq(K.analysis_begin("take", "item", { values = v }), true)
     eq(st.analysis_params.auto_range, true, "frozen with the run")
     eq(K.analysis_values(st.analysis_params).auto_range, true, "what it stores keeps it")
     v.auto_range = false
-    eq(K.analysis_begin("take", "item", { values = v, defer_envelope = true }), true)
+    eq(K.analysis_begin("take", "item", { values = v }), true)
     eq(st.analysis_params.auto_range, false)
   end)
   for k in pairs(stubs) do reaper[k] = nil end
@@ -6764,6 +6766,7 @@ local function auto_world(opts, fn)
     GetActiveTake = function(item) return take_of[item] end,
     TakeIsMIDI = function() return false end,
     GetMediaItemInfo_Value = function(_, key) if key == "D_LENGTH" then return len end return 0 end,
+    GetMediaItemTakeInfo_Value = function() return 0 end,   -- no take has a pitch offset (D_PITCH)
     GetSetMediaItemTakeInfo_String = function(take, key, _, set)
       if key == "GUID" then return guid_of[take] ~= nil, guid_of[take] or "" end
       if set then log("take:" .. tostring(guid_of[take])) end
@@ -6820,7 +6823,7 @@ local function auto_world(opts, fn)
   if not opts.real_open then
     K.open_accessor = function(take)
       if opts.unreadable and opts.unreadable[take] then return nil end
-      return "acc_" .. take
+      return "acc_" .. take, 1
     end
   end
   K.write_take_envelope = function(guid) log("take:" .. tostring(guid)); return true end
