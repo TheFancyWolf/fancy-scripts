@@ -10473,6 +10473,64 @@ test("release_drops_the_finishing_work", function()
   if not ok then error(err, 0) end
 end)
 
+-- The raw pitch trace is drawn in pieces of at most K.POLYLINE_MAX points that join end to end (one long
+-- DrawList_AddPolyline breaks past ImGui's 16-bit vertex index)
+test("raw_trace_pieces_join_and_stay_short", function()
+  local st, K = S.state, S.K
+  local saved_new, saved_max, saved_map, saved_raw = reaper.new_array, K.POLYLINE_MAX, st.draw_cache.map, st.draw_cache.raw
+  reaper.new_array = function(n)   -- the reaper.array calls K.fit_array uses
+    local a = {}
+    a.get_alloc = function() return n end
+    a.resize = function(m) for i = m + 1, n do a[i] = nil end end
+    return a
+  end
+  st.draw_cache.map = { px = 0, py = 0, w = 100, h = 120, vt0 = 0, vt1 = 1, min = 0, range = 120 }
+  st.draw_cache.raw = {}
+  local function t_to_x(t) return t * 10 end
+  local function trace_frames(n)
+    local r = {}
+    for i = 1, n do r[i] = { time = i, note = (i % 5 ~= 0) and (40 + i) or nil } end   -- every 5th unvoiced
+    return r
+  end
+  local function check(n, max, want_pieces)
+    K.POLYLINE_MAX = max
+    st.draw_cache.raw = {}
+    local results = trace_frames(n)
+    local want = {}
+    for _, f in ipairs(results) do
+      if f.note then want[#want + 1] = { f.time * 10, 120 - f.note } end
+    end
+    local pieces, n_pieces = K.raw_trace(results, 1, n, t_to_x)
+    eq(n_pieces, want_pieces, n .. " frames, max " .. max .. ": pieces")
+    local got = {}
+    for k = 1, n_pieces do
+      local arr = pieces[k]
+      local pts = #arr // 2
+      eq(pts >= 2 and pts <= max, true, "piece " .. k .. " holds 2 .. max points: " .. pts)
+      if k > 1 then
+        eq(arr[1], pieces[k - 1][#pieces[k - 1] - 1], "piece " .. k .. " starts where the one before ends (x)")
+        eq(arr[2], pieces[k - 1][#pieces[k - 1]], "(y)")
+      end
+      for j = (k > 1 and 2 or 1), pts do got[#got + 1] = { arr[2 * j - 1], arr[2 * j] } end
+    end
+    eq(#got, #want, "every point once")
+    for i = 1, #want do
+      eq(got[i][1], want[i][1], "x " .. i); eq(got[i][2], want[i][2], "y " .. i)
+    end
+  end
+  check(10, 4, 3)       -- 8 voiced points: 1..4, 4..7, 7..8
+  check(11, 4, 3)       -- 9 voiced points: 1..4, 4..7, 7..9
+  check(10, 9, 1)       -- 8 points fit one piece
+  check(9, 8, 1)        -- 8 points: exactly one full piece
+  check(12, 5, 3)       -- 10 points, step 4: 1..5, 5..9, 9..10
+  -- One voiced point: nothing to draw
+  K.POLYLINE_MAX = 4
+  st.draw_cache.raw = {}
+  local pieces, n_pieces = K.raw_trace({ { time = 1, note = 50 } }, 1, 1, t_to_x)
+  eq(pieces, nil, "one point: no pieces"); eq(n_pieces, 0, "n_pieces 0")
+  reaper.new_array, K.POLYLINE_MAX, st.draw_cache.map, st.draw_cache.raw = saved_new, saved_max, saved_map, saved_raw
+end)
+
 -- Tests appended by later tasks go above this line.
 local failed = false
 for _, t in ipairs(tests) do

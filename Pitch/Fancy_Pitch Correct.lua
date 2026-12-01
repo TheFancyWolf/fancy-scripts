@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.5
+-- @version 2.42.6
 -- @changelog
---   Fixed: the window no longer freezes for a moment at the end of analysing a long item; the last steps run over several frames.
+--   Fixed: on a long item the pitch line no longer turns into spikes partway through an analysis, and the ruler, note names and dimming behind the Analysis card stay drawn.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -257,6 +257,10 @@ local K = {
   ANALYSIS_SLICE_S = 0.008,
   -- The end of an analysis checks the clock once every this many K.finish_yield calls (a call is one loop step)
   FINISH_CHECK_EVERY = 16,
+  -- The most points one DrawList_AddPolyline call is given. One call with many more (a long item's pitch trace,
+  -- ~16k points and up) runs past ImGui's 16-bit vertex index: the line draws as spikes over its start and
+  -- everything drawn after it in the window is lost (seen in REAPER 7.86 / ReaImGui on a 10-minute item)
+  POLYLINE_MAX = 4096,
 
   -- Analysis Cancel: More's Analyze item turns into this while an analysis runs (see hdr_draw_more)
   CANCEL_TEXT = "Cancel",
@@ -8510,8 +8514,10 @@ K.canvas_cache_begin = function(px, py, w, h, vt0, vt1, min_note, note_range)
   end
 end
 
---- The coordinates of the raw pitch trace (frames r0 .. r1 of `results` that carry a pitch) as an array for
---- DrawList_AddPolyline, or nil when fewer than two points. t_to_x is the canvas's time-to-x mapping.
+--- The coordinates of the raw pitch trace (frames r0 .. r1 of `results` that carry a pitch) as arrays for
+--- DrawList_AddPolyline, one call each: pieces[1 .. count] of at most K.POLYLINE_MAX points, each starting on the
+--- point the one before ends on, so they draw as one line. nil, 0 when fewer than two points. t_to_x is the
+--- canvas's time-to-x mapping.
 K.raw_trace = function(results, r0, r1, t_to_x)
   local dc = state.draw_cache
   local raw = dc.raw
@@ -8520,24 +8526,39 @@ K.raw_trace = function(results, r0, r1, t_to_x)
     for i = r0, r1 do
       if results[i].note then valid_pts = valid_pts + 1 end
     end
+    local count = 0
     if valid_pts > 1 then
       local m = dc.map
-      local arr = K.fit_array(raw.arr, valid_pts * 2)
-      local idx = 1
+      local step = K.POLYLINE_MAX - 1   -- the points a piece adds to the one before
+      local pieces = raw.pieces or {}
+      count = (valid_pts - 2) // step + 1
+      for k = 1, count do
+        local first = (k - 1) * step + 1
+        pieces[k] = K.fit_array(pieces[k], (math.min(valid_pts, first + step) - first + 1) * 2)
+      end
+      for k = count + 1, #pieces do pieces[k] = nil end
+      local p = 0
       for i = r0, r1 do
         local pt = results[i]
         if pt.note then
-          arr[idx] = t_to_x(pt.time)
-          arr[idx + 1] = m.py + m.h - ((pt.note - m.min) / m.range) * m.h
-          idx = idx + 2
+          p = p + 1
+          local x, y = t_to_x(pt.time), m.py + m.h - ((pt.note - m.min) / m.range) * m.h
+          local k = math.max(1, (p - 2) // step + 1)
+          local at = (p - ((k - 1) * step + 1)) * 2 + 1
+          local arr = pieces[k]
+          arr[at], arr[at + 1] = x, y
+          if at == step * 2 + 1 and k < count then   -- a piece's last point is the next one's first
+            arr = pieces[k + 1]
+            arr[1], arr[2] = x, y
+          end
         end
       end
-      raw.arr = arr
+      raw.pieces = pieces
     end
-    raw.results, raw.n, raw.r0, raw.r1, raw.gen, raw.valid = results, #results, r0, r1, dc.gen, valid_pts
+    raw.results, raw.n, raw.r0, raw.r1, raw.gen, raw.count = results, #results, r0, r1, dc.gen, count
   end
-  if raw.valid > 1 then return raw.arr end
-  return nil
+  if raw.count > 0 then return raw.pieces, raw.count end
+  return nil, 0
 end
 
 --- The parts of the raw pitch trace that fall in a note's time span, as runs for DrawList_AddPolyline: arrs[1 .. count]
@@ -10943,13 +10964,13 @@ local function draw_graph(draw_ctx, w, h)
     local r0, r1 = visible_range(state.results)
     while r0 > 1 and not state.results[r0].note do r0 = r0 - 1 end
     while r1 < #state.results and not state.results[r1].note do r1 = r1 + 1 end
-    local polyline = K.raw_trace(state.results, r0, r1, t_to_x)   -- cached, see K.raw_trace
+    local pieces, piece_n = K.raw_trace(state.results, r0, r1, t_to_x)   -- cached, see K.raw_trace
     local has_notes = state.notes and #state.notes > 0
-    if polyline then
-      -- With notes the trace is a reference layer: barely visible everywhere, and dimmed only over a note's block
-      reaper.ImGui_DrawList_AddPolyline(draw_list, polyline, has_notes and C.trace_far or C.trace, 0, 1.5)
+    -- With notes the trace is a reference layer: barely visible everywhere, and dimmed only over a note's block
+    for i = 1, piece_n do
+      reaper.ImGui_DrawList_AddPolyline(draw_list, pieces[i], has_notes and C.trace_far or C.trace, 0, 1.5)
     end
-    if polyline and has_notes then
+    if pieces and has_notes then
       local view = K.frame_view(draw_ctx, state.notes, target_item)
       local runs, owner, run_n = K.raw_trace_runs(state.results, r0, r1, t_to_x, state.notes, view.gen)   -- cached
       for i = 1, run_n do
