@@ -4,6 +4,8 @@ All notable changes to Fancy Scripts will be documented here.
 
 ## [Unreleased]
 
+- **Fancy Pitch Correct v2.42.7 (`Pitch/Fancy_Pitch Correct.lua`)**: an item with its own pitch shift is analysed into the right notes. With Pitch adjust set on the item (for example +2 semitones), the analysis used to read the audio through REAPER's pitch shifter, whose artefacts split notes in two and moved their edges by up to 200 ms. It now reads the item's audio as recorded and adds the item's pitch shift back to every pitch it finds, so the notes, their pitches and the Vocal Range are those you hear. Find Range and Key reads such items the same way. Items analysed with an older version keep their extra notes until analysed again.
+
 - **Fancy Pitch Correct v2.42.6 (`Pitch/Fancy_Pitch Correct.lua`)**: the pitch line of a long item draws correctly. On an item of several minutes, partway through an analysis, the line used to turn into white spikes over its start and the ruler, note names and the dimming behind the Analysis card disappeared until it finished. The line is now drawn in pieces short enough for ReaImGui, joined end to end, so it looks the same as before on short items.
 
 - **Fancy Pitch Correct v2.42.5 (`Pitch/Fancy_Pitch Correct.lua`)**: no freeze at the end of a long analysis. The steps after the audio is read (choosing each moment's pitch, splitting the notes, preparing the saved data) now run a few milliseconds at a time, so the window keeps answering until the notes appear. A 10-minute item used to hold the window for about 0.75 s there. Short items finish as before, and the notes found are the same. Cancel during those steps still writes nothing.

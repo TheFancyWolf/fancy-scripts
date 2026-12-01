@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.6
+-- @version 2.42.7
 -- @changelog
---   Fixed: on a long item the pitch line no longer turns into spikes partway through an analysis, and the ruler, note names and dimming behind the Analysis card stay drawn.
+--   Fixed: an item with its own pitch shift (Item Properties > Pitch adjust) is analysed into the right notes, with the right edges, instead of being split into extra notes.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -2446,7 +2446,7 @@ K.pre_step = function()
       -- ("Set media items offline when application is not active") although the accessor still reads the audio. The
       -- accessor's reads decide (a take that gives no accessor, or no audio at all, is skipped below)
       K.pre_note_external(pre)
-      pre.accessor = K.open_accessor(entry.take)
+      pre.accessor, pre.pitch_ratio = K.open_accessor(entry.take)
       pre.t, pre.reads, pre.got = 0, 0, 0
       -- No audio to read: counted, and not listed as heard (tried again next time)
       if not pre.accessor then
@@ -2460,7 +2460,7 @@ K.pre_step = function()
       pre.reads = pre.reads + 1
       if got and got > 0 then
         pre.got = pre.got + 1
-        local _, freq = yin_process_block(pre.buffer, K.PRE.RATE, params)
+        local _, freq = yin_process_block(pre.buffer, K.PRE.RATE * (pre.pitch_ratio or 1), params)
         if freq then K.pre_tally_add(tr.tally, freq) end
       end
       pre.t = pre.t + K.PRE.STEP_S
@@ -2702,13 +2702,17 @@ local function reset_analysis_model()
   K.reset_view()   -- the canvas shows the whole item again
 end
 
---- An audio accessor that reads the take without its pitch correction. REAPER's take accessor returns the audio with
---- the take's active Pitch envelope applied (seen 2026-11-23: a note quantized by -0.59 st was read 0.59 st low), and
---- it keeps the take state it was made with until AudioAccessorValidateState / AudioAccessorUpdate is called, which
---- this script never does. So the envelope is bypassed, the accessor made and the envelope's chunk put back byte for
---- byte, all in this one call: nothing is heard, no undo point is added, and the envelope is as it was whatever
---- happens to the analysis afterwards. An envelope that is bypassed already or holds no points is left alone.
---- Returns the accessor, or nil when REAPER gave none.
+--- An audio accessor that reads the take without its pitch correction and without its item pitch. REAPER's take
+--- accessor returns the audio with the take's active Pitch envelope applied (seen 2026-11-23: a note quantized by
+--- -0.59 st was read 0.59 st low) and with the take's pitch offset (D_PITCH) applied through REAPER's pitch shifter,
+--- whose smearing split notes and moved their edges (WEB-55, 2026-12-01: an item at +2 st read as 12 notes, two edges
+--- 200 ms off; at 0 st the same audio gives the right 8). It keeps the take state it was made with until
+--- AudioAccessorValidateState / AudioAccessorUpdate is called, which this script never does. So the envelope is
+--- bypassed and the pitch offset set to 0, the accessor made, and both put back (the chunk byte for byte), all in this
+--- one call: no undo point is added, and the take is as it was whatever happens to the analysis afterwards. An
+--- envelope that is bypassed already or holds no points is left alone.
+--- Returns the accessor and the pitch ratio of the offset it was read without (2^(D_PITCH/12), 1 with none): a pitch
+--- read from it times the ratio is the pitch heard. Returns nil when REAPER gave no accessor.
 K.open_accessor = function(take)
   local env = reaper.GetTakeEnvelopeByName(take, "Pitch")
   local chunk = nil
@@ -2716,13 +2720,16 @@ K.open_accessor = function(take)
     local ok, text = reaper.GetEnvelopeStateChunk(env, "", false)
     if ok and text and text:match("ACT%s+1") and text:match("\nPT ") then chunk = text end
   end
+  local offset = tonumber(reaper.GetMediaItemTakeInfo_Value(take, "D_PITCH")) or 0
+  if offset ~= offset or math.abs(offset) == math.huge then offset = 0 end   -- NaN or infinite: read as it is
   if chunk then reaper.SetEnvelopeStateChunk(env, (chunk:gsub("ACT%s+1", "ACT 0", 1)), false) end
+  if offset ~= 0 then reaper.SetMediaItemTakeInfo_Value(take, "D_PITCH", 0) end
   local ok, accessor = pcall(reaper.CreateTakeAudioAccessor, take)
-  if chunk then
-    reaper.SetEnvelopeStateChunk(env, chunk, false)
-    note_own_write()   -- the two chunk writes moved the project's change count: they are this script's own
-  end
-  if ok and accessor then return accessor end
+  if offset ~= 0 then reaper.SetMediaItemTakeInfo_Value(take, "D_PITCH", offset) end
+  if chunk then reaper.SetEnvelopeStateChunk(env, chunk, false) end
+  -- the writes moved the project's change count: they are this script's own
+  if chunk or offset ~= 0 then note_own_write() end
+  if ok and accessor then return accessor, 2 ^ (offset / 12) end
   return nil
 end
 
@@ -3058,7 +3065,7 @@ K.analysis_begin = function(take, item, opts)
   -- Without a rate nothing can be read; analysing anyway would store an analysis with no notes
   if not sample_rate or sample_rate <= 0 then return false, "offline" end
 
-  local accessor = K.open_accessor(take)
+  local accessor, pitch_ratio = K.open_accessor(take)
   if not accessor then return false, "accessor" end
 
   local guid = get_take_guid(take)
@@ -3074,6 +3081,9 @@ K.analysis_begin = function(take, item, opts)
   state.end_time = state.item_len
   state.current_time = 0
   state.sample_rate = sample_rate
+  -- The rate the detector reads the audio at: the accessor gives the take without its pitch offset, so a period read
+  -- at sample_rate * pitch_ratio is the pitch heard, and the Hz range is searched in heard pitch (K.open_accessor)
+  state.detect_rate = sample_rate * pitch_ratio
 
   -- A bad engine value must never crash (negative array size) or hang (a hop of 0 never advances the
   -- analysis time) an analysis: clamp to 64 <= block, 1 <= hop <= block before anything is allocated
@@ -7797,7 +7807,7 @@ local function run_hybrid_segmentation()
   local results = state.results or {}
   -- Before the split, so the notes and their centres are made from the final frames: each voiced frame's period is
   -- chosen across the frames, then any short octave-off stretch that is left is put back
-  K.pitch_track(results, state.sample_rate)
+  K.pitch_track(results, state.detect_rate or state.sample_rate)
   K.octave_fix(results)
   -- Both rewrite frames in place: the pitch range kept for drawing (K.results_range) starts over
   state.draw_cache.range.results = nil
@@ -7918,7 +7928,7 @@ local function process_analysis_step()
     )
 
     if num_read > 0 then
-      local rms, freq, lvl, cands = yin_process_block(state.buffer, state.sample_rate, params)
+      local rms, freq, lvl, cands = yin_process_block(state.buffer, state.detect_rate or state.sample_rate, params)
       table.insert(state.results, K.analysis_frame(state.current_time, params, state.sample_rate, rms, freq, lvl, cands))
     end
 
@@ -11958,6 +11968,7 @@ K.close_target = function()
   state.end_time = nil
   state.item_len = nil
   state.sample_rate = nil
+  state.detect_rate = nil
   K.adopt_new_item_values()
 end
 
