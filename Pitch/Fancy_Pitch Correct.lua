@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.2
+-- @version 2.42.3
 -- @changelog
---   Fixed: corrections land on their notes on items with a play rate other than 1 (the Pitch envelope is written in the take's own time).
+--   Fixed: Cmd-drag on a selected note fine-adjusts it (and every selected note) instead of dropping it from the selection; Cmd-click toggles on release.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -415,7 +415,7 @@ local state = {
   selected_notes = {},  -- set { [note_idx] = true } for multi-select (merge, batch drag, quantize)
   -- Every gesture table also holds view_min / view_max: the pitch range frozen when it began (the vertical scale
   -- must not change under the cursor mid-gesture)
-  drag = nil,           -- { note_idx, zone, shift_mode, start_mouse_y, last_y, pitch_st, acc, orig_values, raw_values, pending_single_select, dirty, view_min, view_max }
+  drag = nil,           -- { note_idx, zone, shift_mode, start_mouse_y, last_y, pitch_st, acc, orig_values, raw_values, pending_single_select, ctrl_note, dirty, view_min, view_max }
   edge_drag = nil,      -- { note_idx, edge, start_mouse_x, original_time, dirty, view_min, view_max }
   marquee = nil,        -- { start_x, start_y, cur_x, cur_y, active, has_shift, init_sel, view_min, view_max }
   -- A pitch point is named by { note_idx, frame } (its knot is looked up by frame: the knot tables are rebuilt)
@@ -9976,6 +9976,7 @@ local function draw_graph(draw_ctx, w, h)
     elseif state.hovered_note then
       -- Note click → update selection and prepare the drag of the zone under the pointer (K.ZONE_CONTROLS)
       local pending_single_select = nil
+      local ctrl_note = nil   -- the note pressed with Ctrl/Cmd
       if has_shift and state.selected_note then
         -- Shift+Click: range select from primary anchor to clicked note
         local lo = math.min(state.selected_note, state.hovered_note)
@@ -9986,8 +9987,9 @@ local function draw_graph(draw_ctx, w, h)
         end
         -- Primary anchor remains unchanged for range expansion
       elseif has_cmd_or_ctrl then
-        -- Cmd/Ctrl+Click: toggle individual note in/out of selection
-        K.toggle_note_selection(state.hovered_note)
+        -- Cmd/Ctrl press: the selection is left as it is (HC2: Cmd-drag = fine). A drag moves the selection plus
+        -- this note and adds it; a release without a drag toggles it in or out (see the release below)
+        ctrl_note = state.hovered_note
       else
         -- Normal click
         if state.selected_notes[state.hovered_note] then
@@ -10012,7 +10014,12 @@ local function draw_graph(draw_ctx, w, h)
       -- raw_values keeps what the note itself stored (false = nothing: it inherited), for Esc.
       local zone_ctl = K.zone_control(state.hovered_zone, state.shift_mode)
       local orig_values, raw_values = {}, {}
-      for idx in pairs(state.selected_notes) do
+      local drag_set = state.selected_notes
+      if ctrl_note and not drag_set[ctrl_note] then
+        drag_set = { [ctrl_note] = true }
+        for idx in pairs(state.selected_notes) do drag_set[idx] = true end
+      end
+      for idx in pairs(drag_set) do
         local n = state.notes[idx]
         if n and n.controls then
           orig_values[idx] = zone_ctl and K.zone_value(zone_ctl, n) or n.controls.center_pitch
@@ -10032,6 +10039,7 @@ local function draw_graph(draw_ctx, w, h)
         orig_values = orig_values,
         raw_values = raw_values,
         pending_single_select = pending_single_select,
+        ctrl_note = ctrl_note,
         dirty = false,
         view_min = min_note,   -- the pitch range stays as it is for the whole gesture
         view_max = max_note
@@ -10110,6 +10118,11 @@ local function draw_graph(draw_ctx, w, h)
     if state.drag.dirty or math.abs(delta_y) > 2 then
       state.drag.dirty = true
       state.drag.pending_single_select = nil -- drag occurred, cancel single-select collapse
+      local cn = state.drag.ctrl_note
+      if cn and not state.selected_notes[cn] then   -- a Ctrl/Cmd drag adds the pressed note to the selection
+        state.selected_notes[cn] = true
+        state.selected_note = cn
+      end
 
       local zone_ctl = K.zone_control(state.drag.zone, state.drag.shift_mode)
       -- HC2: Cmd/Ctrl held (read every frame) = fine adjust. Each frame's pointer movement is scaled and
@@ -10157,6 +10170,9 @@ local function draw_graph(draw_ctx, w, h)
         -- Released without dragging: collapse multi-selection to clicked note
         state.selected_note = state.drag.pending_single_select
         state.selected_notes = { [state.drag.pending_single_select] = true }
+      elseif state.drag.ctrl_note and state.notes[state.drag.ctrl_note] then
+        -- Ctrl/Cmd released without dragging: today's Ctrl/Cmd-click toggles the note in or out
+        K.toggle_note_selection(state.drag.ctrl_note)
       end
       state.drag = nil
       state.shift_mode = false

@@ -24,7 +24,8 @@ Needs a free hour on the Mac, unused (it takes the mouse and keyboard).
 |---|---|---|---|---|---|
 | 1 | Canvas | reset | click note 3 centre | `selected == [3]` | `l4-01-select.png` |
 | 2 | Canvas | select 3 | plain drag note 3 up 40 px | note 3 `target` up by whole semitones; `undo` = "Pitch Shift" | `l4-02-drag.png` |
-| 3 | HC2 | select 3 | Cmd-drag note 3 up 40 px | `target` change smaller than case 2's (ratio noted) | `l4-03-fine.png` |
+| 3 | HC2 | select 3 | Cmd-drag note 3 up 40 px | `selected` stays [3]; `target` change smaller than case 2's (ratio noted) | `l4-03-fine.png` |
+| 3b | HC2 | select 1 and 3 | Cmd-drag note 3 up 40 px; then Cmd-click note 3 without a drag | drag: notes 1 and 3 both move by the fine amount, `selected` stays [1,3]; click: `selected` = [1] (WEB-52) | `l4-03b-fine-multi.png` |
 | 4 | HC5 | select 3 | drag, Esc while held (`osascript` key code 53 between `cliclick dd:` and `du:`) | `target` back to before; `undo` unchanged | `l4-04-esc-drag.png` |
 | 5 | Canvas | reset | Shift-click notes 2 and 4; marquee over 5–7 | `selected` = [2,4] then [5,6,7] | `l4-05-multi.png` |
 | 6 | HC3 | select 3 | double-click the Tighten value | note 3 `tighten` = DEFAULTS (0); one undo step | `l4-06-reset.png` |
