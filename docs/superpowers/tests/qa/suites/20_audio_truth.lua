@@ -310,9 +310,16 @@ return function(QA)
         local hits, total, off, below = 0, 0, {}, 0
         -- MIDI notes under the floor are not compared: the detector cannot hear them (known limit). On the user's
         -- F Major items this also leaves out a second set of low notes (MIDI 36 to 40) that the render does not
-        -- play: the heard pitch was 24 to 40 semitones above them, a different offset per note (run l2-a)
+        -- play: the heard pitch was 24 to 40 semitones above them, a different offset per note (run l2-a). An item
+        -- read for low notes (read_rate stored) hears down to its range's bottom, so its low notes are compared too:
+        -- until 2026-12-02 they were not, and D2 / F2 missed on Low Vocal Melody 1 went unseen
+        local floor_midi = FLOOR_MIDI
+        if data.read_rate and data.analysis and tonumber(data.analysis.min_freq) then
+          floor_midi = P.hz_to_midi(data.analysis.min_freq)
+        end
+        t.note("midi_floor", string.format("%.1f", floor_midi))
         for _, mn in ipairs(midi_notes(e.midi, e.item)) do
-          if mn.pitch < FLOOR_MIDI then below = below + 1   -- under the 93.8 Hz floor: a known limit
+          if mn.pitch < floor_midi then below = below + 1   -- under the floor: a known limit
           elseif mn.t1 - mn.t0 >= 0.2 then
             total = total + 1
             local d = mn.t1 - mn.t0
@@ -384,4 +391,139 @@ return function(QA)
       if checked == 0 then t.skip("nothing measurable on " .. e.name .. ": no detected note (its notes are under the 93.8 Hz floor)") end
     end)
   end
+
+  -- A low voice under Auto has its unheard blocks read again at a lower rate (K.low_reread): its note under the 93.8 Hz
+  -- floor is found. Those blocks are read twice, so an item sung almost all under the floor takes up to about twice
+  -- as long. Timed against K.read_rate held at the item's rate (nothing read again), alternating, twice each.
+  H.case(SUITE, "low_voice_read_rate", function(t)
+    t.timeout(600)
+    Q.reopen(t)
+    local e
+    for _, it in ipairs(Q.user_items()) do if it.track == "Low Vocal Sustain" then e = it end end
+    if not e then t.skip("no item on a track named Low Vocal Sustain") end
+    local name = e.name
+    local real_read_rate = K.read_rate
+    local times = { low = {}, std = {} }
+    local low_data
+    local ok, err = pcall(function()
+      for _, mode in ipairs({ "low", "std", "low", "std" }) do
+        K.read_rate = mode == "low" and real_read_rate or function(rate) return rate, false end
+        local t0 = reaper.time_precise()
+        local take = A.analyze(t, name, nil, { timeout_s = 300 })
+        times[mode][#times[mode] + 1] = reaper.time_precise() - t0
+        local data = P.take_data(take)
+        if mode == "low" then low_data = data end
+        t.note(mode .. "_notes_" .. #times[mode], data and #data.notes or "no data")
+      end
+    end)
+    K.read_rate = real_read_rate
+    if not ok then error(err, 0) end
+    local function mean(l) local s = 0 for _, v in ipairs(l) do s = s + v end return s / #l end
+    local low_s, std_s = mean(times.low), mean(times.std)
+    t.note("low_seconds", string.format("%.2f", low_s))
+    t.note("std_seconds", string.format("%.2f", std_s))
+    t.note("ratio", string.format("%.3f", low_s / std_s))
+    t.ok(low_data and low_data.read_rate and low_data.read_rate < low_data.sample_rate,
+      "the Auto analysis read at a lower rate than the item's")
+    t.note("read_rate", low_data and tostring(low_data.read_rate))
+    local notes = low_data and low_data.notes or {}
+    t.ok(#notes > 0, "the low note is found")
+    if e.midi and #notes > 0 then
+      local mn = midi_notes(e.midi, e.item)
+      local want = mn[1] and mn[1].pitch
+      local list = {}
+      for i, n in ipairs(notes) do list[i] = string.format("%.2f", n.avg_note) end
+      t.note("notes", table.concat(list, " "))
+      t.note("midi", tostring(want))
+      if want then
+        local best = math.huge
+        for _, n in ipairs(notes) do best = math.min(best, math.abs(P.cents(n.avg_note, want))) end
+        t.ok(best <= 50, string.format("a note within 50 cents of the MIDI note %d (closest %.0f c)", want, best))
+      end
+    end
+    t.ok(low_s / std_s <= 2.5, "reading the unheard blocks again takes at most 2.5 times as long")
+  end)
+
+  -- Singing outside a fixed range (docs/design/pitch-correct-out-of-range.md): the analysis finds it, the card says
+  -- so, and Analyze With Wider Range reads it right in one named undo step. A clean analysis never listens again.
+  local GENERIC = { min_freq = 65, max_freq = 1000, threshold = 0.15, block_size = 1024, hop_size = 512,
+    auto_range = false }
+  local TENOR = { min_freq = 130, max_freq = 500, threshold = 0.15, block_size = 1024, hop_size = 512,
+    auto_range = false }
+
+  --- Analyse `name` with `values`, then with Analyze With Wider Range; returns both models and the seconds each took.
+  local function wider_round(t, name, values)
+    local t0 = reaper.time_precise()
+    local take = A.analyze(t, name, values, { timeout_s = 300, keep_card = true })
+    local first_s = reaper.time_precise() - t0
+    local first = P.take_data(take)
+    t.ok(first and first.out_of_range, "the analysis found singing outside " .. K.range_name(values))
+    t.note("finding", first and first.out_of_range and JSON.encode(first.out_of_range) or "none")
+    local card = K.card
+    t.ok(card and card.oor_lines and #card.oor_lines > 0, "the done card says so")
+    t.note("card_lines", card and card.oor_lines and table.concat(card.oor_lines, " | ") or "none")
+    t.ok(card and card.oor_values ~= nil, "the card offers Analyze With Wider Range")
+    local wider_values = card and card.oor_values
+    A.close_card(t)
+    t.note("wider_range", wider_values and K.range_name(wider_values) or "none")
+    local t1 = reaper.time_precise()
+    H.main(K.analyze_wider, wider_values)
+    t.wait_frames(1)
+    A.wait_idle(t, 300, "the wider analysis of " .. name)
+    local wider_s = reaper.time_precise() - t1
+    local undo_label = reaper.Undo_CanUndo2(0)
+    t.eq(undo_label, "Analyze Pitch (wider range)", "the wider analysis is one named undo step")
+    t.ok(K.card and K.card.lines and K.card.lines[#K.card.lines] == K.OOR_COPY.done, "the card says it was widened")
+    A.close_card(t)
+    t.note("first_seconds", string.format("%.2f", first_s))
+    t.note("wider_seconds", string.format("%.2f", wider_s))
+    return first, P.take_data(take), take
+  end
+
+  H.case(SUITE, "out_of_range_under_the_floor", function(t)
+    t.timeout(600)
+    Q.reopen(t)
+    local e
+    for _, it in ipairs(Q.user_items()) do if it.track == "Low Vocal Sustain" then e = it end end
+    if not e then t.skip("no item on a track named Low Vocal Sustain") end
+    local first, wide = wider_round(t, e.name, GENERIC)
+    t.eq(first.out_of_range and first.out_of_range.lo_floor, true, "the low side is under the floor")
+    t.ok(wide and wide.read_rate and wide.read_rate < wide.sample_rate, "the wider analysis read for low notes")
+    t.eq(K.range_name(wide.analysis), "Generic Vocal", "Generic Vocal keeps its name")
+    local notes = wide and wide.notes or {}
+    local list = {}
+    for i, n in ipairs(notes) do list[i] = string.format("%.2f", n.avg_note) end
+    t.note("notes", table.concat(list, " "))
+    local best = math.huge
+    for _, n in ipairs(notes) do best = math.min(best, math.abs(P.cents(n.avg_note, 41))) end
+    t.ok(best <= 50, string.format("F2 is found (closest %.0f c)", best))
+    t.eq(wide.out_of_range, nil, "nothing is left outside the wider range")
+  end)
+
+  H.case(SUITE, "out_of_range_above_the_top", function(t)
+    t.timeout(600)
+    Q.reopen(t)
+    local first, wide = wider_round(t, "high_C6", GENERIC)
+    t.eq(first.out_of_range and first.out_of_range.hi_st, 84, "C6 is heard above Generic Vocal")
+    t.ok(first.notes[1] and math.abs(P.cents(first.notes[1].avg_note, 72)) <= 50, "first read an octave down (C5)")
+    local name = K.range_name(wide.analysis)
+    t.note("range_name", name)
+    t.ok(name:match("^Custom: ") ~= nil, "the widened range is named Custom with its notes")
+    t.ok(wide.notes[1] and math.abs(P.cents(wide.notes[1].avg_note, P.hz_to_midi(1046.5))) <= DETECT_CENTS,
+      "C6 is read as C6")
+    t.eq(wide.out_of_range, nil, "nothing is left outside the wider range")
+  end)
+
+  H.case(SUITE, "out_of_range_clean_never_listens", function(t)
+    t.timeout(300)
+    Q.reopen(t)
+    for _, name in ipairs({ "steady_A3", "glide_A3_E4", "vibrato_A3" }) do
+      local take = A.analyze(t, name, TENOR)
+      local data = P.take_data(take)
+      t.eq(data and data.out_of_range, nil, name .. ": nothing outside Tenor")
+      t.eq(state.oor_listen, nil, name .. ": the item was not listened to again")
+      t.note(name .. "_signs", state.oor and string.format("loud %d hi %d lo %d run %d/%d", state.oor.loud, state.oor.hi,
+        state.oor.lo, state.oor.max_hi, state.oor.max_lo) or "none")
+    end
+  end)
 end

@@ -1,8 +1,11 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.42.8
+-- @version 2.43.0
 -- @changelog
---   Fixed: an item no longer reads as outdated after some undo steps when its envelope is what its notes write.
+--   Added: singing outside a fixed Vocal Range is noticed after an analysis; the Analysis card says which side and
+--   offers Analyze With Wider Range. Auto reads what it could not hear under 94 Hz again at a lower rate.
+--   Fixed: Vocal Range Auto keeps a held note far from the rest of the track in the range (a C6, an A2), so it is
+--   no longer read an octave down or lost.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -1561,6 +1564,16 @@ K.track_record_valid = function(t)
   for k, v in pairs(t.takes) do
     if type(k) ~= "string" or v ~= true then return nil end
   end
+  -- held (optional): a list of whole MIDI notes 0..127
+  if t.held ~= nil then
+    if type(t.held) ~= "table" then return nil end
+    local count = 0
+    for _ in pairs(t.held) do count = count + 1 end
+    if count ~= #t.held then return nil end
+    for _, midi in ipairs(t.held) do
+      if not whole_in(midi, 0, 127) then return nil end
+    end
+  end
   if (t.lo_st == nil) ~= (t.hi_st == nil) then return nil end
   if t.lo_st ~= nil and (not whole_in(t.lo_st, 0, 127) or not whole_in(t.hi_st, 0, 127) or t.lo_st > t.hi_st) then
     return nil
@@ -1651,6 +1664,7 @@ K.track_record_tally = function(record)
       tally.n = tally.n + v
     end
   end
+  for _, midi in ipairs(record.held or {}) do tally.held[midi] = true end
   return tally
 end
 
@@ -1668,6 +1682,11 @@ K.track_record_build = function(tally, takes, prev)
     rec.skipped = prev.skipped or 0
   end
   for midi, c in pairs(merged.st) do rec.st[tostring(midi)] = c end
+  -- held: the held notes, a sorted list (absent when none)
+  local held = {}
+  for midi in pairs(merged.held) do held[#held + 1] = midi end
+  table.sort(held)
+  if #held > 0 then rec.held = held end
   rec.lo_st, rec.hi_st = K.pre_range(merged)
   if prev and prev.key_idx ~= nil then
     rec.key_idx, rec.scale_idx, rec.scale_user = prev.key_idx, prev.scale_idx, prev.scale_user
@@ -2093,7 +2112,20 @@ local function yin_process_block(samples, sample_rate, params)
     end
   end
   if #dips == 0 or d_min > params.threshold * 2 then   -- no dip deep enough: no pitch
-    return rms, nil, K.short_level(s, b_size, sample_rate), nil
+    -- Out-of-range sign "lo" (K.OOR): a loud block whose match still improves at the longest period searched holds
+    -- a period longer than the range (or the block) lets the detector see
+    local sign = nil
+    local O = K.OOR
+    if rms >= O.RMS_GATE and max_tau >= 4 then
+      local v = cmndf[max_tau]
+      if v < O.LO_D and v < cmndf[max_tau - 1] then
+        sign = "lo"
+        for tau = math.max(2, math.floor(max_tau * O.LO_TAIL)), max_tau - 1 do
+          if cmndf[tau] < v then sign = nil break end
+        end
+      end
+    end
+    return rms, nil, K.short_level(s, b_size, sample_rate), nil, sign
   end
   if #dips > T.MAX_CANDS then
     -- Keep the MAX_CANDS readings that cost least within the block (K.cand_cost), not the deepest: a steady note has a
@@ -2120,9 +2152,21 @@ local function yin_process_block(samples, sample_rate, params)
     cands[q] = { tau = better_tau, d = s1 }
   end
 
-  local freq = sample_rate / K.cand_best(cands).tau
+  local best = K.cand_best(cands)
+  local freq = sample_rate / best.tau
+  -- Out-of-range sign "hi" (K.OOR): a dip at a period shorter than the range's top allows that matches at least as
+  -- well as the reading means the note sits above the range (the reading is then an octave or more too low). The
+  -- difference function was worked out from lag 0, so this only reads values already there
+  local sign = nil
+  for tau = math.max(2, math.floor(sample_rate / K.OOR.HI_MAX_HZ)), math.max(min_tau, 2) - 1 do
+    local v = cmndf[tau]
+    if v < params.threshold and v <= best.d and v < cmndf[tau - 1] and v <= cmndf[tau + 1] then
+      sign = "hi"
+      break
+    end
+  end
   -- The short level spans two periods of the pitch found (10 ms at least): it does not swing within a period
-  return rms, freq, K.short_level(s, b_size, sample_rate, K.level_window_s(freq)), cands
+  return rms, freq, K.short_level(s, b_size, sample_rate, K.level_window_s(freq)), cands, sign
 end
 
 --- Where in its block a frame's reading belongs, in seconds from the block's start: the middle.
@@ -2134,6 +2178,190 @@ end
 --- a block that runs past the item's end gave a pitch of its own (the hop's period).
 K.block_fits = function(start_s, params, sample_rate, end_s)
   return start_s + params.block_size / sample_rate <= end_s
+end
+
+--- Low voices (docs/design/pitch-correct-out-of-range.md). The detector hears periods up to half its block, so at the
+--- item's rate nothing under rate / (block / 2) is heard (93.8 Hz at block 1024, 48 kHz). Read at a lower rate the
+--- same block holds a longer period. The item is read at its own rate as always; only a loud block that heard nothing
+--- (K.low_reread_wanted) is read again at the lower rate, looking only for pitches up to REREAD_TOP times the floor.
+--- (Reading the whole item at the lower rate was as fast, but read short ~740 Hz bursts at the start of low notes on
+--- Low Vocal Melody 1 that the item's rate does not voice, 2026-12-02: the user chose this.)
+--- MIN_PERIOD = the fewest samples a period at the range's top may have (at 10.5 the detector read C6 an octave
+--- down, at 21 right, 2026-12-01).
+K.LOW = { MIN_PERIOD = 20, REREAD_TOP = 1.12 }
+
+--- True when a block read at the item's rate (`rms`, `freq` from yin_process_block) is read again at `low_rate`
+--- (state.low_rate, nil when the item is not read for low notes): every loud block that heard nothing. Not only
+--- those with the "lo" sign: on Low Vocal Melody 1 the sign held on 19 of its 214 loud unheard blocks (a dip near the
+--- floor or at an overtone stops it) and D2 and F2 were missed (2026-12-02). Items not read for low notes pay nothing.
+K.low_reread_wanted = function(low_rate, rms, freq)
+  return low_rate ~= nil and freq == nil and type(rms) == "number" and rms >= K.OOR.RMS_GATE
+end
+
+--- Read the block of the frame that starts at `start_s` again at state.low_rate (centred on the same middle) and
+--- look only under the floor (K.LOW). Returns freq, lvl, cands (their periods in the item's detect rate, so
+--- K.pitch_track reads them as any frame's), or nil when nothing is heard or the block does not fit the item.
+K.low_reread = function(start_s, params)
+  local low = state.low_rate
+  if not low then return nil end
+  local block = params.block_size
+  local ratio = state.pitch_ratio or 1
+  local std_detect = state.detect_rate or state.sample_rate
+  local start = start_s + (block / state.sample_rate - block / low) / 2
+  if start < 0 or not K.block_fits(start, params, low, state.end_time) then return nil end
+  state.low_buffer = state.low_buffer or reaper.new_array(block)
+  local got = reaper.GetAudioAccessorSamples(state.accessor, low, state.num_channels, start, block, state.low_buffer)
+  if not (got and got > 0) then return nil end
+  local top = K.floor_hz(std_detect, block) * K.LOW.REREAD_TOP
+  if top <= params.min_freq then return nil end
+  local lp = { block_size = block, min_freq = params.min_freq, max_freq = top, threshold = params.threshold }
+  local _, freq, lvl, cands = yin_process_block(state.low_buffer, low * ratio, lp)
+  if not freq then return nil end
+  local scale = std_detect / (low * ratio)
+  for _, c in ipairs(cands) do c.tau = c.tau * scale end
+  return freq, lvl, cands
+end
+
+--- Singing outside a fixed Vocal Range (docs/design/pitch-correct-out-of-range.md). The detector gives each block a
+--- free sign: "hi" (a better match at a period above the range's top) or "lo" (a loud block with no pitch whose match
+--- still improves at the longest period searched). HI_MAX_HZ = the highest pitch the "hi" sign looks for; LO_D = how
+--- good the last match must be; LO_TAIL = from which share of the longest period on the match must be falling;
+--- RMS_GATE = the level a block needs to count as loud. When either sign holds for RUN blocks in a row or SHARE of the
+--- loud blocks, the item is listened to once (K.PRE's listen, this item alone); only HELD notes it hears outside the
+--- range make a finding.
+K.OOR = { HI_MAX_HZ = 1600, LO_D = 0.5, LO_TAIL = 0.75, RMS_GATE = 0.01, RUN_S = 0.25, SHARE = 0.02 }
+
+--- An empty count of the signs of one analysis.
+K.oor_new = function()
+  return { loud = 0, hi = 0, lo = 0, run_hi = 0, run_lo = 0, max_hi = 0, max_lo = 0 }
+end
+
+--- Count one block (`rms`, `sign` from yin_process_block) in `o`.
+K.oor_add = function(o, rms, sign)
+  if type(rms) == "number" and rms >= K.OOR.RMS_GATE then o.loud = o.loud + 1 end
+  for _, side in ipairs({ "hi", "lo" }) do
+    if sign == side then
+      o[side] = o[side] + 1
+      o["run_" .. side] = o["run_" .. side] + 1
+      if o["run_" .. side] > o["max_" .. side] then o["max_" .. side] = o["run_" .. side] end
+    else
+      o["run_" .. side] = 0
+    end
+  end
+end
+
+--- True when the signs in `o` call for the item to be listened to: either side held for K.OOR.RUN_S (`hop_s` apart)
+--- or seen on K.OOR.SHARE of the loud blocks.
+K.oor_fired = function(o, hop_s)
+  if not o then return false end
+  local run = math.max(1, math.ceil(K.OOR.RUN_S / math.max(hop_s or 0, 1e-6)))
+  for _, side in ipairs({ "hi", "lo" }) do
+    if o["max_" .. side] >= run then return true end
+    if o.loud > 0 and o[side] / o.loud >= K.OOR.SHARE then return true end
+  end
+  return false
+end
+
+--- The pitch (Hz) of MIDI note `st`.
+K.st_hz = function(st) return 440 * 2 ^ ((st - 69) / 12) end
+
+--- What the item's listen heard outside the range `params` (min_freq, max_freq) read with a floor of `floor_hz`: from
+--- the held notes of `tally` (K.pre_run_add). nil when no held note lies outside. Otherwise { lo_st (the lowest held
+--- note under the range), lo_floor (true: that note is under the floor too), hi_st (the highest held note above it),
+--- held_lo, held_hi (the lowest and highest held notes of all) }; a side with nothing outside has no field.
+K.oor_finding = function(tally, params, floor_hz)
+  local bottom = math.max(params.min_freq, floor_hz or 0)
+  local f, any = {}, false
+  for midi in pairs(tally and tally.held or {}) do
+    local hz = K.st_hz(midi)
+    if hz < bottom and (not f.lo_st or midi < f.lo_st) then f.lo_st, any = midi, true end
+    if hz > params.max_freq and (not f.hi_st or midi > f.hi_st) then f.hi_st, any = midi, true end
+    if not f.held_lo or midi < f.held_lo then f.held_lo = midi end
+    if not f.held_hi or midi > f.held_hi then f.held_hi = midi end
+  end
+  if not any then return nil end
+  if f.lo_st then f.lo_floor = floor_hz ~= nil and K.st_hz(f.lo_st) < floor_hz or nil end
+  return f
+end
+
+--- A stored finding (`t`) as K.oor_finding gives it, or nil when it is not one.
+K.oor_valid = function(t)
+  if type(t) ~= "table" then return nil end
+  local function note(v) return v == nil or whole_in(v, 0, 127) end
+  if not (note(t.lo_st) and note(t.hi_st) and whole_in(t.held_lo, 0, 127) and whole_in(t.held_hi, 0, 127)) then
+    return nil
+  end
+  if t.lo_st == nil and t.hi_st == nil then return nil end
+  return { lo_st = t.lo_st, hi_st = t.hi_st, lo_floor = (t.lo_floor == true and t.lo_st ~= nil) or nil,
+    held_lo = t.held_lo, held_hi = t.held_hi }
+end
+
+--- The values to analyse an item again with for its `finding`: a copy of `values` (a fixed range) whose range takes
+--- in every held note heard with Auto's margins (K.pre_range_hz) and never shrinks; wide_lo_st / wide_hi_st name the
+--- notes it covers (K.range_name: "Custom: F2 – A5"), read_low asks for the lower read rate (K.read_rate) when a held
+--- note is under the floor.
+K.oor_widen = function(values, finding)
+  local out = {}
+  for k, v in pairs(values or K.analysis_defaults()) do out[k] = v end
+  out.auto_range, out.auto_lo_st, out.auto_hi_st, out.auto_none = false, nil, nil, nil
+  if not finding then return out end
+  local lo = math.min(finding.held_lo, (K.hz_to_st(out.min_freq) or finding.held_lo) + K.PRE.MARGIN_LO_ST)
+  local hi = math.max(finding.held_hi, (K.hz_to_st(out.max_freq) or finding.held_hi) - K.PRE.MARGIN_HI_ST)
+  local lo_hz, hi_hz = K.pre_range_hz(lo, hi)
+  out.min_freq, out.max_freq = math.min(out.min_freq, lo_hz), math.max(out.max_freq, hi_hz)
+  out.wide_lo_st, out.wide_hi_st = lo, hi
+  out.read_low = finding.lo_floor == true or nil
+  return out
+end
+
+--- Start listening to the item being analysed (state.accessor) for its held notes, once its frames are read: the
+--- Auto listen's reading (K.PRE), this item alone. Sets state.oor_listen.
+K.oor_listen_begin = function()
+  state.oor_listen = { accessor = state.accessor, t = 0, pitch_ratio = state.pitch_ratio or 1, run = K.pre_run_new(),
+    tally = K.pre_tally_new(), buffer = reaper.new_array(K.PRE.BLOCK), len = state.item_len or 0 }
+end
+
+--- One slice (K.ANALYSIS_SLICE_S) of the item's listen. Returns true once it is heard to its end.
+K.oor_listen_step = function()
+  local l = state.oor_listen
+  if not l then return true end
+  local params = { block_size = K.PRE.BLOCK, min_freq = K.PRE.MIN_HZ, max_freq = K.PRE.MAX_HZ,
+    threshold = K.PRE.THRESHOLD }
+  local block_s = K.PRE.BLOCK / K.PRE.RATE
+  local slice_start = reaper.time_precise()
+  while l.t + block_s <= l.len do
+    if reaper.time_precise() - slice_start > K.ANALYSIS_SLICE_S then return false end
+    local got = reaper.GetAudioAccessorSamples(l.accessor, K.PRE.RATE, state.num_channels, l.t, K.PRE.BLOCK, l.buffer)
+    local freq = nil
+    if got and got > 0 then
+      freq = select(2, yin_process_block(l.buffer, K.PRE.RATE * l.pitch_ratio, params))
+      if freq and freq >= K.PRE.FINE_FROM_HZ then freq = K.pre_fine(l, freq, block_s) end
+      if freq then K.pre_tally_add(l.tally, freq) end
+    end
+    K.pre_run_add(l.run, l.tally, freq)
+    l.t = l.t + K.PRE.STEP_S
+  end
+  return true
+end
+
+--- The lowest pitch heard reading `block` samples at `detect_rate` (the rate the detector counts periods in).
+K.floor_hz = function(detect_rate, block)
+  return detect_rate / math.floor(block / 2)
+end
+
+--- The rate to read an analysis at: the item's `sample_rate`, or, when `low` is true and the range's bottom
+--- (params.min_freq) is under the floor, the rate at which the block just reaches that bottom, as long as the top
+--- (params.max_freq) keeps K.LOW.MIN_PERIOD samples. `pitch_ratio` (K.open_accessor) turns read rate into heard rate.
+--- Returns the read rate and whether it was lowered.
+K.read_rate = function(sample_rate, params, pitch_ratio, low)
+  pitch_ratio = pitch_ratio or 1
+  if not low then return sample_rate, false end
+  local lo, hi = tonumber(params.min_freq), tonumber(params.max_freq)
+  if not (lo and hi and lo > 0 and hi > lo) then return sample_rate, false end
+  if lo >= K.floor_hz(sample_rate * pitch_ratio, params.block_size) then return sample_rate, false end
+  local rate = math.floor(math.floor(params.block_size / 2) * lo / pitch_ratio)
+  if rate * pitch_ratio < K.LOW.MIN_PERIOD * hi then return sample_rate, false end
+  return math.min(rate, sample_rate), rate < sample_rate
 end
 
 --- The analysis frame of the block that starts at start_s, from what yin_process_block returned for it. Its time is
@@ -2151,30 +2379,68 @@ end
 --- Auto range and key: a tally of the pitches heard (frames per MIDI note) gives a vocal range and a key.
 --- Timed in REAPER 7.86 on 2026-11-25: a track of 101 takes (19 min of audio) was heard in 16.4 s, 0.85 s per
 -- minute of audio (the target was 1.5 s), reading at RATE gave plausible pitches, so STEP_S and BLOCK stay.
-K.PRE = { RATE = 11025, BLOCK = 512, STEP_S = 0.1, MIN_HZ = 65, MAX_HZ = 1000, THRESHOLD = 0.15, MIN_FRAMES = 30,
-  KEY_MIN_FRAMES = 100, TRIM = 0.02, MARGIN_LO_ST = 3, MARGIN_HI_ST = 4, KEY_CLOSE = 0.05, SHARE = 0.25 }
+-- MAX_HZ reaches Soprano's top (1200 Hz) so a C6 is heard as C6 (WEB-57: at 1000 Hz it could only be heard an octave
+-- down). HELD_FRAMES consecutive voiced frames (STEP_S apart, so about a quarter second) within HELD_SPREAD_ST of the
+-- run's first frame make a held note: it is in the range whatever its share of the track (TRIM cuts only the rest).
+-- At RATE a period over about 850 Hz is too few samples: C6 and A5 read an octave down (checked with the detector on
+-- 2026-12-01). A reading of FINE_FROM_HZ or more is read again, FINE_BLOCK samples at FINE_RATE centred on the same
+-- block, between FINE_LO times that reading and MAX_HZ: G4 to C#6 then read right, and only those frames cost more.
+K.PRE = { RATE = 11025, BLOCK = 512, STEP_S = 0.1, MIN_HZ = 65, MAX_HZ = 1200, THRESHOLD = 0.15, MIN_FRAMES = 30,
+  KEY_MIN_FRAMES = 100, TRIM = 0.02, MARGIN_LO_ST = 3, MARGIN_HI_ST = 4, KEY_CLOSE = 0.05, SHARE = 0.25,
+  HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 22050, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75 }
 -- Krumhansl-Kessler key profiles (index 1 = the tonic)
 K.PRE.MAJOR = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 }
 K.PRE.MINOR = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 }
 
---- An empty tally: st[midi_int] = frames heard, n = their total.
-K.pre_tally_new = function() return { st = {}, n = 0 } end
+--- An empty tally: st[midi_int] = frames heard, n = their total, held[midi_int] = true for a held note (K.pre_run_add).
+K.pre_tally_new = function() return { st = {}, n = 0, held = {} } end
+
+--- The nearest MIDI note of `freq_hz`, nil for nil and non-positive.
+K.pre_midi = function(freq_hz)
+  if type(freq_hz) ~= "number" or freq_hz <= 0 then return nil end
+  return math.floor(69 + 12 * math.log(freq_hz / 440.0, 2) + 0.5)
+end
 
 --- Count one frame at `freq_hz` (nil and non-positive are ignored) under its nearest MIDI note.
 K.pre_tally_add = function(tally, freq_hz)
-  if type(freq_hz) ~= "number" or freq_hz <= 0 then return end
-  local midi = math.floor(69 + 12 * math.log(freq_hz / 440.0, 2) + 0.5)
+  local midi = K.pre_midi(freq_hz)
+  if not midi then return end
   tally.st[midi] = (tally.st[midi] or 0) + 1
   tally.n = tally.n + 1
 end
 
---- Add the frames of tally `from` into tally `into`.
+--- A run of frames for K.pre_run_add: a new one at the start of every take.
+K.pre_run_new = function() return { first = nil, bins = {}, len = 0 } end
+
+--- Follow one frame (`freq_hz`, nil when unvoiced) in `run`: a voiced frame within HELD_SPREAD_ST of the run's first
+--- frame lengthens it, any other voiced frame starts a new run, an unvoiced one ends it. Once a run is HELD_FRAMES
+--- long every note in it is held in `tally`.
+K.pre_run_add = function(run, tally, freq_hz)
+  local midi = K.pre_midi(freq_hz)
+  if not midi then
+    run.first, run.bins, run.len = nil, {}, 0
+    return
+  end
+  if run.first and math.abs(midi - run.first) <= K.PRE.HELD_SPREAD_ST then
+    run.len = run.len + 1
+    run.bins[midi] = true
+  else
+    run.first, run.bins, run.len = midi, { [midi] = true }, 1
+  end
+  if run.len >= K.PRE.HELD_FRAMES then
+    for m in pairs(run.bins) do tally.held[m] = true end
+  end
+end
+
+--- Add the frames and held notes of tally `from` into tally `into`.
 K.pre_tally_merge = function(into, from)
   for midi, c in pairs(from.st) do into.st[midi] = (into.st[midi] or 0) + c end
   into.n = into.n + from.n
+  for midi in pairs(from.held or {}) do into.held[midi] = true end
 end
 
---- The range heard: the notes at the TRIM and 1 - TRIM quantiles by frame count, or nil under MIN_FRAMES.
+--- The range heard: the notes at the TRIM and 1 - TRIM quantiles by frame count, widened to take in every held note
+--- (WEB-57: one held note far from the bulk of the track is sung, not noise), or nil under MIN_FRAMES.
 K.pre_range = function(tally)
   if tally.n < K.PRE.MIN_FRAMES then return nil end
   local notes = {}
@@ -2186,6 +2452,10 @@ K.pre_range = function(tally)
     cum = cum + tally.st[midi]
     if not lo and cum >= lo_at then lo = midi end
     if not hi and cum >= hi_at then hi = midi end
+  end
+  for midi in pairs(tally.held or {}) do
+    if midi < lo then lo = midi end
+    if midi > hi then hi = midi end
   end
   return lo, hi
 end
@@ -2406,6 +2676,21 @@ K.pre_next_track = function(pre)
   return false
 end
 
+--- The pitch of a frame read at `freq` (>= K.PRE.FINE_FROM_HZ) at pre.t, read again at K.PRE.FINE_RATE centred on the
+--- same block (`block_s` long) between K.PRE.FINE_LO * freq and MAX_HZ: an octave-down reading of a high note becomes
+--- the note. `freq` when the second read gives nothing.
+K.pre_fine = function(pre, freq, block_s)
+  pre.fine_buffer = pre.fine_buffer or reaper.new_array(K.PRE.FINE_BLOCK)
+  local fine_s = K.PRE.FINE_BLOCK / K.PRE.FINE_RATE
+  local got = reaper.GetAudioAccessorSamples(pre.accessor, K.PRE.FINE_RATE, state.num_channels,
+    pre.t + (block_s - fine_s) / 2, K.PRE.FINE_BLOCK, pre.fine_buffer)
+  if not (got and got > 0) then return freq end
+  local params = { block_size = K.PRE.FINE_BLOCK, min_freq = freq * K.PRE.FINE_LO, max_freq = K.PRE.MAX_HZ,
+    threshold = K.PRE.THRESHOLD }
+  local _, fine = yin_process_block(pre.fine_buffer, K.PRE.FINE_RATE * (pre.pitch_ratio or 1), params)
+  return fine or freq
+end
+
 --- One slice (at most K.ANALYSIS_SLICE_S) of the running pre-analysis. A take is read in take time from 0, one block
 --- of K.PRE.BLOCK samples at K.PRE.RATE every K.PRE.STEP_S while the block lies whole inside the item; a voiced
 --- frame's pitch goes into its track's tally. The project can change between slices (REAPER's own edits go on), so
@@ -2447,7 +2732,7 @@ K.pre_step = function()
       -- accessor's reads decide (a take that gives no accessor, or no audio at all, is skipped below)
       K.pre_note_external(pre)
       pre.accessor, pre.pitch_ratio = K.open_accessor(entry.take)
-      pre.t, pre.reads, pre.got = 0, 0, 0
+      pre.t, pre.reads, pre.got, pre.run = 0, 0, 0, K.pre_run_new()
       -- No audio to read: counted, and not listed as heard (tried again next time)
       if not pre.accessor then
         tr.skipped = tr.skipped + 1
@@ -2461,7 +2746,11 @@ K.pre_step = function()
       if got and got > 0 then
         pre.got = pre.got + 1
         local _, freq = yin_process_block(pre.buffer, K.PRE.RATE * (pre.pitch_ratio or 1), params)
+        if freq and freq >= K.PRE.FINE_FROM_HZ then freq = K.pre_fine(pre, freq, block_s) end
         if freq then K.pre_tally_add(tr.tally, freq) end
+        K.pre_run_add(pre.run, tr.tally, freq)
+      else
+        K.pre_run_add(pre.run, tr.tally, nil)
       end
       pre.t = pre.t + K.PRE.STEP_S
     else
@@ -2765,6 +3054,12 @@ K.analysis_values = function(t)
   local lo, hi = t.auto_lo_st, t.auto_hi_st
   if whole(lo) and whole(hi) and lo <= hi then values.auto_lo_st, values.auto_hi_st = lo, hi end
   values.auto_none = t.auto_none == true
+  -- A range widened to the notes heard (K.oor_widen) keeps the notes it covers and whether it read for low notes
+  local wlo, whi = t.wide_lo_st, t.wide_hi_st
+  if not values.auto_range and whole(wlo) and whole(whi) and wlo <= whi then
+    values.wide_lo_st, values.wide_hi_st = wlo, whi
+  end
+  values.read_low = t.read_low == true or nil
   -- Both Hz values are held to the widest span the Settings allow (Min Freq's low end to Max Freq's high end), and
   -- the low end must be below the high end
   local hz_lo, hz_hi = K.LIMITS.min_freq[1], K.LIMITS.max_freq[2]
@@ -2799,7 +3094,12 @@ K.range_name = function(values)
     if values.auto_none == true then return "Auto: Generic Vocal (nothing found)" end
   end
   local entry = VOCAL_RANGES[K.range_index(values)]
-  return entry and entry.name or K.CUSTOM_PRESET
+  if entry then return entry.name end
+  -- A range widened to the notes heard (K.oor_widen) names them
+  if type(values.wide_lo_st) == "number" and type(values.wide_hi_st) == "number" then
+    return K.CUSTOM_PRESET .. ": " .. K.card_range_text(values.wide_lo_st, values.wide_hi_st)
+  end
+  return K.CUSTOM_PRESET
 end
 
 --- The Vocal Range row's tooltip for `values`: on an item whose range was found, that range in Hz; else the row's
@@ -2836,7 +3136,14 @@ K.range_box_build = function(t)
       end
       return named(values, "Generic Vocal")   -- nothing sung was found: Generic Vocal's Hz were used
     end
-    return named(values, K.range_name(values))
+    -- A range widened to the notes heard (K.oor_widen) says so, and when it was read for low notes (K.read_rate)
+    local name, tip = named(values, K.range_name(values))
+    if type(values.wide_lo_st) == "number" and K.range_index(values) == 0 then
+      tip = string.format("Vocal Range: Custom, widened to the notes heard (%s, %.0f\xE2\x80\x93%.0f Hz)",
+        K.card_range_text(values.wide_lo_st, values.wide_hi_st), values.min_freq, values.max_freq)
+    end
+    if values.read_low == true then tip = tip .. ", read for low notes" end
+    return name, tip
   end
   local values = t.values or K.analysis_defaults()
   if values.auto_range == true then return K.range_name(values), "The range is found from the whole track when you analyze" end
@@ -2954,6 +3261,10 @@ K.form_set = function(form, key, value)
     form.values[k] = v
     form.edited[k] = true
   end
+  -- A range picked or typed is no longer the one widened to the notes heard (K.oor_widen)
+  if key == "range" or key == "min_freq" or key == "max_freq" then
+    form.values.wide_lo_st, form.values.wide_hi_st, form.values.read_low = nil, nil, nil
+  end
 end
 
 --- Put a row back to the Settings' default: row_id "range", "mode", "quality", "block", "hop", "threshold",
@@ -2968,6 +3279,9 @@ K.form_reset_row = function(form, row_id)
   for _, key in ipairs(keys_of[row_id] or {}) do
     form.values[key] = defaults[key]
     form.edited[key] = nil
+  end
+  if row_id == "range" or row_id == "min_freq" or row_id == "max_freq" then
+    form.values.wide_lo_st, form.values.wide_hi_st, form.values.read_low = nil, nil, nil
   end
   if (row_id == "min_freq" or row_id == "max_freq") and K.hz_reset_follows(form.values, defaults) then
     form.edited.auto_range = nil
@@ -3112,6 +3426,31 @@ K.analysis_begin = function(take, item, opts)
     state.analysis_params.auto_none = values.auto_none == true or nil
   end
 
+  -- A low voice gets its unheard blocks read again at a lower rate (K.low_reread): when asked (opts.low, or values
+  -- read_low from Analyze With Wider Range) or when an Auto range's bottom note, which the track's listen heard, is
+  -- under the floor at the item's rate
+  local low = opts.low == true or values.read_low == true
+  if not low and values.auto_range == true and type(values.auto_lo_st) == "number" then
+    low = 440 * 2 ^ ((values.auto_lo_st - 69) / 12) < K.floor_hz(sample_rate * pitch_ratio, block)
+  end
+  -- The item is read at its own rate; low_rate (only when lowered) reads again the blocks that heard nothing under
+  -- the floor (K.low_reread)
+  local low_rate, lowered = K.read_rate(sample_rate, state.analysis_params, pitch_ratio, low)
+  state.read_rate = sample_rate
+  state.low_rate = lowered and low_rate or nil
+  state.low_buffer = nil
+  state.detect_rate = sample_rate * pitch_ratio
+  state.pitch_ratio = pitch_ratio
+  -- Singing outside a fixed range (K.OOR): the blocks' signs are counted as they are read, the item is listened to
+  -- after its frames only when they fired, and what that finds is stored with the analysis
+  state.oor = K.oor_new()
+  state.oor_listen, state.oor_found = nil, nil
+  if low then state.analysis_params.read_low = true end
+  local function whole(n) return type(n) == "number" and n == math.floor(n) and n >= 0 and n <= 127 end
+  if values.auto_range ~= true and whole(values.wide_lo_st) and whole(values.wide_hi_st) then
+    state.analysis_params.wide_lo_st, state.analysis_params.wide_hi_st = values.wide_lo_st, values.wide_hi_st
+  end
+
   state.accessor = accessor
   state.buffer = reaper.new_array(state.analysis_params.block_size)
 
@@ -3185,6 +3524,41 @@ K.CARD_FIT_TIP = "These two keys fit about equally well. Use \xE2\x80\xB9 \xE2\x
   .. "Done keeps the one shown."
 K.CARD_FALLBACK_RANGE = "Generic Vocal"   -- the range used when no singing was found
 K.CARD_NO_NOTES = "No pitched notes found. Try another Vocal Range or Detection Mode."
+-- Singing outside a fixed range (docs/design/pitch-correct-out-of-range.md)
+K.OOR_COPY = {
+  floor = "Some singing is lower than this range can hear (around %s), so it was left out.",
+  below = "Some singing is below %s (around %s): it was read an octave off or left out.",
+  above = "Some singing is above %s (around %s): it was read an octave too low.",
+  batch = "%d %s singing outside their Vocal Range.",
+  button = "Analyze With Wider Range",
+  button_batch = "Analyze %d With Wider Range",
+  tip = "Analyzes this item again with its Vocal Range widened to %s, the notes heard. Very low notes take a "
+    .. "little longer.",
+  tip_batch = "Analyzes the %d items again, each with its Vocal Range widened to the notes heard in it.",
+  done = "Analyzed with a wider range (Undo reverts this).",
+  step = "Checking for notes outside the range\xE2\x80\xA6",
+  undo = "Analyze Pitch (wider range)",
+  undo_batch = "Analyze Pitch (%d %s, wider range)",
+  info = "When some singing is outside a fixed Vocal Range, the Analysis card says so and offers Analyze With Wider "
+    .. "Range.",
+}
+
+--- The lines that say what a `finding` (K.oor_finding) means for the range named `range_name`: one per side.
+K.oor_lines = function(finding, range_name)
+  local out = {}
+  if not finding then return out end
+  if finding.hi_st then
+    out[#out + 1] = string.format(K.OOR_COPY.above, range_name, midi_to_name(finding.hi_st))
+  end
+  if finding.lo_st then
+    if finding.lo_floor then
+      out[#out + 1] = string.format(K.OOR_COPY.floor, midi_to_name(finding.lo_st))
+    else
+      out[#out + 1] = string.format(K.OOR_COPY.below, range_name, midi_to_name(finding.lo_st))
+    end
+  end
+  return out
+end
 K.CARD_AGAIN_TIP = "Find Range and Key Again (in the \xE2\x80\xA6 menu) listens to the track afresh."
 K.CARD_AGAIN_KEEP = "This item and items not analyzed yet take the key found. Other analyzed items keep theirs."   -- the again card's last \xE2\x93\x98 line
 
@@ -3210,6 +3584,7 @@ end
 K.card_step = function(phase, track_name)
   if phase == "listen" then return string.format("Listening to track \"%s\"\xE2\x80\xA6", track_name or "") end
   if phase == "notes" then return "Finding notes\xE2\x80\xA6" end
+  if phase == "check" then return K.OOR_COPY.step end
   return nil
 end
 
@@ -3287,7 +3662,7 @@ end
 
 --- The done card's warning lines (ST7: a fallback is said in the card, not only in a tooltip): no singing found, no
 --- key told, no pitched notes. range / key as K.card_info_lines; notes = the count (nil: the card counts none).
-K.card_warnings = function(range, key, notes)
+K.card_warnings = function(range, key, notes, oor_lines)
   local out = {}
   range, key = range or {}, key or {}
   if range.source == "none" then
@@ -3297,7 +3672,12 @@ K.card_warnings = function(range, key, notes)
   if key.source == "none" then
     out[#out + 1] = string.format("Not enough singing to tell the key: kept %s.", key.text or "")
   end
-  if notes == 0 then out[#out + 1] = K.CARD_NO_NOTES end
+  -- Singing outside the range says what happened instead of the bare no-notes line
+  if oor_lines and #oor_lines > 0 then
+    for _, line in ipairs(oor_lines) do out[#out + 1] = line end
+  elseif notes == 0 then
+    out[#out + 1] = K.CARD_NO_NOTES
+  end
   return out
 end
 
@@ -3337,7 +3717,11 @@ K.card_lines = function(info)
   if (info.skipped or 0) > 0 then
     out[#out + 1] = string.format(K.SKIPPED_FMT, info.skipped, math.max(info.total or 0, info.skipped), info.track or "")
   end
-  if info.reanalyzed then out[#out + 1] = K.REANALYZED_DEFAULTS_TEXT end
+  if info.wider then
+    out[#out + 1] = K.OOR_COPY.done
+  elseif info.reanalyzed then
+    out[#out + 1] = K.REANALYZED_DEFAULTS_TEXT
+  end
   return out
 end
 
@@ -3539,7 +3923,8 @@ K.card_update = function()
   c.phase = phase
   c.progress = K.analysis_progress()
   c.title = K.card_title(c.kind, phase, c.kind == "batch" and (entry and entry.name) or c.name, index, c.n)
-  c.step = K.card_step(phase, state.pre and state.pre.track_name)
+  local listening = state.oor_listen and not state.oor_listen.done and not state.finish
+  c.step = K.card_step(listening and "check" or phase, state.pre and state.pre.track_name)
   local built = phase .. ":" .. index .. ":" .. tostring(state.pre and state.pre.qi or 0)
   if c.built == built then return end
   c.built = built
@@ -3582,8 +3967,14 @@ K.card_done = function(result)
     c.rows = K.card_batch_rows(c, result.written)
     c.stats = K.card_batch_stats(c, result.written)
     -- The summary only when it says more than the stats: items without notes, or items that failed
-    local more = (result.failed or 0) > 0 or (result.empty or 0) > 0
-    c.lines = K.card_lines({ summary = more and { result.summary } or nil })
+    local oor = result.oor_entries or {}
+    local more = (result.failed or 0) > 0 or (result.empty or 0) > 0 or #oor > 0
+    local summary = more and { result.summary } or nil
+    if #oor > 0 then
+      summary[#summary + 1] = string.format(K.OOR_COPY.batch, #oor, #oor == 1 and "has" or "have")
+    end
+    c.lines = K.card_lines({ summary = summary })
+    c.oor_entries = #oor > 0 and oor or nil
     c.step = nil
   elseif c.kind == "again" then
     c.rows = K.card_again_rows(result)
@@ -3595,7 +3986,15 @@ K.card_done = function(result)
     c.rows = K.card_single_rows(c, "done", result)
     local run, rec = result.run, result.run and result.run.rec
     c.lines = K.card_lines({ skipped = (run and run.fresh and rec) and rec.skipped or 0, total = run and run.total,
-      track = c.track_name, reanalyzed = result.reanalyzed })
+      track = c.track_name, reanalyzed = result.reanalyzed, wider = result.wider })
+    -- Singing outside the range: its lines, and what Analyze With Wider Range would analyse with
+    local data = result.data
+    c.oor, c.oor_lines, c.oor_values = nil, nil, nil
+    if data and data.out_of_range and data.analysis then
+      c.oor = data.out_of_range
+      c.oor_lines = K.oor_lines(c.oor, K.range_name(data.analysis))
+      c.oor_values = K.oor_widen(data.analysis, c.oor)
+    end
     K.card_add_notes(c)
     c.step = result.data and result.data.name or c.name
     local take = c.guid and resolve_take_by_guid(c.guid, true)
@@ -3637,7 +4036,7 @@ K.card_add_notes = function(c)
   for _, row in ipairs(c.rows) do by[row.label] = row end
   local range, key = by["Vocal Range"] and by["Vocal Range"].info, by["Key"] and by["Key"].info
   c.info = K.card_info_lines(range, key)
-  local warn = K.card_warnings(range, key, by["Notes"] and by["Notes"].count)
+  local warn = K.card_warnings(range, key, by["Notes"] and by["Notes"].count, c.oor_lines)
   for i = #warn, 1, -1 do table.insert(c.lines, 1, warn[i]) end
 end
 
@@ -3768,6 +4167,15 @@ local function start_analysis(values)
     K.card_open("single", { guid = guid, name = name or state.target_take_name, values = used, before = before,
       track_name = track_name })
   end
+end
+
+--- Analyze With Wider Range: analyse the open item again with `values` (K.oor_widen of its finding). Its undo step
+--- and the card's closing line name it (K.wider_guid).
+K.analyze_wider = function(values)
+  if not values or state.is_analyzing or K.batch or state.pre then return end
+  K.wider_guid = state.target_take_guid
+  start_analysis(values)
+  if not state.is_analyzing then K.wider_guid = nil end
 end
 
 -------------------------------------------------------------------------------
@@ -4570,6 +4978,8 @@ K.take_json = function(data)
     end_time = data.end_time,
     item_len = data.item_len,
     sample_rate = data.sample_rate,
+    read_rate = data.read_rate,   -- the lower rate unheard blocks were read again at (K.low_reread), absent otherwise
+    out_of_range = data.out_of_range,   -- singing heard outside a fixed range (K.oor_finding), absent otherwise
     results = data.results,
     notes = {},
     key_idx = data.key_idx or state.key_idx,   -- (every model is seeded first, K.item_seed)
@@ -4705,6 +5115,7 @@ local function load_take_data(take, raw)
     data.scale_user = data.key_idx ~= nil and K.scale_user_valid(data.scale_user) or nil
     K.item_seed(data)
     data.analysis = K.analysis_values(data.analysis)   -- a malformed record counts as not recorded
+    data.out_of_range = K.oor_valid(data.out_of_range)
     data.name = K.live_take_name(take, data.name)   -- the name is REAPER's, not the one saved with the analysis
     return data
   end
@@ -5088,7 +5499,11 @@ K.batch_write = function(done)
     K.track_records_flush(keep)
   end
   -- No item could get its envelope: no "Analyze Pitch (0 items)" step is named for it
-  reaper.Undo_EndBlock(#written > 0 and K.batch_undo_label(#written) or "Analyze Pitch", -1)
+  local label = #written > 0 and K.batch_undo_label(#written) or "Analyze Pitch"
+  if #written > 0 and K.batch_writing_wider then
+    label = string.format(K.OOR_COPY.undo_batch, #written, #written == 1 and "item" or "items")
+  end
+  reaper.Undo_EndBlock(label, -1)
   state.undo_open = false
   K.frame_view_memo.frame = nil   -- the canvas fetches the correction again
   note_own_write()
@@ -5111,7 +5526,9 @@ K.batch_finish = function(cancelled)
   K.batch = nil
   state.progress = 0
 
+  K.batch_writing_wider = batch.wider
   local written = K.batch_write(batch.done)
+  K.batch_writing_wider = nil
   K.auto_drop()   -- written inside the batch's block, or nothing was written: they never wait for another block
   local empty = 0
   for _, entry in ipairs(written) do
@@ -5147,14 +5564,52 @@ K.batch_finish = function(cancelled)
     total = #batch.queue, written = #written, empty = empty, failed = #batch.queue - #written,
     cancelled = cancelled and true or false,
   })
+  -- Items with singing outside their fixed range (K.oor_finding): one line, and the entries Analyze N With Wider
+  -- Range analyses again, each with its own widened values
+  local oor_entries = {}
+  for _, entry in ipairs(written) do
+    local data = entry.data
+    if data and data.out_of_range and data.analysis then
+      oor_entries[#oor_entries + 1] = { guid = entry.guid, values = K.oor_widen(data.analysis, data.out_of_range) }
+    end
+  end
   -- Its Analysis card shows the summary under its track list and waits for OK; a batch that was cancelled or wrote
   -- nothing closes it and says so in the status line
   if cancelled or #written == 0 then
     K.card = nil
     K.status_hold(summary)
   else
-    K.card_done({ summary = summary, written = written, failed = #batch.queue - #written, empty = empty })
+    K.card_done({ summary = summary, written = written, failed = #batch.queue - #written, empty = empty,
+      oor_entries = oor_entries })
   end
+end
+
+--- Analyze N With Wider Range: a batch over `list` ({ guid, values } per item, K.oor_widen), each item analysed
+--- with its own values, written as one "Analyze Pitch (N items, wider range)" step. Items no longer in the project
+--- are left out.
+K.batch_wider = function(list)
+  if K.batch or state.is_analyzing or state.pre then return end
+  local entries = {}
+  for _, e in ipairs(list or {}) do
+    local take = resolve_take_by_guid(e.guid, true)
+    local item = take and K.take_item(take) or nil
+    if take and item then
+      local source = reaper.GetMediaItemTake_Source(take)
+      local data = state.session_takes[e.guid]
+      entries[#entries + 1] = {
+        guid = e.guid, take = take, item = item, name = reaper.GetTakeName(take) or "Item",
+        len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH") or 0,
+        pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION") or 0,
+        track = select(2, reaper.GetTrackName(reaper.GetMediaItemTake_Track(take))) or "",
+        sample_rate = source and reaper.GetMediaSourceSampleRate(source) or 0,
+        has_notes = (data ~= nil and data.notes ~= nil and #data.notes > 0),
+        values = e.values,
+      }
+    end
+  end
+  if #entries == 0 then return end
+  K.batch_start(entries, entries[1].values)
+  if K.batch then K.batch.wider = true end
 end
 
 --- Start the next entry of the running batch that can be analysed; entries that cannot (the item left the project,
@@ -5189,7 +5644,7 @@ K.batch_next = function()
       update_scale_pitch_classes()
       -- Vocal Range Auto: the range found on the item's own track (K.auto_values; a fixed range as it is)
       local track = reaper.GetMediaItemTake_Track(take)
-      local values = K.auto_values(batch.values, track and K.track_record(track) or nil)
+      local values = entry.values or K.auto_values(batch.values, track and K.track_record(track) or nil)
       if K.analysis_begin(take, item, { sample_rate = entry.sample_rate, values = values }) then return end
     end
     batch.failed = batch.failed + 1
@@ -7938,7 +8393,8 @@ local function process_analysis_step()
   local slice_start = reaper.time_precise()
 
   -- Only blocks that lie whole inside the item are read (K.block_fits)
-  while K.block_fits(state.current_time, params, state.sample_rate, state.end_time) do
+  local read_rate = state.read_rate or state.sample_rate
+  while K.block_fits(state.current_time, params, read_rate, state.end_time) do
     if reaper.time_precise() - slice_start > K.ANALYSIS_SLICE_S then
       break
     end
@@ -7946,7 +8402,7 @@ local function process_analysis_step()
     -- Read samples
     local num_read = reaper.GetAudioAccessorSamples(
       state.accessor,
-      state.sample_rate,
+      read_rate,
       state.num_channels,
       state.current_time,
       params.block_size,
@@ -7954,15 +8410,33 @@ local function process_analysis_step()
     )
 
     if num_read > 0 then
-      local rms, freq, lvl, cands = yin_process_block(state.buffer, state.detect_rate or state.sample_rate, params)
-      table.insert(state.results, K.analysis_frame(state.current_time, params, state.sample_rate, rms, freq, lvl, cands))
+      local rms, freq, lvl, cands, sign = yin_process_block(state.buffer, state.detect_rate or state.sample_rate, params)
+      -- A loud block that heard nothing: read again for low notes when asked (K.low_reread_wanted); one heard there
+      -- is no longer out of range
+      if K.low_reread_wanted(state.low_rate, rms, freq) then
+        local f2, l2, c2 = K.low_reread(state.current_time, params)
+        if f2 then freq, lvl, cands, sign = f2, l2, c2, nil end
+      end
+      if state.oor then K.oor_add(state.oor, rms, sign) end
+      table.insert(state.results, K.analysis_frame(state.current_time, params, read_rate, rms, freq, lvl, cands))
     end
 
     -- Advance time by hop size
     state.current_time = state.current_time + (params.hop_size / state.sample_rate)
   end
 
-  if not K.block_fits(state.current_time, params, state.sample_rate, state.end_time) then
+  if not K.block_fits(state.current_time, params, read_rate, state.end_time) then
+    -- A fixed range whose blocks gave out-of-range signs: the item is listened to first, a slice per frame (its reads
+    -- take a reaper.array, so they cannot run inside the finish coroutine)
+    if not state.finish and state.oor and params.auto_range ~= true then
+      if not state.oor_listen and K.oor_fired(state.oor, params.hop_size / state.sample_rate) then K.oor_listen_begin() end
+      if state.oor_listen and not state.oor_listen.done then
+        if not K.oor_listen_step() then return end
+        state.oor_listen.done = true
+        state.oor_found = K.oor_finding(state.oor_listen.tally, params,
+          K.floor_hz(state.detect_rate or state.sample_rate, params.block_size))
+      end
+    end
     -- The end of the analysis runs a slice per frame (K.finish_begin); the model is stored and written once it is done
     -- (a short item finishes in this same frame, as before)
     if not state.finish then K.finish_begin(params) end
@@ -7998,6 +8472,8 @@ finish_analysis = function(params)
         end_time = state.end_time,
         item_len = state.item_len,
         sample_rate = state.sample_rate,
+        read_rate = state.low_rate,   -- the lower rate unheard blocks were read again at (K.low_reread), nil: none
+        out_of_range = state.oor_found,   -- held singing heard outside a fixed range (K.oor_finding), nil: none
         results = state.results,
         notes = state.notes,
         key_idx = state.key_idx,
@@ -8027,7 +8503,7 @@ finish_analysis = function(params)
         -- A batch holds the model and writes every item in one undo block when it ends; this starts its next item.
         -- An item long enough to be read that gave no frame at all was not read (its media went away): it is not
         -- stored as "no pitched notes" over what the item had
-        if #take_data.results == 0 and K.block_fits(0, params, state.sample_rate, state.end_time) then
+        if #take_data.results == 0 and K.block_fits(0, params, (state.read_rate or state.sample_rate), state.end_time) then
           K.batch_item_failed(nil)
         else
           K.batch_item_done(take_data)
@@ -8058,11 +8534,13 @@ finish_analysis = function(params)
       local run = K.auto_run
       if run and run.guid ~= state.target_take_guid then run = nil end
       if resolve_take_by_guid(state.target_take_guid, true) then
-        if apply_envelope_to_take("Analyze Pitch", true, (run ~= nil) or picked_track, nil, true) then
+        local label = K.wider_guid == state.target_take_guid and K.OOR_COPY.undo or "Analyze Pitch"
+        if apply_envelope_to_take(label, true, (run ~= nil) or picked_track, nil, true) then
           -- What was found and used shows in the Analysis card, which stays open until the user closes it; an item
           -- whose values went back to the defaults is told so there (K.request_analyze)
           K.card_done({ data = take_data, run = run,
-            reanalyzed = K.reanalyze_status_guid == state.target_take_guid })
+            reanalyzed = K.reanalyze_status_guid == state.target_take_guid,
+            wider = K.wider_guid == state.target_take_guid })
         else
           K.card_close(false)   -- not written: the status line says why
         end
@@ -8071,6 +8549,7 @@ finish_analysis = function(params)
         K.card_close(false)   -- the item went: nothing was stored on it
       end
       K.reanalyze_status_guid = nil
+      K.wider_guid = nil
     elseif not K.batch then
       K.card_close(false)   -- nothing to store the analysis on
     end
@@ -11994,7 +12473,8 @@ K.close_target = function()
   state.end_time = nil
   state.item_len = nil
   state.sample_rate = nil
-  state.detect_rate = nil
+  state.detect_rate, state.read_rate, state.pitch_ratio, state.low_rate, state.low_buffer = nil, nil, nil, nil, nil
+  state.oor, state.oor_listen, state.oor_found = nil, nil, nil
   K.adopt_new_item_values()
 end
 
@@ -12760,6 +13240,7 @@ K.INFO_SECTIONS = {
     { "… (top right)", "More: Analyze, Analyze Selected Items, Find Range and Key Again, Reset, Layers, Note Tone, Settings, Help" },
     { "Analysis modal", "Re-Analyze… opens the analysis settings; Enter analyzes, Esc cancels" },
     { "Analysis card: ‹ › or ← / →", "Switch between two keys that fit; Done keeps the one shown" },
+    { "Analysis card: " .. K.OOR_COPY.button, K.OOR_COPY.info },
     { "× (top right)", "Close the window (Esc when floating)" },
     { "> / <", "Hide / show the Pitched Items panel" },
     { "▾ / ▸ (section header)", "Collapse / expand the section" },
@@ -16625,12 +17106,48 @@ K.card_draw = function()
   block(S.footer_gap)
   local label = running and "Cancel" or "Done"
   local btn_w = K.footer_btn_w(label)
-  Theme.right_align(ctx, btn_w)
+  -- Singing outside the range: Analyze With Wider Range, a plain button left of Done; on its own row above when the
+  -- two do not fit side by side (docs/design/pitch-correct-out-of-range.md)
+  local wider = false
+  local wider_values = not running and c.kind ~= "batch" and c.oor_values or nil
+  local wider_label = nil
+  if not running and c.kind == "batch" and c.oor_entries and #c.oor_entries > 0 then
+    wider_label = string.format(K.OOR_COPY.button_batch, #c.oor_entries)
+  elseif wider_values then
+    wider_label = K.OOR_COPY.button
+  end
+  if wider_label then
+    local wider_w = K.footer_btn_w(wider_label)
+    local gap = S.btn_gap
+    local side_by_side = wider_w + gap + btn_w <= content_w
+    Theme.right_align(ctx, side_by_side and (wider_w + gap + btn_w) or wider_w)
+    if reaper.ImGui_Button(ctx, wider_label .. (c.kind == "batch" and "###card_wider_batch" or "###card_wider"),
+        wider_w, 0) then
+      wider = true
+    end
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+      if c.kind == "batch" then
+        Theme.tooltip(ctx, string.format(K.OOR_COPY.tip_batch, #c.oor_entries))
+      else
+        Theme.tooltip(ctx, string.format(K.OOR_COPY.tip, K.card_range_text(wider_values.wide_lo_st,
+          wider_values.wide_hi_st)))
+      end
+    end
+    if side_by_side then
+      reaper.ImGui_SameLine(ctx, 0, gap)
+    else
+      K.gap(S.line_gap)
+      Theme.right_align(ctx, btn_w)
+    end
+  else
+    Theme.right_align(ctx, btn_w)
+  end
   if running then
     if reaper.ImGui_Button(ctx, "Cancel###card_cancel", btn_w, 0) then cancel = true end
   elseif Theme.toggle_button(ctx, "card_ok", label, true, { w = btn_w }) then
     confirm = true
   end
+  if wider then confirm = true end
   if cancel or close or confirm then reaper.ImGui_CloseCurrentPopup(ctx) end
   reaper.ImGui_EndPopup(ctx)
   if hidden then reaper.ImGui_PopStyleVar(ctx, 1) end
@@ -16639,7 +17156,13 @@ K.card_draw = function()
   if cancel then
     K.card_cancel()
   elseif confirm then
+    local entries = wider and c.kind == "batch" and c.oor_entries or nil
     K.card_close(true)
+    if entries then
+      K.batch_wider(entries)
+    elseif wider then
+      K.analyze_wider(wider_values)
+    end
   elseif close then
     K.card_close(false)
   end
@@ -16926,7 +17449,13 @@ K.form_card_model = function(a)
     m.title = analysed and C.title_again or C.title_single
     m.label = analysed and "Re-Analyze" or "Analyze Item"
     m.tip = C.tip_single
-    if a.no_notes then m.info_lines[1] = C.no_notes end
+    -- Singing outside the range says what happened, and Analyze With Wider Range is offered beside the primary
+    if a.oor_lines and #a.oor_lines > 0 then
+      for i, line in ipairs(a.oor_lines) do m.info_lines[i] = line end
+      m.wider_values = a.oor_values
+    elseif a.no_notes then
+      m.info_lines[1] = C.no_notes
+    end
     if a.has_notes and m.edited > 0 then
       m.notes = { string.format(C.replaces, m.edited, plural(m.edited, "note", "notes")),
         C.restores }
@@ -17267,9 +17796,15 @@ K.form_card_draw = function(draw_list, rect, menu)
   local has_target = target_take ~= nil
   local has_notes = K.form_card_has_notes()
   local _, no_notes = K.empty_canvas()
+  local open_data = state.target_take_guid and state.session_takes[state.target_take_guid] or nil
+  local oor_lines, oor_values = nil, nil
+  if open_data and open_data.out_of_range and open_data.analysis then
+    oor_lines = K.oor_lines(open_data.out_of_range, K.range_name(open_data.analysis))
+    oor_values = K.oor_widen(open_data.analysis, open_data.out_of_range)
+  end
   local m = K.form_card_model({
     peek = K.form_card_peek(reaper.time_precise()), menu = menu, has_target = has_target,
-    has_notes = has_notes, no_notes = no_notes,
+    has_notes = has_notes, no_notes = no_notes, oor_lines = oor_lines, oor_values = oor_values,
     edited = has_notes and count_modified_notes() or 0, busy = K.form_card_busy(),
   })
   local form, why = K.form_card_form(m, has_target)
@@ -17297,7 +17832,7 @@ K.form_card_draw = function(draw_list, rect, menu)
   local cx, cy = K.card_center(rect, rect, { w = w, h = card_h })
   local x, y = math.floor(cx - w * 0.5), math.floor(cy - card_h * 0.5)
 
-  local go, cancel = false, false
+  local go, cancel, wider_go = false, false, false
   if not hidden and not under_modal and K.form_card_enter_ok(m)
      and not reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
      and not reaper.ImGui_IsAnyItemActive(ctx)
@@ -17396,7 +17931,34 @@ K.form_card_draw = function(draw_list, rect, menu)
     K.gap(S.footer_gap)
     local cancel_w = m.cancel and K.footer_btn_w("Cancel") or 0
     local go_w = K.footer_btn_w(m.label)
-    Theme.right_align(ctx, go_w + (m.cancel and (cancel_w + S.btn_gap) or 0))
+    -- Analyze With Wider Range (singing outside the range) sits left of the primary; on its own row above when the
+    -- footer is too narrow for all of them
+    local wider_vals = (not m.batch) and m.wider_values or nil
+    local wider_w = wider_vals and K.footer_btn_w(K.OOR_COPY.button) or 0
+    local row_w = go_w + (m.cancel and (cancel_w + S.btn_gap) or 0)
+    local avail_w = (reaper.ImGui_GetContentRegionAvail(ctx)) or 0
+    local wider_inline = wider_vals ~= nil and (wider_w + S.btn_gap + row_w <= avail_w)
+    if wider_vals then
+      Theme.right_align(ctx, wider_inline and (wider_w + S.btn_gap + row_w) or wider_w)
+      if m.reason then reaper.ImGui_BeginDisabled(ctx) end
+      if reaper.ImGui_Button(ctx, K.OOR_COPY.button .. "###form_card_wider", wider_w, 0) and not m.reason then
+        wider_go = true
+      end
+      if m.reason then reaper.ImGui_EndDisabled(ctx) end
+      if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()
+          | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+        Theme.tooltip(ctx, m.reason or string.format(K.OOR_COPY.tip,
+          K.card_range_text(wider_vals.wide_lo_st, wider_vals.wide_hi_st)))
+      end
+      if wider_inline then
+        reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
+      else
+        K.gap(S.line_gap)
+        Theme.right_align(ctx, row_w)
+      end
+    else
+      Theme.right_align(ctx, row_w)
+    end
     if m.cancel then
       if reaper.ImGui_Button(ctx, "Cancel###form_card_cancel", cancel_w, 0) then cancel = true end
       reaper.ImGui_SameLine(ctx, 0, S.btn_gap)
@@ -17427,9 +17989,12 @@ K.form_card_draw = function(draw_list, rect, menu)
   if hidden then reaper.ImGui_PopStyleVar(ctx, 1) end
 
   -- The action runs once the card's stacks are balanced
-  if hidden then go = false end
+  if hidden then go, wider_go = false, false end
   if cancel then
     K.form_card_menu = nil
+  elseif wider_go then
+    K.form_card_menu = nil
+    K.analyze_wider(m.wider_values)
   elseif go then
     K.form_card_start(m, form.values)
   end

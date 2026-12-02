@@ -5907,6 +5907,175 @@ test("pre_range_trims_outliers", function()
   eq(lo, 40); eq(hi, 69)
 end)
 
+-- Singing outside a fixed range (docs/design/pitch-correct-out-of-range.md) ----------------------------------------
+test("yin_sign_hi_for_a_note_above_the_range", function()
+  -- C6 under Generic Vocal (top 1000 Hz): read an octave down, and the block says so
+  local _, freq, _, _, sign = S.yin_process_block(block_of(tone(1046.5, 1, 0.5, 0.3)), TSR, YP)
+  near(freq, 523.25, 3, "read an octave down")
+  eq(sign, "hi")
+end)
+
+test("yin_sign_lo_for_a_note_under_the_floor", function()
+  -- F2 (87.3 Hz) at block 1024, 48 kHz: no pitch (the floor is 93.75 Hz), and the block says so
+  local _, freq, _, _, sign = S.yin_process_block(block_of(tone(87.31, 1, 0.5, 0.3)), TSR, YP)
+  eq(freq, nil, "no pitch under the floor")
+  eq(sign, "lo")
+end)
+
+test("yin_no_sign_inside_the_range", function()
+  for _, hz in ipairs({ 110, 220, 440, 880 }) do
+    local _, freq, _, _, sign = S.yin_process_block(block_of(tone(hz, 1, 0.5, 0.3)), TSR, YP)
+    near(freq, hz, hz * 0.01, "freq " .. hz)
+    eq(sign, nil, "no sign at " .. hz)
+  end
+  local _, _, _, _, quiet = S.yin_process_block(block_of(function() return 0 end), TSR, YP)
+  eq(quiet, nil, "silence gives no sign")
+end)
+
+test("oor_fired_needs_a_run_or_a_share", function()
+  local K = S.K
+  local hop_s = 512 / 48000
+  local o = K.oor_new()
+  for _ = 1, 1000 do K.oor_add(o, 0.1, nil) end
+  for _ = 1, 3 do K.oor_add(o, 0.1, "hi") end   -- 3 blocks: under a quarter second, under 2 %
+  eq(K.oor_fired(o, hop_s), false, "a few stray blocks do not fire")
+  for _ = 1, 30 do K.oor_add(o, 0.1, "lo") end   -- 30 blocks in a row = 0.32 s
+  eq(K.oor_fired(o, hop_s), true, "a quarter second in a row fires")
+  local q = K.oor_new()
+  for i = 1, 1000 do K.oor_add(q, 0.1, (i % 40 == 0) and "hi" or nil) end   -- 2.5 % scattered
+  eq(K.oor_fired(q, hop_s), true, "a share of the loud blocks fires")
+  eq(K.oor_fired(nil, hop_s), false)
+end)
+
+test("oor_finding_sides_and_floor", function()
+  local K = S.K
+  local tally = K.pre_tally_new()
+  for _, m in ipairs({ 41, 50, 60, 84 }) do tally.held[m] = true end   -- F2, D3, C4, C6
+  local f = K.oor_finding(tally, { min_freq = 80, max_freq = 350 }, 93.75)   -- Bass at block 1024, 48 kHz
+  eq(f.lo_st, 41); eq(f.lo_floor, true, "F2 is under the floor"); eq(f.hi_st, 84)
+  eq(f.held_lo, 41); eq(f.held_hi, 84)
+  local g = K.oor_finding(tally, { min_freq = 130, max_freq = 1200 }, 46.9)   -- under the range, above the floor
+  eq(g.lo_st, 41, "F2 is below 130 Hz (D3 is not)"); eq(g.lo_floor, nil, "above that floor"); eq(g.hi_st, nil)
+  eq(K.oor_finding(tally, { min_freq = 60, max_freq = 1200 }, 46.9), nil, "everything inside: no finding")
+  local only_stray = K.pre_tally_new()
+  only_stray.st[30] = 50   -- heard, never held
+  eq(K.oor_finding(only_stray, { min_freq = 80, max_freq = 350 }, 93.75), nil, "only held notes count")
+end)
+
+test("oor_widen_and_name", function()
+  local K = S.K
+  local tenor = { min_freq = 130, max_freq = 500, threshold = 0.15, block_size = 1024, hop_size = 512,
+    auto_range = false }
+  local w = K.oor_widen(tenor, { lo_st = 41, lo_floor = true, hi_st = 81, held_lo = 41, held_hi = 81 })
+  eq(w.wide_lo_st, 41); eq(w.wide_hi_st, 81); eq(w.read_low, true)
+  eq(w.min_freq <= 73.5 and w.min_freq >= 72, true, "F2 - 3 semitones")
+  eq(w.max_freq >= 1100 and w.max_freq <= 1120, true, "A5 + 4 semitones")
+  eq(K.range_name(w), "Custom: F2 \xE2\x80\x93 A5")
+  eq(tenor.min_freq, 130, "the values given are not changed")
+  -- Generic Vocal with a note under the floor: the Hz stay, the name stays, it reads for low notes
+  local generic = { min_freq = 65, max_freq = 1000, threshold = 0.15, block_size = 1024, hop_size = 512,
+    auto_range = false }
+  local g = K.oor_widen(generic, { lo_st = 41, lo_floor = true, held_lo = 41, held_hi = 45 })
+  eq(g.min_freq, 65); eq(g.max_freq, 1000); eq(g.read_low, true)
+  eq(K.range_name(g), "Generic Vocal")
+  -- it survives being stored and read back (K.analysis_values)
+  local J = require("json")
+  local back = K.analysis_values(J.decode(J.encode(w)))
+  eq(back.wide_lo_st, 41); eq(back.read_low, true); eq(K.range_name(back), "Custom: F2 \xE2\x80\x93 A5")
+end)
+
+test("oor_valid_and_lines", function()
+  local K = S.K
+  eq(K.oor_valid(nil), nil)
+  eq(K.oor_valid({ held_lo = 41, held_hi = 60 }), nil, "no side outside")
+  eq(K.oor_valid({ lo_st = 200, held_lo = 41, held_hi = 60 }), nil, "not a note")
+  local v = K.oor_valid({ lo_st = 41, lo_floor = true, held_lo = 41, held_hi = 60, junk = 1 })
+  eq(v.lo_st, 41); eq(v.lo_floor, true); eq(v.junk, nil)
+  local lines = K.oor_lines({ lo_st = 41, lo_floor = true, hi_st = 81, held_lo = 41, held_hi = 81 }, "Tenor")
+  eq(#lines, 2)
+  eq(lines[1], "Some singing is above Tenor (around A5): it was read an octave too low.")
+  eq(lines[2], "Some singing is lower than this range can hear (around F2), so it was left out.")
+  local below = K.oor_lines({ lo_st = 50, held_lo = 50, held_hi = 60 }, "Tenor")
+  eq(below[1], "Some singing is below Tenor (around D3): it was read an octave off or left out.")
+  -- the card says it instead of the bare no-notes line
+  local warn = K.card_warnings({}, {}, 0, below)
+  eq(#warn, 1); eq(warn[1], below[1])
+  eq(K.card_warnings({}, {}, 0, nil)[1], K.CARD_NO_NOTES)
+end)
+
+test("form_card_model_offers_wider", function()
+  local K = S.K
+  local m = K.form_card_model({ peek = { n = 1 }, has_target = true, no_notes = true,
+    oor_lines = { "Some singing is lower …" }, oor_values = { wide_lo_st = 41, wide_hi_st = 45 } })
+  eq(m.info_lines[1], "Some singing is lower …"); eq(m.wider_values.wide_lo_st, 41)
+  local plain = K.form_card_model({ peek = { n = 1 }, has_target = true, no_notes = true })
+  eq(plain.info_lines[1], K.FORM_CARD_COPY.no_notes); eq(plain.wider_values, nil)
+end)
+
+test("read_rate_lowers_only_when_asked_and_needed", function()
+  local K = S.K
+  local p = { block_size = 1024, min_freq = 73, max_freq = 110 }
+  eq(K.read_rate(48000, p, 1, false), 48000, "not asked")
+  local r, lowered = K.read_rate(48000, p, 1, true)
+  eq(r, 512 * 73); eq(lowered, true)
+  eq(K.read_rate(48000, { block_size = 1024, min_freq = 100, max_freq = 500 }, 1, true), 48000, "above the floor")
+  eq(K.read_rate(48000, { block_size = 1024, min_freq = 30, max_freq = 2000 }, 1, true), 48000,
+    "a top that would lose samples keeps the item's rate")
+end)
+
+-- Every loud block that heard nothing is read again at the low rate, not only those with the "lo" sign: on Low Vocal
+-- Melody 1 the sign held on 19 of 214 such blocks and D2 / F2 were missed (2026-12-02)
+test("low_reread_wanted_on_every_loud_unheard_block", function()
+  local K = S.K
+  local loud, quiet = K.OOR.RMS_GATE * 2, K.OOR.RMS_GATE / 2
+  eq(K.low_reread_wanted(37376, loud, nil), true, "loud and unheard, whatever its sign")
+  eq(K.low_reread_wanted(nil, loud, nil), false, "not read for low notes")
+  eq(K.low_reread_wanted(37376, loud, 220), false, "heard at the item's rate")
+  eq(K.low_reread_wanted(37376, quiet, nil), false, "too quiet (breath, silence)")
+end)
+
+-- WEB-57: a note held for HELD_FRAMES frames in a row is in the range, however small its share of the track
+local function hz_of(midi) return 440 * 2 ^ ((midi - 69) / 12) end
+
+test("pre_range_keeps_held_notes", function()
+  local K = S.K
+  local t = tally_of({ [50] = 400, [60] = 400, [72] = 400 })
+  local run = K.pre_run_new()
+  for _ = 1, K.PRE.HELD_FRAMES do K.pre_tally_add(t, hz_of(84)); K.pre_run_add(run, t, hz_of(84)) end   -- C6
+  K.pre_run_add(run, t, nil)
+  for _ = 1, K.PRE.HELD_FRAMES do K.pre_tally_add(t, hz_of(45)); K.pre_run_add(run, t, hz_of(45)) end   -- A2
+  local lo, hi = K.pre_range(t)
+  eq(lo, 45, "the held A2 is the bottom"); eq(hi, 84, "the held C6 is the top")
+end)
+
+test("pre_range_short_runs_still_trimmed", function()
+  local K = S.K
+  local t = tally_of({ [50] = 400, [60] = 400, [72] = 400 })
+  local run = K.pre_run_new()
+  -- stray frames: each run is one frame shorter than held, broken by an unvoiced frame or a jump
+  for _ = 1, 5 do
+    for _ = 1, K.PRE.HELD_FRAMES - 1 do K.pre_tally_add(t, hz_of(84)); K.pre_run_add(run, t, hz_of(84)) end
+    K.pre_run_add(run, t, nil)
+    for _ = 1, K.PRE.HELD_FRAMES - 1 do K.pre_tally_add(t, hz_of(30)); K.pre_run_add(run, t, hz_of(30)) end
+    K.pre_run_add(run, t, hz_of(60))
+  end
+  eq(next(t.held) ~= nil, false, "no run reached HELD_FRAMES")
+  local lo, hi = K.pre_range(t)
+  eq(lo, 50); eq(hi, 72)
+end)
+
+test("pre_run_vibrato_is_one_run", function()
+  local K = S.K
+  local t, run = K.pre_tally_new(), K.pre_run_new()
+  for i = 1, K.PRE.HELD_FRAMES do
+    local m = (i % 2 == 0) and 58 or 57   -- a note wobbling across a semitone boundary
+    K.pre_tally_add(t, hz_of(m)); K.pre_run_add(run, t, hz_of(m))
+  end
+  eq(t.held[57], true); eq(t.held[58], true)
+end)
+
+test("pre_scan_hears_c6", function() eq(S.K.PRE.MAX_HZ >= 1046.5, true, "C6 (1046.5 Hz) is under MAX_HZ") end)
+
 test("pre_range_needs_frames", function()
   eq(S.K.pre_range(tally_of({ [60] = 29 })), nil)
 end)
@@ -5986,6 +6155,23 @@ test("track_record_valid_rejects", function()
   bad(function(r) r.alt_scale_idx = nil end, "alt key without alt scale")
   bad(function(r) r.skipped = -1 end, "negative skipped")
   bad(function(r) r.takes = "x" end, "takes not a table")
+end)
+
+test("track_record_keeps_held", function()
+  local K = S.K
+  local t = tally_of({ [50] = 400, [60] = 400, [72] = 400 })
+  t.held[84] = true
+  local rec = K.track_record_build(t, { ["{a}"] = true }, nil)
+  eq(rec.hi_st, 84)
+  local back = K.track_record_valid(JSON.decode(JSON.encode(rec)))
+  eq(type(back), "table"); eq(back.held[1], 84)
+  -- a later scan of another take merges into the record: the held note stays in the range
+  local rec2 = K.track_record_build(tally_of({ [60] = 100 }), { ["{b}"] = true }, back)
+  eq(rec2.hi_st, 84, "held survives a merge")
+  local bad = full_record(); bad.held = { 200 }
+  eq(K.track_record_valid(bad), nil, "held note out of 0..127")
+  bad.held = "x"
+  eq(K.track_record_valid(bad), nil, "held not a list")
 end)
 
 test("track_record_build_keeps_key", function()
