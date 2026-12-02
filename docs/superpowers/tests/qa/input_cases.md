@@ -30,7 +30,7 @@ Needs a free hour on the Mac, unused (it takes the mouse and keyboard).
 | 5 | Canvas | reset | Shift-click notes 2 and 4; marquee over 5–7 | `selected` = [2,4] then [5,6,7] | `l4-05-multi.png` |
 | 6 | HC3 | select 3 | double-click the Tighten value | note 3 `tighten` = DEFAULTS (0); one undo step | `l4-06-reset.png` |
 | 7 | HC3 | select 3 | Cmd-click Tighten, release without drag; type 50, Return | text entry opens; `tighten` = 0.5 | `l4-07-type.png` |
-| 8 | HC2 | select 3 | Cmd+wheel one notch over Tighten | `tighten` changes by the fine step | `l4-08-wheel.png` |
+| 8 | HC2 | select 3 | Cmd+wheel one notch over Tighten | `tighten` unchanged, no undo step (HC2: the wheel never adjusts a value; dropped 2026-12-02, WEB-58) | `l4-08-wheel.png` |
 | 9 | HC3 | select 3 | right-click a value | its context menu opens (region capture) | `l4-09-menu.png` |
 | 10 | HC4 | reset | "…" → Clear All | confirm names the count, Cancel first; Esc cancels; nothing written | `l4-10-confirm.png` |
 | 11 | HC5 | select 3, modal open | Esc ×3 | modal → selection → (floating) window, in that order; docked: window stays | `l4-11-esc.png` |

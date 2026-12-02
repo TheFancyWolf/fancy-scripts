@@ -204,7 +204,7 @@ Implementation notes for the builder (not user-visible):
 | tooltips | Hide-panel button: unchanged (`Hide Pitched Items panel`). Headers: none (the arrow and label say it) |
 | empty / error / confirm | Unchanged empty text. No confirm |
 | status messages | `Widen the window to show Shortcuts` |
-| Help modal additions | `H` → `Show / hide the Shortcuts list` (Selection & Navigation) · `▾ / ▸ (section header)` → `Collapse / expand the section` (Icons) |
+| Help modal additions | `H` → `Show / hide the Shortcuts list` (Selection & Navigation) · `Click a section header` → `Collapse / expand the section` (Icons) |
 | undo labels | None |
 
 `Cmd` reads `Ctrl` on Windows and Linux.

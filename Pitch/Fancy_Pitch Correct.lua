@@ -1,11 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.0
+-- @version 2.43.1
 -- @changelog
---   Added: singing outside a fixed Vocal Range is noticed after an analysis; the Analysis card says which side and
---   offers Analyze With Wider Range. Auto reads what it could not hear under 94 Hz again at a lower rate.
---   Fixed: Vocal Range Auto keeps a held note far from the rest of the track in the range (a C6, an A2), so it is
---   no longer read an octave down or lost.
+--   Fixed: Help > Buttons & Icons reads "Click a section header" for collapsing a section, not "? / ?".
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -13243,7 +13240,7 @@ K.INFO_SECTIONS = {
     { "Analysis card: " .. K.OOR_COPY.button, K.OOR_COPY.info },
     { "× (top right)", "Close the window (Esc when floating)" },
     { "> / <", "Hide / show the Pitched Items panel" },
-    { "▾ / ▸ (section header)", "Collapse / expand the section" },
+    { "Click a section header", "Collapse / expand the section" },
     { "Power icon (item row)", "Pitch envelope on / bypassed" },
     { "× (item row)", "Remove the item from Pitched Items (shows on hover and on the open item)" },
     { "* after a value", "Differs from the default (a note: from its item)" },

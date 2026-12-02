@@ -7942,7 +7942,7 @@ test("help_keycap_parts_keep_long_verbal_keys_whole", function()
   eq(caps_text(K.keycap_parts("Click empty canvas")), "[Click empty canvas]")
   eq(caps_text(K.keycap_parts("Analysis card: ‹ › or ← / →")), "[Analysis card: ‹ › or ← / →]",
     "an alternative of many words: the part stays whole")
-  eq(caps_text(K.keycap_parts("▾ / ▸ (section header)")), "[▾ / ▸ (section header)]")
+  eq(caps_text(K.keycap_parts("Click a section header")), "[Click a section header]")
   eq(caps_text(K.keycap_parts("Shift + Wheel or horizontal scroll")), "[Shift][Wheel or horizontal scroll]",
     "the chord still splits")
   eq(caps_text(K.keycap_parts(K.MOD_LABEL .. " + Click a row")), "[" .. K.MOD_LABEL .. "][Click a row]")
