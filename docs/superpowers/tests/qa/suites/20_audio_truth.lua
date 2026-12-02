@@ -101,15 +101,23 @@ return function(QA)
     Q.reopen(t)
     local hi = A.analyze(t, "high_C6")
     local oj = A.analyze(t, "octave_jump")
-    local hi_notes, oj_notes = P.take_data(hi).notes, P.take_data(oj).notes
+    local d6 = A.analyze(t, "high_D6")
+    local hi_notes, oj_notes, d6_notes = P.take_data(hi).notes, P.take_data(oj).notes, P.take_data(d6).notes
     local an = P.take_data(hi).analysis or {}
     t.note("auto_range_hz", tostring(an.min_freq) .. " to " .. tostring(an.max_freq))
+    t.note("auto_notes", tostring(an.auto_lo_st) .. " to " .. tostring(an.auto_hi_st))
     t.note("high_C6", #hi_notes > 0 and string.format("%.2f", hi_notes[1].avg_note) or "no note")
+    t.note("high_D6", #d6_notes > 0 and string.format("%.2f", d6_notes[1].avg_note) or "no note")
     local list = {}
     for i, n in ipairs(oj_notes) do list[i] = string.format("%.2f", n.avg_note) end
     t.note("octave_jump", table.concat(list, " "))
     t.ok(#hi_notes == 1 and math.abs(P.cents(hi_notes[1].avg_note, P.hz_to_midi(1046.5))) <= DETECT_CENTS,
       "C6 is read as C6 under the Auto range")
+    -- WEB-63: the range scan heard a held D6 as G4, so the Auto range stopped under it
+    -- (C6's margin reaches over D6, so the scan's own top note is what shows it)
+    t.ok(type(an.auto_hi_st) == "number" and an.auto_hi_st >= 86, "the range scan hears the held D6 (MIDI 86)")
+    t.ok(#d6_notes == 1 and math.abs(P.cents(d6_notes[1].avg_note, P.hz_to_midi(1174.66))) <= DETECT_CENTS,
+      "D6 is read as D6 under the Auto range")
     t.eq(#oj_notes, 3, "the three notes of octave_jump (A2, A3, A2) are found under the Auto range")
   end)
 

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.1
+-- @version 2.43.2
 -- @changelog
---   Fixed: Help > Buttons & Icons reads "Click a section header" for collapsing a section, not "? / ?".
+--   Fixed: Find Range and Key hears a D6 as D6, not as the G4 an octave and a fifth below it.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -2331,8 +2331,9 @@ K.oor_listen_step = function()
     local got = reaper.GetAudioAccessorSamples(l.accessor, K.PRE.RATE, state.num_channels, l.t, K.PRE.BLOCK, l.buffer)
     local freq = nil
     if got and got > 0 then
-      freq = select(2, yin_process_block(l.buffer, K.PRE.RATE * l.pitch_ratio, params))
-      if freq and freq >= K.PRE.FINE_FROM_HZ then freq = K.pre_fine(l, freq, block_s) end
+      local _, f, _, cands = yin_process_block(l.buffer, K.PRE.RATE * l.pitch_ratio, params)
+      freq = f
+      if K.pre_wants_fine(freq, cands, K.PRE.RATE * l.pitch_ratio) then freq = K.pre_fine(l, freq, block_s) end
       if freq then K.pre_tally_add(l.tally, freq) end
     end
     K.pre_run_add(l.run, l.tally, freq)
@@ -2382,6 +2383,7 @@ end
 -- At RATE a period over about 850 Hz is too few samples: C6 and A5 read an octave down (checked with the detector on
 -- 2026-12-01). A reading of FINE_FROM_HZ or more is read again, FINE_BLOCK samples at FINE_RATE centred on the same
 -- block, between FINE_LO times that reading and MAX_HZ: G4 to C#6 then read right, and only those frames cost more.
+-- A frame with another candidate of FINE_FROM_HZ or more is read again too (K.pre_wants_fine, WEB-63: D6).
 K.PRE = { RATE = 11025, BLOCK = 512, STEP_S = 0.1, MIN_HZ = 65, MAX_HZ = 1200, THRESHOLD = 0.15, MIN_FRAMES = 30,
   KEY_MIN_FRAMES = 100, TRIM = 0.02, MARGIN_LO_ST = 3, MARGIN_HI_ST = 4, KEY_CLOSE = 0.05, SHARE = 0.25,
   HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 22050, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75 }
@@ -2673,7 +2675,20 @@ K.pre_next_track = function(pre)
   return false
 end
 
---- The pitch of a frame read at `freq` (>= K.PRE.FINE_FROM_HZ) at pre.t, read again at K.PRE.FINE_RATE centred on the
+--- Whether a frame read at `freq` (nil: no pitch) with candidates `cands` (yin_process_block's, periods at
+--- `detect_rate`) is read again (K.pre_fine): its reading is FINE_FROM_HZ or more, or another candidate deep enough to
+--- be the pitch (2 * THRESHOLD, what the detector asks of a frame's deepest dip) is. WEB-63: at RATE a D6 matches best
+--- at three of its periods (G4, 392 Hz), under FINE_FROM_HZ, while its own period is a dip of 0.07.
+K.pre_wants_fine = function(freq, cands, detect_rate)
+  if not freq then return false end
+  if freq >= K.PRE.FINE_FROM_HZ then return true end
+  for _, c in ipairs(cands or {}) do
+    if c.d <= 2 * K.PRE.THRESHOLD and detect_rate / c.tau >= K.PRE.FINE_FROM_HZ then return true end
+  end
+  return false
+end
+
+--- The pitch of a frame read at `freq` (K.pre_wants_fine) at pre.t, read again at K.PRE.FINE_RATE centred on the
 --- same block (`block_s` long) between K.PRE.FINE_LO * freq and MAX_HZ: an octave-down reading of a high note becomes
 --- the note. `freq` when the second read gives nothing.
 K.pre_fine = function(pre, freq, block_s)
@@ -2742,8 +2757,9 @@ K.pre_step = function()
       pre.reads = pre.reads + 1
       if got and got > 0 then
         pre.got = pre.got + 1
-        local _, freq = yin_process_block(pre.buffer, K.PRE.RATE * (pre.pitch_ratio or 1), params)
-        if freq and freq >= K.PRE.FINE_FROM_HZ then freq = K.pre_fine(pre, freq, block_s) end
+        local rate = K.PRE.RATE * (pre.pitch_ratio or 1)
+        local _, freq, _, cands = yin_process_block(pre.buffer, rate, params)
+        if K.pre_wants_fine(freq, cands, rate) then freq = K.pre_fine(pre, freq, block_s) end
         if freq then K.pre_tally_add(tr.tally, freq) end
         K.pre_run_add(pre.run, tr.tally, freq)
       else

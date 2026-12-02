@@ -8190,6 +8190,28 @@ test("pre_trusts_the_accessor_not_the_source_rate", function()
   end)
 end)
 
+-- WEB-63: at K.PRE.RATE a D6 (1174.7 Hz) reads best at three periods (G4, 392 Hz), under FINE_FROM_HZ. Its own
+-- period is still a deep enough dip, so the block is read again at FINE_RATE and heard as D6
+test("pre_scan_hears_d6", function()
+  local hz = 440 * 2 ^ ((86 - 69) / 12)
+  pre_world({ stubs = {
+    GetAudioAccessorSamples = function(_, rate, _, t, n, buf)
+      for i = 1, n do
+        local ph = 2 * math.pi * hz * (t + (i - 1) / rate)
+        buf[i] = 0.5 * (math.sin(ph) + 0.5 * math.sin(2 * ph) + 0.3 * math.sin(3 * ph))
+      end
+      return 1
+    end,
+  } }, function()
+    local K = S.K
+    eq(K.pre_begin({ "tr" }, {}), true)
+    pre_run_out()
+    local rec = K.track_records_pending["tr"]
+    eq(rec.st["67"], nil, "not heard as G4")
+    eq(rec.lo_st, 86); eq(rec.hi_st, 86)
+  end)
+end)
+
 test("pre_take_with_no_audio_is_skipped", function()
   pre_world({ silent = "tk_b" }, function(w)
     local K = S.K

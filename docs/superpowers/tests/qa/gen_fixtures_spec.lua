@@ -109,7 +109,7 @@ test("build_all_is_deterministic", function()
     eq(read_file(a .. "/" .. name .. ".wav") == read_file(b .. "/" .. name .. ".wav"), true, name .. " differs between builds")
     eq(truth[name .. ".wav"] ~= nil, true, name .. " has truth")
   end
-  eq(n, 17)
+  eq(n, 18)
   eq(read_file(a .. "/truth.json") == read_file(b .. "/truth.json"), true, "truth.json differs")
   -- noise is not silence, and silence is
   local noise = read_file(a .. "/noise.wav")

@@ -48,7 +48,7 @@ QA=docs/superpowers/tests/qa
 LUA54="$(brew --prefix lua@5.4)/bin/lua"
 S="$(git rev-parse --show-toplevel)/.agents/skills/reaper-screenshot/scripts"
 
-# 1. synthetic fixtures (17 WAVs + truth.json)
+# 1. synthetic fixtures (18 WAVs + truth.json)
 mkdir -p ~/.fancy-scripts-fixtures/qa-project/media/synth
 "$LUA54" $QA/gen_fixtures.lua ~/.fancy-scripts-fixtures/qa-project/media/synth
 

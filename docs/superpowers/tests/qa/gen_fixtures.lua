@@ -19,7 +19,7 @@ local E4 = 329.6276
 G.FILES = {
   "steady_A3", "scale_Cmaj", "detuned_Cmaj", "glide_A3_E4", "vibrato_A3", "octave_jump", "low_E2", "high_C6",
   "quiet", "clipped", "silence", "noise", "steady_A3_44k", "steady_A3_96k", "steady_A3_stereo", "steady_A3_24bit",
-  "long_10min",
+  "long_10min", "high_D6",
 }
 
 -------------------------------------------------------------------------------
@@ -164,6 +164,8 @@ add("octave_jump", function()
 end)
 add("low_E2", function() return voiced(steady(82.41, 3)) end)
 add("high_C6", function() return voiced(steady(1046.5, 3)) end)
+-- WEB-63: the range scan read a held D6 as G4 (its quick listen matched three periods best)
+add("high_D6", function() return voiced(steady(1174.66, 3)) end)
 add("quiet", function()
   local f = voiced(steady(220, 3))
   local peak = 0
