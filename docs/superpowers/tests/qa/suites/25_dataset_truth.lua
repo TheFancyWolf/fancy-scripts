@@ -5,6 +5,10 @@
 -- (lib/dataset_truth.lua): octave errors, cents off, missed / split / merged / extra notes, note edges, voicing.
 -- Report only for now (the user's decision, 2026-12-03): the numbers are notes; a case fails only when the file
 -- cannot be analysed. Missing fixtures: skip.
+-- No tuning on poor singing (the user, 2026-12-03: "we don't want to train on bad singers"). Notes are judged on
+-- VocalSet's professional singers only. vocadito (untrained singers, phone recordings, annotators who often
+-- disagree on the notes) keeps two low voices, scored on frames only, for the one thing VocalSet lacks: singing
+-- under the 93.8 Hz floor.
 return function(QA)
   local H, P, Q, A = QA.H, QA.P, QA.Q, QA.A
   local D = require("dataset_truth")
@@ -21,16 +25,11 @@ return function(QA)
                       "p95_cents", "onset_ok", "offset_ok", "median_onset_ms", "median_offset_ms", "floor_notes",
                       "worst" }
 
-  --- The first files (the plan in the session notes, approved 2026-12-03): low male voices, breathy, vibrato, belt,
-  --- fry, a high control. kind: "vocadito" (id), "vocalset" (wav, technique, name) or "fry" (wav, no truth).
+  --- The files (the plan approved 2026-12-03, less the poor singers): low male voices, breathy, vibrato, belt, fry.
+  --- kind: "vocadito" (n; frames only), "vocalset" (wav folder, technique) or "fry" (wav folder, no truth).
   local FILES = {
-    { id = "vocadito_4", kind = "vocadito", n = 4, why = "low male, under the floor" },
-    { id = "vocadito_26", kind = "vocadito", n = 26, why = "low male, under the floor" },
-    { id = "vocadito_28", kind = "vocadito", n = 28, why = "low male, under the floor" },
-    { id = "vocadito_35", kind = "vocadito", n = 35, why = "low male, under the floor" },
-    { id = "vocadito_23", kind = "vocadito", n = 23, why = "low, above the floor" },
-    { id = "vocadito_18", kind = "vocadito", n = 18, why = "low, above the floor" },
-    { id = "vocadito_2", kind = "vocadito", n = 2, why = "high control" },
+    { id = "vocadito_4", kind = "vocadito", n = 4, why = "low male, under the floor (frames only)" },
+    { id = "vocadito_35", kind = "vocadito", n = 35, why = "low male, under the floor (frames only)" },
     { id = "m8_arpeggios_straight_a", kind = "vocalset", tech = "straight",
       wav = "male8/arpeggios/straight", why = "bass, straight" },
     { id = "m10_arpeggios_straight_a", kind = "vocalset", tech = "straight",
@@ -49,19 +48,16 @@ return function(QA)
       wav = "male8/arpeggios/vocal_fry", why = "bass, fry (no annotation)" },
   }
 
-  --- The file's WAV path and its truth: frames, notes, others (vocadito's disputed notes). nil and why when a file
+  --- The file's WAV path and its truth: frames, notes (nil for vocadito and fry). nil and why when a file
   --- is missing.
   local function load(f)
-    local wav, frames, notes, others
+    local wav, frames, notes
     if f.kind == "vocadito" then
       local base = VOCADITO .. "/Annotations/"
       wav = VOCADITO .. "/Audio/vocadito_" .. f.n .. ".wav"
       local f0 = P.read_file(base .. "F0/vocadito_" .. f.n .. "_f0.csv")
-      local a1 = P.read_file(base .. "Notes/vocadito_" .. f.n .. "_notesA1.csv")
-      local a2 = P.read_file(base .. "Notes/vocadito_" .. f.n .. "_notesA2.csv")
-      if not (f0 and a1 and a2) then return nil, "vocadito annotations missing for " .. f.id end
-      frames = D.vocadito_f0(f0)
-      notes, others = D.agreed_notes(D.vocadito_notes(a1), D.vocadito_notes(a2))
+      if not f0 then return nil, "vocadito annotations missing for " .. f.id end
+      frames = D.vocadito_f0(f0)   -- frames only: its note annotations are not used (see the top of this file)
     else
       wav = VOCALSET .. "/audio/FULL/" .. f.wav .. "/" .. f.id .. ".wav"
       if f.kind == "vocalset" then
@@ -72,7 +68,7 @@ return function(QA)
       end
     end
     if not Q.file_exists(wav) then return nil, "no " .. wav end
-    return { wav = wav, frames = frames, notes = notes, others = others }
+    return { wav = wav, frames = frames, notes = notes }
   end
 
   --- Scores the take's analysis now and writes the notes under `label` ("auto" or "wide").
@@ -87,7 +83,9 @@ return function(QA)
       return
     end
     t.note(label .. "_frames", D.line(D.score_frames(truth.frames, frames), FRAME_KEYS))
-    t.note(label .. "_notes", D.line(D.score_notes(truth.notes, notes, truth.others), NOTE_KEYS))
+    if truth.notes then
+      t.note(label .. "_notes", D.line(D.score_notes(truth.notes, notes), NOTE_KEYS))
+    end
   end
 
   for i, f in ipairs(FILES) do
@@ -97,7 +95,6 @@ return function(QA)
       if not truth then t.skip(why) end
       t.note("file", f.why)
       if truth.notes then t.note("truth_notes", #truth.notes) end
-      if truth.others then t.note("disputed_notes", #truth.others) end
       if i == 1 then Q.reopen(t) end
       local name = "ds_" .. f.id
       local added, err

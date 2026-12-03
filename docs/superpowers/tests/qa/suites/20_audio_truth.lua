@@ -414,6 +414,16 @@ return function(QA)
       local item_len = reaper.GetMediaItemInfo_Value(e.item, "D_LENGTH")
       local listen_s = math.min(item_len, 30)
       local before_audio, sr = P.read_audio(take, 0, listen_s)
+      -- `heard` reads one block at a time, like the detector without K.low_reread: under the floor it can hear an
+      -- overtone instead of the note. A low note it already hears more than 6 semitones off before the correction is
+      -- not measured after it (Low Vocal Melody 1 and 2's D2 opening: three octaves up, before and after alike)
+      local unheard_at = {}
+      for _, n in ipairs(A.notes()) do
+        if n.end_time - n.start_time >= 0.2 and n.avg_note < FLOOR_MIDI then
+          local m = heard(t, take, n.start_time, n.end_time)
+          if not m or math.abs(m - n.avg_note) > 6 then unheard_at[n.start_time] = true end
+        end
+      end
       H.main(function()
         A.select_all()
         K.note_action("snap")
@@ -430,10 +440,12 @@ return function(QA)
       local base = (e.name:gsub("[^%w%-_ ]", "_"))
       if before_audio then G.write_wav(dir .. base .. " - before.wav", before_audio, sr, 1, 24) end
       if after_audio then G.write_wav(dir .. base .. " - after.wav", after_audio, sr, 1, 24) end
-      local worst, checked = 0, 0
+      local worst, checked, unheard = 0, 0, 0
       local cents = {}
       for _, n in ipairs(A.notes()) do
-        if n.end_time - n.start_time >= 0.2 and not n.controls.bypassed then
+        if n.end_time - n.start_time >= 0.2 and not n.controls.bypassed and unheard_at[n.start_time] then
+          unheard = unheard + 1
+        elseif n.end_time - n.start_time >= 0.2 and not n.controls.bypassed then
           local m = heard(t, take, n.start_time, n.end_time)
           if not m then
             problems[#problems + 1] = string.format("no heard pitch in the corrected note at %.2f s", n.start_time)
@@ -451,6 +463,7 @@ return function(QA)
         end
       end
       t.note("checked_notes", checked)
+      t.note("low_notes_not_heard", unheard)
       t.note("median_abs_cents", P.median((function() local l = {} for i, c in ipairs(cents) do l[i] = math.abs(c) end return l end)()))
       t.note("worst_cents", worst)
       local over = 0

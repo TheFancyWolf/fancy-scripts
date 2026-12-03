@@ -69,3 +69,70 @@ Fry (`m8_arpeggios_vocal_fry_a`, no annotation): the detector read a pitch in 69
 
 From this baseline: zero octave errors on notes (all files); RPA ≥ 0.85 and note median ≤ 10 cents on
 non-vibrato files; vibrato and fry stay report-only until findings 1, 2 and 5 are ruled on.
+
+## After review (same day): no tuning on poor singers
+
+The user listened to the vocadito files: untrained singers (the French ones, 23, 26 and 28, barely carry a melody)
+are not material to tune the detector on. The suite now judges notes on VocalSet's professional singers only.
+vocadito keeps files 4 and 35, scored on **frames only**, for the one thing VocalSet lacks: singing under the
+93.8 Hz floor. vocadito 2, 18, 23, 26 and 28 are out. So the vocadito note numbers above (and the over-splitting on
+vocadito 2, finding 1, and the large errors of finding 4) no longer count; the vibrato splitting on VocalSet does.
+Re-run as `dataset-truth-3`: 10 cases, 10 pass, no script errors, settings restored. The numbers of the kept
+files are identical to the first run (the analysis is deterministic). What stands: no octave errors on any file;
+the professional singers' notes are 1.3-3.3 cents off (soprano vibrato 16.2); **vibrato splitting** (f2 vibrato
+4 of 7 notes split, m8 vibrato 2 split and 2 merged of 17, m4 breathy 2 of 7 split); 15 confident notes on fry.
+
+## v2.43.5: vibrato no longer cuts a held note (before / after)
+
+Fix in `K.segment` (Pitch/Fancy_Pitch Correct.lua): a level dip on a vibrato crest (the pitch at a local extreme
+at least 0.25 semitones from the cycle median, falling away on both sides, dip under twice the Separation dip) is
+not a split; a short unvoiced gap is bridged when the pitch matches over about one vibrato cycle on each side, or
+over the old narrow window. A glide rule was tried and dropped: the real "glides" were vibrato overshoot.
+
+**Dataset suite** (dataset-truth-3 on v2.43.4 vs dataset-truth-5 on v2.43.5; Auto and wide range give the same
+numbers; every other file identical):
+
+| File | Detected | Split | Matched | Median cents | p95 cents | Offset ok |
+|---|---|---|---|---|---|---|
+| m8 scales vibrato | 17 → 15 | 2 → 0 | 11 → 13 | = | 8.9 → 12.5 | 1.000 → 0.923 |
+| f2 arpeggios vibrato | 12 → 9 | 4 → 2 | 3 → 5 | 16.2 → 12.4 | | 0.667 → 0.800 |
+
+**Full QA** (full4-v2434 vs full5-v2435, same freshly built project): identical statuses on all 109 cases (100
+pass, 6 fail, 3 skip on both; the 6 fails are the known ones: vocal_6 MIDI miss at 3.00 s, vocal_8 three notes
+over 15 cents, three edge_load pitch/rate cases, long-file time). Changed numbers, statuses unchanged:
+
+- Real Human (vocal_8): 66 → 62 notes, 36 → 37 notes checked, median 4.27 → 4.37 cents.
+- Low Vocal Melody 1 and 2 (vocal_6, vocal_7): **one more note each** (9 → 10, 8 → 9; vocal_7's MIDI has 8). Both
+  are the same opening: the MIDI's first note is D2 (38) at 0.00-0.44 s, under the old floor. v2.43.4 found only its
+  tail (0.42-0.52 s); v2.43.5 bridges the broken frames before it and also finds 0.15-0.32 s, a separate piece
+  because the detector hears nothing from 0.33 to 0.41 s. That piece reads **41.4 instead of 38**: one frame at
+  0.235 s reads 587 Hz, 35.6 semitones above the note (an 8th-harmonic pick that `K.octave_fix` does not touch), and
+  the note average counts every frame. Shorter than 200 ms, so neither round-trip check measures it, but Tighten
+  would pull it toward F2. Pre-existing fault (stray harmonic frame inside a note), exposed by the wider bridge.
+
+Still open (not changed by v2.43.5): f2 vibrato 2 splits (overshoot on the last crest), m4 breathy 2 splits
+(drift-in / scoop pieces), m8 half-step merge under vibrato (B→C), 15 confident notes on fry.
+
+### Same day: the stray frame put back (v2.43.5, second change)
+
+Root cause of the F2 reading: `K.octave_fix` judged each stretch of frames that all have a pitch alone, while
+`K.pitch_track` and `K.segment` treat an unvoiced gap shorter than `K.SEG.BRIDGE_S` (25 ms) as part of the same line.
+The 587 Hz frame sat alone between two such gaps, so the octave fix saw a one-frame stretch with no majority. It now
+looks across those short gaps too: the frame (a 3-octave jump, 35.6 semitones) is put back to 37.98, and the opening
+piece reads **38.46 (D2)** instead of 41.4. Spec: `octave_fix_across_short_gaps` (the real frames); the old
+"judged alone" assertion now uses a 32 ms gap (not shorter than BRIDGE_S). 566 tests pass; the recorded noisy-signal
+numbers did not change.
+
+The opening piece is now 0.117-0.320 s (203 ms), so round-trip check (b) measured it for the first time, and read
++3588 cents. Measured offline with the same single-block YIN on the case's before / after WAVs, the uncorrected audio
+reads about 74 (three octaves up) too: the measurement hears the 8th harmonic there, as the detector does without
+`K.low_reread`. The correction moved it by the intended -0.46 semitones (74.0 to 73.7). Check (b) now leaves out a
+note under the floor that `heard` already reads more than 6 semitones off before the correction
+(`low_notes_not_heard`); every other low note is still measured.
+
+Full QA full6 (v2.43.5 with this change) against full5 (v2.43.5 without it): no status or number changed except
+Low Vocal Melody 1 and 2 (this note) and vocal_5. vocal_5 was skipped in full6 by a first, broader version of the test
+change, which also left out low notes `heard` reads correctly; it was narrowed, and vocal_5, 6 and 7 re-run alone:
+same checked notes and cents as full5 (7, 7 and 1), one D2 opening left out on each melody, vocal_6 fails only on its
+known MIDI miss at 3.00 s. Dataset suite (dataset-truth-7): identical to dataset-truth-6. Still open on the melodies:
+the D2 opening is two notes (0.12-0.32 and 0.42-0.53 s) because the detector hears nothing from 0.33 to 0.41 s.

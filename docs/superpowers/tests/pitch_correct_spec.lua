@@ -237,6 +237,47 @@ test("segment_vibrato_then_step", function()
   end
 end)
 
+-- Found on real singing (Annotated-VocalSet, 2026-12-03, suite dataset_truth): a soprano's wide vibrato drops 6-9 dB
+-- for about 20 ms at every crest (f2_arpeggios_vibrato_a), and each drop split the note as a "Level dip"
+local HOP_512 = 512 / 44100
+local function crest_dips(rate, db)   -- level: 0.1, and `db` lower where the vibrato is at its crest
+  return function(t)
+    if math.sin(2 * math.pi * rate * t) > 0.95 then return 0.1 * 10 ^ (-db / 20) end
+    return 0.1
+  end
+end
+
+test("segment_vibrato_crest_dips", function()
+  for _, hop in ipairs({ HOP, HOP_512 }) do
+    for _, db in ipairs({ 6, 9 }) do
+      eq(#segment({ { dur = 1.5, note = vibrato(67.8, 1.2, 5), lvl = crest_dips(5, db) } }, hop, 0.5), 1,
+        "hop " .. math.floor(hop * 44100 + 0.5) .. ", " .. db .. " dB")
+    end
+  end
+end)
+
+test("segment_vibrato_deep_rearticulation", function()
+  -- a dip twice as deep as Separation's still splits, crest or not
+  local notes = segment({ { dur = 1.5, note = vibrato(67.8, 1.2, 5), lvl = function(t)
+    if t > 0.73 and t < 0.76 then return 0.1 * 10 ^ (-13 / 20) end   -- the crest at 0.75 s
+    return 0.1
+  end } }, HOP_512, 0.5)
+  eq(#notes, 2, "notes")
+end)
+
+-- A bass's vibrato (m8_scales_vibrato_a): one frame with no pitch reading, loud, on the vibrato's slope. The bridge
+-- compared two frames on each side (0.88 semitones apart across the slope) and the note split as an "Onset"
+test("segment_vibrato_dropout_on_slope", function()
+  local fr = frames({ { dur = 1.2, note = vibrato(48, 0.8, 5.5) } }, HOP_512)   -- 0.89 st across the gap
+  local best, at = math.huge, nil
+  for i, f in ipairs(fr) do   -- the frame nearest the rising zero crossing at 3 cycles
+    local d = math.abs(f.time - 3 / 5.5)
+    if d < best then best, at = d, i end
+  end
+  fr[at].note = nil
+  eq(#S.K.segment(fr, 0.5), 1, "notes")
+end)
+
 -- Real sample blocks: a band-limited pulse train at f0 (harmonics up to 5 kHz, all equal: very peaky), amplitude
 -- amp(t), cut into 2048-sample blocks at `hop` samples. Each frame's level is K.short_level over the window
 -- K.level_window_s gives for f0, as yin_process_block does; `note` is the MIDI pitch of f0.
@@ -318,9 +359,11 @@ local function noisy_frames(dur, hop)
 end
 
 test("segment_noisy_matches_recorded", function()
-  -- Literals recorded from K.segment before the short-segment merge and the note centre used heaps
-  local want = { [0] = { 1, 1703, 9.9903854875283447 }, [0.5] = { 73, 63775, 35506.265396825402 },
-                 [1] = { 155, 132815, 160996.89650793653 } }
+  -- Literals recorded from K.segment (first before the short-segment merge and the note centre used heaps; again on
+  -- 2026-12-03 when level dips at vibrato crests stopped splitting: this noise has level jumps of up to 12 dB on
+  -- every frame, and a few of its dips now read as crests)
+  local want = { [0] = { 1, 1703, 9.9903854875283447 }, [0.5] = { 77, 66889, 39803.547573696138 },
+                 [1] = { 153, 131554, 156296.89904761902 } }
   local fr = noisy_frames(10, HOP)
   for sep, w in pairs(want) do
     local notes = S.K.segment(fr, sep)
@@ -1948,10 +1991,27 @@ test("octave_fix_keeps_real_leaps", function()
   eq(visit[45].note, 72, "untouched")
   local fifth = oct_frames({ { 20, 60 }, { 3, 67 }, { 20, 60 } })
   eq(S.K.octave_fix(fifth), 0, "a jump that is not an octave")
-  local gap = oct_frames({ { 20, 60 }, { 2, nil }, { 3, 72 }, { 2, nil }, { 20, 60 } })
+  -- 3 unvoiced frames = 32 ms of gap, not shorter than K.SEG.BRIDGE_S: the stretch between is judged alone
+  local gap = oct_frames({ { 20, 60 }, { 3, nil }, { 3, 72 }, { 3, nil }, { 20, 60 } })
   eq(S.K.octave_fix(gap), 0, "a stretch between two unvoiced gaps is judged alone")
   local tie = oct_frames({ { 5, 60 }, { 5, 72 } })
   eq(S.K.octave_fix(tie), 0, "equal halves: no way to tell, nothing changes")
+end)
+
+-- Low Vocal Melody 1 and 2 (the user's F Major render), 0.149-0.320 s: a low D2 read with one-frame holes, and one
+-- frame alone between two holes read 35.6 semitones up (an upper harmonic). The holes are shorter than
+-- K.SEG.BRIDGE_S, so K.pitch_track and K.segment treat the frames as one line: the octave fix does too.
+test("octave_fix_across_short_gaps", function()
+  local fr = oct_frames({ { 1, 38.55 }, { 1, 38.70 }, { 1, 39.53 }, { 1, nil }, { 1, 38.98 }, { 1, nil },
+    { 1, 38.35 }, { 1, nil }, { 1, 73.98 }, { 2, nil }, { 1, 38.36 }, { 1, 38.07 }, { 1, 38.20 }, { 1, 38.07 },
+    { 1, 38.06 }, { 1, 38.00 } })
+  eq(S.K.octave_fix(fr), 1, "frames changed")
+  near(fr[9].note, 73.98 - 36, 1e-9, "put back by three octaves")
+  all_near(fr, 38.5, 1.1, "pitch")
+  -- across 2 unvoiced frames (21 ms of gap): one octave up for 3 frames between two such holes is put back
+  local short = oct_frames({ { 20, 60 }, { 2, nil }, { 3, 72 }, { 2, nil }, { 20, 60 } })
+  eq(S.K.octave_fix(short), 3, "a stretch between two short holes is judged with its neighbours")
+  all_near(short, 60, 1e-9, "pitch")
 end)
 
 test("octave_fix_any_hop_and_idempotent", function()

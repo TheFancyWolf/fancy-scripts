@@ -1,8 +1,9 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.4
+-- @version 2.43.5
 -- @changelog
---   Fixed: Find Range and Key hears held notes from E6 up to B6 in their own octave.
+--   Fixed: vibrato no longer cuts a held note into pieces.
+--   Fixed: a stray frame read octaves too high between two short gaps is put back in its octave.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -7662,6 +7663,10 @@ K.SEG = {
   DIP_REACH_S = 0.150,   -- how far each way a level dip looks for the peaks it must lie below
   MEDIAN_S = 0.015,      -- pitch median filter window (at least 3 frames)
   CYCLE_S = 0.18,        -- about one vibrato cycle: the window of the cycle median the note's centre is taken from
+  -- A level dip at a vibrato crest or trough (the filtered pitch this far from the cycle median, and the most extreme
+  -- within EXTREME_S each way, within EXTREME_TOL_ST) is the vibrato's own loudness swing: it splits only when twice
+  -- as deep as Separation's dip_db
+  VIB_ST = 0.25, EXTREME_S = 0.04, EXTREME_TOL_ST = 0.15,
   -- The Separation columns 0 / 0.5 / 1 (fewer notes -> more notes); K.separation_params is linear between them
   SEPARATION = {
     { pitch_st = 1.5, hold_s = 0.140, dip_db = 12, min_note_s = 0.100 },
@@ -7801,8 +7806,9 @@ end
 K.OCTAVE = { JUMP_TOL_ST = 1.0, RETURN_TOL_ST = 2.0, MAX_RUN_S = 0.15, WINDOW_S = 0.25, MIN_MAJORITY_S = 0.03 }
 
 --- Puts short octave-off stretches of analysed frames back (`results`: time-ordered { time, note | nil, freq | nil }).
---- Within each stretch of frames that all have a pitch, a frame-to-frame jump of a whole number of octaves (within
---- JUMP_TOL_ST, or RETURN_TOL_ST when it undoes the last such jump soon after) starts a new octave class. A run of one class no longer than MAX_RUN_S belongs to the class that
+--- Within each stretch of frames with a pitch (an unvoiced gap shorter than K.SEG.BRIDGE_S does not end it), a jump
+--- of a whole number of octaves (within JUMP_TOL_ST, or RETURN_TOL_ST when it undoes the last such jump soon after)
+--- starts a new octave class. A run of one class no longer than MAX_RUN_S belongs to the class that
 --- strictly most frames within WINDOW_S of it are in (with no such class, or one of fewer frames than MIN_MAJORITY_S,
 --- it stays). Each frame of the run then moves
 --- by the octaves between the two classes only when that brings it closer to the middle pitch of that majority's
@@ -7819,33 +7825,40 @@ K.octave_fix = function(results)
     if not results[i].note then
       i = i + 1
     else
-      local j = i   -- the stretch i..j
-      while j + 1 <= n and results[j + 1].note do j = j + 1 end
-      local class = { [i] = 0 }
+      -- the stretch: its frames with a pitch, v[1..m] (result indices). An unvoiced gap shorter than K.SEG.BRIDGE_S
+      -- does not end it, as it ends neither K.pitch_track's line nor K.segment's note
+      local v = { i }
+      for x = i + 1, n do
+        if results[x].time - results[v[#v]].time - hop >= K.SEG.BRIDGE_S then break end
+        if results[x].note then v[#v + 1] = x end
+      end
+      local m = #v
+      local function f_at(p) return results[v[p]] end
+      local class = { [1] = 0 }
       local entry_k, entry_t   -- the last octave jump: its octaves and the time of its frame
-      for q = i + 1, j do
-        local d = results[q].note - results[q - 1].note
+      for p = 2, m do
+        local d = f_at(p).note - f_at(p - 1).note
         local k = math.floor(d / 12 + 0.5)
         local err = math.abs(d - 12 * k)
         -- a jump back that undoes the last octave jump soon after counts with RETURN_TOL_ST: the voice may have
         -- glided while the reading was off
-        local back = entry_k and k == -entry_k and results[q].time - entry_t <= O.MAX_RUN_S
+        local back = entry_k and k == -entry_k and f_at(p).time - entry_t <= O.MAX_RUN_S
         if k ~= 0 and (err <= O.JUMP_TOL_ST or (back and err <= O.RETURN_TOL_ST)) then
-          class[q] = class[q - 1] + k
-          entry_k, entry_t = k, results[q].time
+          class[p] = class[p - 1] + k
+          entry_k, entry_t = k, f_at(p).time
         else
-          class[q] = class[q - 1]
+          class[p] = class[p - 1]
         end
       end
-      local moves, q = {}, i   -- decided on the classes as detected, applied afterwards
-      while q <= j do
+      local moves, q = {}, 1   -- decided on the classes as detected, applied afterwards
+      while q <= m do
         local e = q
-        while e + 1 <= j and class[e + 1] == class[q] do e = e + 1 end
-        if results[e].time - results[q].time + hop <= O.MAX_RUN_S then
+        while e + 1 <= m and class[e + 1] == class[q] do e = e + 1 end
+        if f_at(e).time - f_at(q).time + hop <= O.MAX_RUN_S then
           -- lo..hi: the frames of the stretch within WINDOW_S of the run (the run included)
           local lo, hi = q, e
-          while lo - 1 >= i and results[lo - 1].time >= results[q].time - O.WINDOW_S do lo = lo - 1 end
-          while hi + 1 <= j and results[hi + 1].time <= results[e].time + O.WINDOW_S do hi = hi + 1 end
+          while lo - 1 >= 1 and f_at(lo - 1).time >= f_at(q).time - O.WINDOW_S do lo = lo - 1 end
+          while hi + 1 <= m and f_at(hi + 1).time <= f_at(e).time + O.WINDOW_S do hi = hi + 1 end
           local count, best, best_n, tied = {}, nil, 0, false
           for x = lo, hi do count[class[x]] = (count[class[x]] or 0) + 1 end
           for c, cn in pairs(count) do
@@ -7855,7 +7868,7 @@ K.octave_fix = function(results)
           if not tied and best ~= class[q] and best_n * hop >= O.MIN_MAJORITY_S then
             local ref = {}   -- the majority's pitches; their middle one is where the run's frames should end up near
             for x = lo, hi do
-              if class[x] == best then ref[#ref + 1] = results[x].note end
+              if class[x] == best then ref[#ref + 1] = f_at(x).note end
             end
             table.sort(ref)
             moves[#moves + 1] = { q, e, class[q] - best, ref[(#ref + 1) // 2] }
@@ -7865,7 +7878,7 @@ K.octave_fix = function(results)
       end
       for _, mv in ipairs(moves) do
         for x = mv[1], mv[2] do
-          local f = results[x]
+          local f = f_at(x)
           local moved = f.note - 12 * mv[3]
           if math.abs(moved - mv[4]) < math.abs(f.note - mv[4]) then
             f.note = moved
@@ -7874,7 +7887,7 @@ K.octave_fix = function(results)
           end
         end
       end
-      i = j + 1
+      i = v[m] + 1
     end
   end
   return changed
@@ -7950,7 +7963,10 @@ K.segment = function(results, sep, floor_db)
     voiced[i] = f.note ~= nil and db[i] >= floor_db
   end
 
-  -- 2. Runs of voiced frames; a short unvoiced stretch with matching pitch on both sides is bridged
+  -- 2. Runs of voiced frames; a short unvoiced stretch with matching pitch on both sides is bridged: the pitch right
+  -- at each side matches, or the pitch over about one vibrato cycle on each side does (right at the gap, a vibrato's
+  -- slope reads as a pitch change; over a cycle, a note change just before the gap does)
+  local side_w = math.max(half_w, math.floor(SEG.CYCLE_S / hop + 0.5) - 1)   -- frames per side, less one
   local function side_pitch(list, from, to)
     local vals = {}
     for k = from, to do vals[#vals + 1] = results[list[k]].note end
@@ -7967,10 +7983,13 @@ K.segment = function(results, sep, floor_db)
           local after = {}
           for j = i, n do
             if voiced[j] then after[#after + 1] = j end
-            if #after > half_w then break end
+            if #after > side_w then break end
           end
-          local bridged = gap_s < SEG.BRIDGE_S and math.abs(
-            side_pitch(run.idx, math.max(1, #run.idx - half_w), #run.idx) - side_pitch(after, 1, #after)) <= P.pitch_st
+          local function sides_match(w)   -- the medians of w + 1 frames each side, within pitch_st
+            return math.abs(side_pitch(run.idx, math.max(1, #run.idx - w), #run.idx)
+              - side_pitch(after, 1, math.min(#after, w + 1))) <= P.pitch_st
+          end
+          local bridged = gap_s < SEG.BRIDGE_S and (sides_match(half_w) or sides_match(side_w))
           if not bridged then run = nil end
         end
       end
@@ -8104,6 +8123,26 @@ K.segment = function(results, sep, floor_db)
       return out
     end
     local left, right = side_max(1), side_max(-1)
+    local pos = {}   -- result index -> position in the run (voiced frames only)
+    for x = 1, m do pos[idx[x]] = x end
+    local ext_w = math.max(1, math.floor(SEG.EXTREME_S / hop + 0.5))
+    --- Is the dip at result index `at` the vibrato's own loudness swing: at a crest or trough, and shallower than
+    --- twice dip_db?
+    local function vibrato_swing(at)
+      local x = pos[at]
+      if not x then return false end
+      local dev = pf[x] - cyc[x]
+      if math.abs(dev) < SEG.VIB_ST then return false end
+      if math.min(left[at], right[at]) - db[at] >= 2 * P.dip_db then return false end
+      local sign = dev > 0 and 1 or -1
+      local lo, hi = x - ext_w, x + ext_w
+      if lo < 1 or hi > m then return false end
+      for q = lo, hi do
+        if (pf[q] - pf[x]) * sign > SEG.EXTREME_TOL_ST then return false end
+      end
+      -- a crest falls away on both sides (a trough rises), as a vibrato does; one noisy frame does not
+      return (pf[x] - pf[lo]) * sign >= SEG.VIB_ST and (pf[x] - pf[hi]) * sign >= SEG.VIB_ST
+    end
     local i = first
     while i <= last do
       K.finish_yield()
@@ -8118,7 +8157,7 @@ K.segment = function(results, sep, floor_db)
         local ties = {}
         for q = i, j do if db[q] <= low + 1e-9 then ties[#ties + 1] = q end end
         local at = ties[(#ties + 1) // 2]
-        if not boundary[at] then boundary[at] = "Level dip" end
+        if not boundary[at] and not vibrato_swing(at) then boundary[at] = "Level dip" end
         i = j + 1
       else
         i = i + 1
@@ -8218,6 +8257,8 @@ K.segment = function(results, sep, floor_db)
       if seg.nxt then push(seg.nxt) end
     end
   end
+
+
   segs = {}
   local cur = head
   while cur do
