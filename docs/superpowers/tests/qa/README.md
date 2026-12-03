@@ -14,6 +14,7 @@ Tested on macOS, REAPER 7.86, this machine's ReaImGui only.
 | `lib/project.lua` | The guards, and the QA project (build, reopen) |
 | `lib/actions.lua` | What cases share: open an item, analyse it, the standing checks of an action |
 | `gen_fixtures.lua` | Writes the synthetic WAVs with a known pitch, and `truth.json` (pure Lua) |
+| `lib/dataset_truth.lua` | Reads the annotations of real singing datasets and scores an analysis against them (pure Lua). Suite `dataset_truth`; the datasets live in `~/.fancy-scripts-fixtures/{vocadito,vocalset}/` (see their README.md; never committed), and the cases skip without them |
 | `suites/*.lua` | The cases |
 | `wait_run.sh` | Waits for a run to end |
 | `summary.py` | Prints a run's results in short form: `python3 $QA/summary.py <run_id> [--all]` |
