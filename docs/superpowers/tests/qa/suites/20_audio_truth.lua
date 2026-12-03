@@ -121,6 +121,44 @@ return function(QA)
     t.eq(#oj_notes, 3, "the three notes of octave_jump (A2, A3, A2) are found under the Auto range")
   end)
 
+  -- WEB-65: notes with strong overtones the range scan heard an octave or more down (G#5 and B5: its second read;
+  -- E4: its quick read). Each alone on a track of its own, so the Auto range is learned from it only and the scan's
+  -- notes show what it heard
+  H.case(SUITE, "auto_range_hears_notes_with_strong_overtones", function(t)
+    t.timeout(300)
+    Q.reopen(t)
+    local cases = { { file = "high_Gs5_3rd", midi = 80, hz = 830.61 }, { file = "mid_E4_3rd", midi = 64, hz = 329.63 },
+      { file = "high_B5_upper", midi = 83, hz = 987.77 } }
+    H.main(function()
+      for _, c in ipairs(cases) do
+        local tr = Q.add_track(Q.QA_PREFIX .. "Temp " .. c.file)
+        Q.add_item(tr, Q.SYNTH .. "/" .. c.file .. ".wav", "temp_" .. c.file, 0)
+      end
+      reaper.UpdateArrange()
+    end)
+    for _, c in ipairs(cases) do
+      local take = A.analyze(t, "temp_" .. c.file)
+      local data = P.take_data(take)
+      local an, notes = data.analysis or {}, data.notes or {}
+      t.note(c.file, tostring(an.auto_lo_st) .. " to " .. tostring(an.auto_hi_st) .. ", note "
+        .. (#notes > 0 and string.format("%.2f", notes[1].avg_note) or "none"))
+      t.ok(an.auto_lo_st == c.midi and an.auto_hi_st == c.midi,
+        c.file .. ": the range scan hears MIDI " .. c.midi .. " only (heard " .. tostring(an.auto_lo_st) .. " to "
+        .. tostring(an.auto_hi_st) .. ")")
+      t.ok(#notes == 1 and math.abs(P.cents(notes[1].avg_note, P.hz_to_midi(c.hz))) <= DETECT_CENTS,
+        c.file .. " is read at its pitch under the Auto range")
+    end
+  end)
+
+  -- WEB-65: the analysis itself (48 kHz) read a B5 with strong upper overtones an octave down, whatever the range
+  H.case(SUITE, "detector_hears_b5_with_strong_upper_overtones", function(t)
+    local take = A.analyze(t, "high_B5_upper", WIDE)
+    local notes = P.take_data(take).notes or {}
+    t.note("notes", #notes > 0 and string.format("%.2f", notes[1].avg_note) or "no note")
+    t.ok(#notes == 1 and math.abs(P.cents(notes[1].avg_note, P.hz_to_midi(987.77))) <= DETECT_CENTS,
+      "B5 is read as B5 under a wide fixed range")
+  end)
+
   H.case(SUITE, "note_edges_scale_Cmaj", function(t)
     local tr = get_truth(t)["scale_Cmaj.wav"]
     local take = A.analyze(t, "scale_Cmaj", WIDE)

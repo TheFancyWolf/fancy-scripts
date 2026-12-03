@@ -19,7 +19,7 @@ local E4 = 329.6276
 G.FILES = {
   "steady_A3", "scale_Cmaj", "detuned_Cmaj", "glide_A3_E4", "vibrato_A3", "octave_jump", "low_E2", "high_C6",
   "quiet", "clipped", "silence", "noise", "steady_A3_44k", "steady_A3_96k", "steady_A3_stereo", "steady_A3_24bit",
-  "long_10min", "high_D6",
+  "long_10min", "high_D6", "high_Gs5_3rd", "mid_E4_3rd", "high_B5_upper",
 }
 
 -------------------------------------------------------------------------------
@@ -27,9 +27,10 @@ G.FILES = {
 -------------------------------------------------------------------------------
 
 --- A voice-like wave: harmonics 1 to 8 at amplitude 1/k (those below Nyquist), phase-continuous across pitch
---- changes. hz_fn(t) -> Hz, or nil for silence. Every on and off has a 10 ms fade, the file's two ends included.
+--- changes. hz_fn(t) -> Hz, or nil for silence. amps (optional): the amplitude of harmonic k at amps[k] instead
+--- (harmonics past #amps are left out). Every on and off has a 10 ms fade, the file's two ends included.
 --- Returns an array of samples in -1..1 (peak about 0.56).
-function G.voice(hz_fn, dur_s, sr)
+function G.voice(hz_fn, dur_s, sr, amps)
   local n = math.floor(dur_s * sr + 0.5)
   local hz = {}
   for i = 1, n do hz[i] = hz_fn((i - 1) / sr) or false end
@@ -54,8 +55,8 @@ function G.voice(hz_fn, dur_s, sr)
     local f = hz[i]
     if f then
       local v = 0
-      for k = 1, HARMONICS do
-        if k * f < nyquist then v = v + math.sin(k * phase) / k end
+      for k = 1, amps and #amps or HARMONICS do
+        if k * f < nyquist then v = v + math.sin(k * phase) * (amps and amps[k] or 1 / k) end
       end
       local gain = dist[i] >= fade_n and 1 or dist[i] / fade_n
       out[i] = LEVEL * gain * v
@@ -134,8 +135,8 @@ local BUILD = {}
 
 local function add(name, make) BUILD[name] = make end
 
-local function voiced(hz_fn, segments, dur, sr)
-  return { samples = G.voice(hz_fn, dur, sr or SR), sr = sr or SR, segments = segments }
+local function voiced(hz_fn, segments, dur, sr, amps)
+  return { samples = G.voice(hz_fn, dur, sr or SR, amps), sr = sr or SR, segments = segments }
 end
 
 add("steady_A3", function() return voiced(steady(220, 3)) end)
@@ -166,6 +167,17 @@ add("low_E2", function() return voiced(steady(82.41, 3)) end)
 add("high_C6", function() return voiced(steady(1046.5, 3)) end)
 -- WEB-63: the range scan read a held D6 as G4 (its quick listen matched three periods best)
 add("high_D6", function() return voiced(steady(1174.66, 3)) end)
+-- WEB-65: notes with strong overtones the detector read an octave or more down, judging dips at whole samples: the
+-- range scan's second read (G#5, B5), its quick read (E4), the analysis at 48 kHz (B5)
+local function with_overtones(hz, amps)
+  return function()
+    local hz_fn, segments, dur = steady(hz, 3)
+    return voiced(hz_fn, segments, dur, nil, amps)
+  end
+end
+add("high_Gs5_3rd", with_overtones(830.61, { 1, 0.2, 1.2 }))
+add("mid_E4_3rd", with_overtones(329.63, { 1, 0.2, 1.2 }))
+add("high_B5_upper", with_overtones(987.77, { 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 }))
 add("quiet", function()
   local f = voiced(steady(220, 3))
   local peak = 0

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.2
+-- @version 2.43.3
 -- @changelog
---   Fixed: Find Range and Key hears a D6 as D6, not as the G4 an octave and a fifth below it.
+--   Fixed: notes with strong overtones are heard in their own octave, by the analysis and by Find Range and Key.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -2044,7 +2044,7 @@ end
 --- Returns rms (whole block), freq, lvl (K.short_level around the block's middle) and cands.
 --- cands: the periods the block could be read at, for K.pitch_track to choose from across frames: the dips of the
 --- normalised difference function inside the searched range, { tau = period in samples (fractional), d = its depth
---- (0 = the sound repeats perfectly) }, the K.TRACK.MAX_CANDS that cost least (K.cand_cost), in order of period. A value at the edge of the
+--- between samples (0 = the sound repeats perfectly) }, the K.TRACK.MAX_CANDS that cost least (K.cand_cost), in order of period. A value at the edge of the
 --- range is not a dip. The block has a pitch when its deepest dip is at most twice params.threshold: the threshold
 --- decides whether there is a pitch, not which one. freq is then the reading of the block on its own (K.cand_best);
 --- without a pitch freq and cands are nil.
@@ -2098,7 +2098,8 @@ local function yin_process_block(samples, sample_rate, params)
     end
   end
 
-  -- 3. Candidates: the dips (a value below the one before and not above the one after), the deepest MAX_CANDS
+  -- 3. Candidates: the dips (a value below the one before and not above the one after). Whether the block has a
+  -- pitch is judged on their whole-sample depths
   local T = K.TRACK
   local dips, d_min = {}, math.huge
   for tau = math.max(min_tau, 2), max_tau - 1 do
@@ -2124,40 +2125,46 @@ local function yin_process_block(samples, sample_rate, params)
     end
     return rms, nil, K.short_level(s, b_size, sample_rate), nil, sign
   end
-  if #dips > T.MAX_CANDS then
-    -- Keep the MAX_CANDS readings that cost least within the block (K.cand_cost), not the deepest: a steady note has a
-    -- dip about as deep at every multiple of its period, and by depth alone the period itself could be dropped
-    local cost, tau_min = {}, dips[1]
-    for _, tau in ipairs(dips) do cost[tau] = K.cand_cost({ tau = tau, d = cmndf[tau] }, d_min, tau_min) end
-    table.sort(dips, function(x, y) return cost[x] < cost[y] or (cost[x] == cost[y] and x < y) end)
-    for q = #dips, T.MAX_CANDS + 1, -1 do dips[q] = nil end
-    table.sort(dips)
-  end
-
-  -- 4. Parabolic interpolation for better precision
-  local cands = {}
+  -- 4. Each dip's period and depth between samples: the parabola through the dip and its two neighbours, its lowest
+  -- point (never below 0). A period is rarely a whole number of samples, and judged at the nearest whole sample a
+  -- strong high overtone makes a note's own period look shallower than its multiples, which land nearer whole
+  -- samples (WEB-65: at 22050 Hz a G#5 with a strong 3rd overtone matched 0.033 at its period, 0.0014 at twice it)
+  local cands, raw = {}, {}
   for q, tau in ipairs(dips) do
-    local better_tau = tau
+    local better_tau, depth = tau, cmndf[tau]
     local s0, s1, s2 = cmndf[tau - 1], cmndf[tau], cmndf[tau + 1]
     local denom = (2 * (2 * s1 - s2 - s0))
     if denom ~= 0 then
       local adjustment = (s2 - s0) / denom
       if math.abs(adjustment) < 1 then
         better_tau = better_tau + adjustment
+        depth = math.max(0, s1 + adjustment * (s2 - s0) / 2 + adjustment * adjustment * (s0 + s2 - 2 * s1) / 2)
       end
     end
-    cands[q] = { tau = better_tau, d = s1 }
+    cands[q] = { tau = better_tau, d = depth }
+    raw[cands[q]] = s1
+  end
+  if #cands > T.MAX_CANDS then
+    -- Keep the MAX_CANDS readings that cost least within the block (K.cand_cost), not the deepest: a steady note has a
+    -- dip about as deep at every multiple of its period, and by depth alone the period itself could be dropped
+    local cost, fit_min, tau_min = {}, math.huge, cands[1].tau
+    for _, c in ipairs(cands) do fit_min = math.min(fit_min, c.d) end
+    for _, c in ipairs(cands) do cost[c] = K.cand_cost(c, fit_min, tau_min) end
+    table.sort(cands, function(x, y) return cost[x] < cost[y] or (cost[x] == cost[y] and x.tau < y.tau) end)
+    for q = #cands, T.MAX_CANDS + 1, -1 do cands[q] = nil end
+    table.sort(cands, function(x, y) return x.tau < y.tau end)
   end
 
   local best = K.cand_best(cands)
   local freq = sample_rate / best.tau
   -- Out-of-range sign "hi" (K.OOR): a dip at a period shorter than the range's top allows that matches at least as
   -- well as the reading means the note sits above the range (the reading is then an octave or more too low). The
-  -- difference function was worked out from lag 0, so this only reads values already there
+  -- difference function was worked out from lag 0, so this only reads values already there. Whole-sample values on
+  -- both sides (the reading's own, raw)
   local sign = nil
   for tau = math.max(2, math.floor(sample_rate / K.OOR.HI_MAX_HZ)), math.max(min_tau, 2) - 1 do
     local v = cmndf[tau]
-    if v < params.threshold and v <= best.d and v < cmndf[tau - 1] and v <= cmndf[tau + 1] then
+    if v < params.threshold and v <= raw[best] and v < cmndf[tau - 1] and v <= cmndf[tau + 1] then
       sign = "hi"
       break
     end
@@ -2384,9 +2391,12 @@ end
 -- 2026-12-01). A reading of FINE_FROM_HZ or more is read again, FINE_BLOCK samples at FINE_RATE centred on the same
 -- block, between FINE_LO times that reading and MAX_HZ: G4 to C#6 then read right, and only those frames cost more.
 -- A frame with another candidate of FINE_FROM_HZ or more is read again too (K.pre_wants_fine, WEB-63: D6).
+-- FINE_RATE is 44100 (WEB-65): at 22050 a G#5 to C6 with strong 4th to 6th overtones (under 4 samples a cycle) still
+-- matched best at two or three periods. Swept on 2026-12-03 through the detector (E2 to D6, 17 overtone mixes, noise,
+-- vibrato, 4 phases): 0 wrong apart from voices with almost no fundamental, where 22050 had 62 more.
 K.PRE = { RATE = 11025, BLOCK = 512, STEP_S = 0.1, MIN_HZ = 65, MAX_HZ = 1200, THRESHOLD = 0.15, MIN_FRAMES = 30,
   KEY_MIN_FRAMES = 100, TRIM = 0.02, MARGIN_LO_ST = 3, MARGIN_HI_ST = 4, KEY_CLOSE = 0.05, SHARE = 0.25,
-  HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 22050, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75 }
+  HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 44100, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75 }
 -- Krumhansl-Kessler key profiles (index 1 = the tonic)
 K.PRE.MAJOR = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 }
 K.PRE.MINOR = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 }
@@ -2690,16 +2700,22 @@ end
 
 --- The pitch of a frame read at `freq` (K.pre_wants_fine) at pre.t, read again at K.PRE.FINE_RATE centred on the
 --- same block (`block_s` long) between K.PRE.FINE_LO * freq and MAX_HZ: an octave-down reading of a high note becomes
---- the note. `freq` when the second read gives nothing.
+--- the note. The block is FINE_BLOCK samples, or twice that when the lowest pitch searched has a period longer than
+--- FINE_BLOCK / 2 (the longest a block lets the detector see). `freq` when the second read gives nothing.
 K.pre_fine = function(pre, freq, block_s)
-  pre.fine_buffer = pre.fine_buffer or reaper.new_array(K.PRE.FINE_BLOCK)
-  local fine_s = K.PRE.FINE_BLOCK / K.PRE.FINE_RATE
-  local got = reaper.GetAudioAccessorSamples(pre.accessor, K.PRE.FINE_RATE, state.num_channels,
-    pre.t + (block_s - fine_s) / 2, K.PRE.FINE_BLOCK, pre.fine_buffer)
+  local P = K.PRE
+  local rate = P.FINE_RATE * (pre.pitch_ratio or 1)
+  local lo = freq * P.FINE_LO
+  local n = rate / lo > P.FINE_BLOCK / 2 and 2 * P.FINE_BLOCK or P.FINE_BLOCK
+  pre.fine_buffers = pre.fine_buffers or {}
+  pre.fine_buffers[n] = pre.fine_buffers[n] or reaper.new_array(n)
+  local buf = pre.fine_buffers[n]
+  local fine_s = n / P.FINE_RATE
+  local got = reaper.GetAudioAccessorSamples(pre.accessor, P.FINE_RATE, state.num_channels,
+    pre.t + (block_s - fine_s) / 2, n, buf)
   if not (got and got > 0) then return freq end
-  local params = { block_size = K.PRE.FINE_BLOCK, min_freq = freq * K.PRE.FINE_LO, max_freq = K.PRE.MAX_HZ,
-    threshold = K.PRE.THRESHOLD }
-  local _, fine = yin_process_block(pre.fine_buffer, K.PRE.FINE_RATE * (pre.pitch_ratio or 1), params)
+  local params = { block_size = n, min_freq = lo, max_freq = P.MAX_HZ, threshold = P.THRESHOLD }
+  local _, fine = yin_process_block(buf, rate, params)
   return fine or freq
 end
 

@@ -8212,6 +8212,86 @@ test("pre_scan_hears_d6", function()
   end)
 end)
 
+-- WEB-65: at 22050 Hz a G#5 is 26.55 samples; half a sample off its strong 3rd overtone made its own period look
+-- shallower than twice it, so the second read heard G#4. Its dips are now judged by their fitted depth.
+test("pre_scan_hears_g_sharp_5_with_strong_3rd_overtone", function()
+  local hz = 440 * 2 ^ ((80 - 69) / 12)
+  pre_world({ stubs = {
+    GetAudioAccessorSamples = function(_, rate, _, t, n, buf)
+      for i = 1, n do
+        local ph = 2 * math.pi * hz * (t + (i - 1) / rate)
+        buf[i] = 0.3 * (math.sin(ph) + 0.2 * math.sin(2 * ph) + 1.2 * math.sin(3 * ph))
+      end
+      return 1
+    end,
+  } }, function()
+    local K = S.K
+    eq(K.pre_begin({ "tr" }, {}), true)
+    pre_run_out()
+    local rec = K.track_records_pending["tr"]
+    eq(rec.st["68"], nil, "not heard as G#4")
+    eq(rec.lo_st, 80); eq(rec.hi_st, 80)
+  end)
+end)
+
+-- The range scan on one held note `midi` with harmonic amplitudes `mix`: the record's lowest and highest note, and
+-- the notes it tallied
+local function pre_scan_held(midi, mix)
+  local hz = 440 * 2 ^ ((midi - 69) / 12)
+  local lo, hi, st
+  pre_world({ stubs = {
+    GetAudioAccessorSamples = function(_, rate, _, t, n, buf)
+      for i = 1, n do
+        local ph, v = 2 * math.pi * hz * (t + (i - 1) / rate), 0
+        for k, a in ipairs(mix) do if k * hz < rate / 2 then v = v + a * math.sin(k * ph) end end
+        buf[i] = 0.3 * v
+      end
+      return 1
+    end,
+  } }, function()
+    local K = S.K
+    eq(K.pre_begin({ "tr" }, {}), true)
+    pre_run_out()
+    local rec = K.track_records_pending["tr"]
+    lo, hi, st = rec.lo_st, rec.hi_st, rec.st
+  end)
+  return lo, hi, st
+end
+
+-- Every dip is judged by its depth between samples (WEB-65): the quick read heard an E4 with a strong 3rd overtone
+-- an octave down (E3), under the line for a second read
+test("pre_scan_hears_e4_with_strong_3rd_overtone", function()
+  local lo, hi = pre_scan_held(64, { 1, 0.2, 1.2 })
+  eq(lo, 64); eq(hi, 64)
+end)
+
+-- The second read is at 44100 Hz (WEB-65): at 22050 a B5 with strong upper overtones matched best at three periods
+test("pre_scan_hears_b5_with_strong_upper_overtones", function()
+  local lo, hi = pre_scan_held(83, { 1, 1, 1, 1, 1, 1 })
+  eq(lo, 83); eq(hi, 83)
+end)
+
+-- A low reading is read again on a block long enough to hold its period (WEB-65): on 512 samples at 44100 a C3 with
+-- a weak fundamental could only be heard as one of its overtones
+test("pre_scan_hears_low_note_with_weak_fundamental", function()
+  local lo, hi = pre_scan_held(48, { 0.3, 0.2, 0.2, 0.2, 1.5, 1.5, 0.3, 0.3 })
+  eq(lo, 48); eq(hi, 48)
+end)
+
+-- The analysis' own detector (48 kHz, block 1024) judged an A5 with strong upper overtones by its whole-sample dips
+-- and read it an octave down (WEB-65)
+test("detector_hears_a5_with_strong_upper_overtones", function()
+  local hz = 440 * 2 ^ ((81 - 69) / 12)
+  local b = {}
+  for i = 1, 1024 do
+    local ph, v = 2 * math.pi * hz * (0.3 + (i - 1) / 48000), 0
+    for k = 1, 6 do v = v + math.sin(k * ph) end
+    b[i] = 0.3 * v
+  end
+  local _, f = S.yin_process_block(b, 48000, { block_size = 1024, min_freq = 65, max_freq = 1200, threshold = 0.15 })
+  near(f, hz, hz * 0.003, "A5, not A4")
+end)
+
 test("pre_take_with_no_audio_is_skipped", function()
   pre_world({ silent = "tk_b" }, function(w)
     local K = S.K
