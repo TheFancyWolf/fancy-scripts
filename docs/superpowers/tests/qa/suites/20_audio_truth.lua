@@ -128,6 +128,7 @@ return function(QA)
     t.timeout(300)
     Q.reopen(t)
     local cases = { { file = "high_Gs5_3rd", midi = 80, hz = 830.61 }, { file = "mid_E4_3rd", midi = 64, hz = 329.63 },
+      { file = "mid_D4_3rd", midi = 62, hz = 293.66 },
       { file = "high_B5_upper", midi = 83, hz = 987.77 } }
     H.main(function()
       for _, c in ipairs(cases) do
@@ -142,6 +143,33 @@ return function(QA)
       local an, notes = data.analysis or {}, data.notes or {}
       t.note(c.file, tostring(an.auto_lo_st) .. " to " .. tostring(an.auto_hi_st) .. ", note "
         .. (#notes > 0 and string.format("%.2f", notes[1].avg_note) or "none"))
+      t.ok(an.auto_lo_st == c.midi and an.auto_hi_st == c.midi,
+        c.file .. ": the range scan hears MIDI " .. c.midi .. " only (heard " .. tostring(an.auto_lo_st) .. " to "
+        .. tostring(an.auto_hi_st) .. ")")
+      t.ok(#notes == 1 and math.abs(P.cents(notes[1].avg_note, P.hz_to_midi(c.hz))) <= DETECT_CENTS,
+        c.file .. " is read at its pitch under the Auto range")
+    end
+  end)
+
+  -- WEB-67: the range scan's second read searched only up to 1200 Hz and heard E6 and above an octave down, so the
+  -- Auto range stopped under them. Each alone on a track of its own, as above
+  H.case(SUITE, "auto_range_hears_e6_and_g6", function(t)
+    t.timeout(300)
+    Q.reopen(t)
+    local cases = { { file = "high_E6", midi = 88, hz = 1318.51 }, { file = "high_G6", midi = 91, hz = 1567.98 } }
+    H.main(function()
+      for _, c in ipairs(cases) do
+        local tr = Q.add_track(Q.QA_PREFIX .. "Temp " .. c.file)
+        Q.add_item(tr, Q.SYNTH .. "/" .. c.file .. ".wav", "temp_" .. c.file, 0)
+      end
+      reaper.UpdateArrange()
+    end)
+    for _, c in ipairs(cases) do
+      local take = A.analyze(t, "temp_" .. c.file)
+      local data = P.take_data(take)
+      local an, notes = data.analysis or {}, data.notes or {}
+      t.note(c.file, tostring(an.auto_lo_st) .. " to " .. tostring(an.auto_hi_st) .. ", max " .. tostring(an.max_freq)
+        .. " Hz, note " .. (#notes > 0 and string.format("%.2f", notes[1].avg_note) or "none"))
       t.ok(an.auto_lo_st == c.midi and an.auto_hi_st == c.midi,
         c.file .. ": the range scan hears MIDI " .. c.midi .. " only (heard " .. tostring(an.auto_lo_st) .. " to "
         .. tostring(an.auto_hi_st) .. ")")

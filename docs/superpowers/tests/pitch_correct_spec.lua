@@ -8265,6 +8265,24 @@ test("pre_scan_hears_e4_with_strong_3rd_overtone", function()
   eq(lo, 64); eq(hi, 64)
 end)
 
+-- WEB-66: on v2.43.2 the quick read heard D4 to F4 with a 3rd overtone stronger than the fundamental an octave down
+-- (D3 to F3); judging dips by their fitted depth (WEB-65) fixed every one of them
+test("pre_scan_hears_d4_to_f4_with_strong_3rd_overtone", function()
+  for midi = 62, 65 do
+    local lo, hi = pre_scan_held(midi, { 1, 0.2, 1.2 })
+    eq(lo, midi, "lo " .. midi); eq(hi, midi, "hi " .. midi)
+  end
+end)
+
+-- WEB-67: the second read searched only up to MAX_HZ (1200 Hz), so E6 and every note above it was heard an octave
+-- down. It now searches up to FINE_MAX_HZ, the highest an analysis can reach
+test("pre_scan_hears_e6_to_b6", function()
+  for _, c in ipairs({ { 88, { 1, 0.5, 0.3 } }, { 91, { 1, 0.2, 1.2 } }, { 93, { 1, 1.5, 0.5 } }, { 95, { 1 } } }) do
+    local lo, hi = pre_scan_held(c[1], c[2])
+    eq(lo, c[1], "lo " .. c[1]); eq(hi, c[1], "hi " .. c[1])
+  end
+end)
+
 -- The second read is at 44100 Hz (WEB-65): at 22050 a B5 with strong upper overtones matched best at three periods
 test("pre_scan_hears_b5_with_strong_upper_overtones", function()
   local lo, hi = pre_scan_held(83, { 1, 1, 1, 1, 1, 1 })

@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.3
+-- @version 2.43.4
 -- @changelog
---   Fixed: notes with strong overtones are heard in their own octave, by the analysis and by Find Range and Key.
+--   Fixed: Find Range and Key hears held notes from E6 up to B6 in their own octave.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -2394,9 +2394,14 @@ end
 -- FINE_RATE is 44100 (WEB-65): at 22050 a G#5 to C6 with strong 4th to 6th overtones (under 4 samples a cycle) still
 -- matched best at two or three periods. Swept on 2026-12-03 through the detector (E2 to D6, 17 overtone mixes, noise,
 -- vibrato, 4 phases): 0 wrong apart from voices with almost no fundamental, where 22050 had 62 more.
+-- The second read searches up to FINE_MAX_HZ, the highest an analysis can reach (K.LIMITS.max_freq), while the quick
+-- read stops at MAX_HZ (WEB-67): with both at 1200 every note from E6 up was heard an octave down, so Auto's range
+-- (and an out-of-range listen) stopped an octave under a held E6 to B6. Swept on 2026-12-03 (E2 to B6, same mixes):
+-- E6 to B6 2174 of 2176 wrong before, 0 now; E2 to D#6 unchanged.
 K.PRE = { RATE = 11025, BLOCK = 512, STEP_S = 0.1, MIN_HZ = 65, MAX_HZ = 1200, THRESHOLD = 0.15, MIN_FRAMES = 30,
   KEY_MIN_FRAMES = 100, TRIM = 0.02, MARGIN_LO_ST = 3, MARGIN_HI_ST = 4, KEY_CLOSE = 0.05, SHARE = 0.25,
-  HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 44100, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75 }
+  HELD_FRAMES = 3, HELD_SPREAD_ST = 1, FINE_RATE = 44100, FINE_BLOCK = 512, FINE_FROM_HZ = 400, FINE_LO = 0.75,
+  FINE_MAX_HZ = K.LIMITS.max_freq[2] }
 -- Krumhansl-Kessler key profiles (index 1 = the tonic)
 K.PRE.MAJOR = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 }
 K.PRE.MINOR = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 }
@@ -2699,7 +2704,7 @@ K.pre_wants_fine = function(freq, cands, detect_rate)
 end
 
 --- The pitch of a frame read at `freq` (K.pre_wants_fine) at pre.t, read again at K.PRE.FINE_RATE centred on the
---- same block (`block_s` long) between K.PRE.FINE_LO * freq and MAX_HZ: an octave-down reading of a high note becomes
+--- same block (`block_s` long) between K.PRE.FINE_LO * freq and FINE_MAX_HZ: an octave-down reading of a high note becomes
 --- the note. The block is FINE_BLOCK samples, or twice that when the lowest pitch searched has a period longer than
 --- FINE_BLOCK / 2 (the longest a block lets the detector see). `freq` when the second read gives nothing.
 K.pre_fine = function(pre, freq, block_s)
@@ -2714,7 +2719,7 @@ K.pre_fine = function(pre, freq, block_s)
   local got = reaper.GetAudioAccessorSamples(pre.accessor, P.FINE_RATE, state.num_channels,
     pre.t + (block_s - fine_s) / 2, n, buf)
   if not (got and got > 0) then return freq end
-  local params = { block_size = n, min_freq = lo, max_freq = P.MAX_HZ, threshold = P.THRESHOLD }
+  local params = { block_size = n, min_freq = lo, max_freq = P.FINE_MAX_HZ, threshold = P.THRESHOLD }
   local _, fine = yin_process_block(buf, rate, params)
   return fine or freq
 end
@@ -19030,7 +19035,7 @@ do
     for _, r in ipairs(VOCAL_RANGES) do range_texts[#range_texts + 1] = r.name end
     local lo_st = math.floor(freq_to_note(K.PRE.MIN_HZ))
     local widest = lo_st
-    for st = lo_st, math.ceil(freq_to_note(K.PRE.MAX_HZ)) do
+    for st = lo_st, math.ceil(freq_to_note(K.PRE.FINE_MAX_HZ)) do
       if hdr_text_w(midi_to_name(st)) > hdr_text_w(midi_to_name(widest)) then widest = st end
     end
     range_texts[#range_texts + 1] = K.pre_range_text(widest, widest)

@@ -19,7 +19,7 @@ local E4 = 329.6276
 G.FILES = {
   "steady_A3", "scale_Cmaj", "detuned_Cmaj", "glide_A3_E4", "vibrato_A3", "octave_jump", "low_E2", "high_C6",
   "quiet", "clipped", "silence", "noise", "steady_A3_44k", "steady_A3_96k", "steady_A3_stereo", "steady_A3_24bit",
-  "long_10min", "high_D6", "high_Gs5_3rd", "mid_E4_3rd", "high_B5_upper",
+  "long_10min", "high_D6", "high_Gs5_3rd", "mid_E4_3rd", "high_B5_upper", "mid_D4_3rd", "high_E6", "high_G6",
 }
 
 -------------------------------------------------------------------------------
@@ -178,6 +178,11 @@ end
 add("high_Gs5_3rd", with_overtones(830.61, { 1, 0.2, 1.2 }))
 add("mid_E4_3rd", with_overtones(329.63, { 1, 0.2, 1.2 }))
 add("high_B5_upper", with_overtones(987.77, { 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 }))
+-- WEB-66: the quick read heard D4 to F4 with a strong 3rd overtone an octave down (fixed by WEB-65)
+add("mid_D4_3rd", with_overtones(293.66, { 1, 0.2, 1.2 }))
+-- WEB-67: the range scan's second read stopped at 1200 Hz, so every note from E6 up was heard an octave down
+add("high_E6", function() return voiced(steady(1318.51, 3)) end)
+add("high_G6", function() return voiced(steady(1567.98, 3)) end)
 add("quiet", function()
   local f = voiced(steady(220, 3))
   local peak = 0
