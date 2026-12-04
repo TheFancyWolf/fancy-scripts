@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.44.0
+-- @version 2.45.0
 -- @changelog
---   Added: a Pitch Envelope lane under the notes shows the item's own pitch envelope and its points (press E, or More > Layers). Drag its top edge to resize it.
+--   Changed: Slide In starts at 0% (the slide into a note stays as sung until you raise it). Fixed: a correction that follows a fast pitch jump no longer leaves a bump after it (the envelope is written ahead of the pitch shifter's delay).
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -195,7 +195,7 @@ local DEFAULTS = {
   separation = 0.5,          -- 0–1 how readily the analysis splits notes (see K.separation_params)
   correct_mode = 0,          -- 0 Natural, 1 Classic, 2 Hard
   tighten = 0,               -- 0–1 how much of a note's wobble is taken out
-  slide_in = 1,              -- 0–1 how much of Tighten reaches the slide into a note (1 = all of it)
+  slide_in = 0,              -- 0–1 how much of Tighten reaches the slide into a note (0 = the slide as sung, 1 = all of it)
   note_bar_size = 2,         -- Settings > Appearance: the note action bar's size, an index into K.NOTE_BAR_SIZES (Medium)
 }
 -- Analysis engine (Settings > Advanced DSP): the values of the default presets, so a preset table and its default pick
@@ -4503,7 +4503,21 @@ local function extract_note_features(note, preserve_controls)
   end
 
 
-  note.smooth = smooth_pitch   -- the lightly smoothed pitch Tighten works on (K.tighten_line)
+  -- The pitch Tighten takes away (K.tighten_line): the smooth pitch, but the frame's own pitch where the two lie
+  -- apart. The smoothing spreads a fast jump (a semitone within a frame or two) over about four frames, and a
+  -- correction made from that line leaves a bump of up to half a semitone right after the jump. A frame further
+  -- than K.FOLLOW.MISREAD_ST from the smooth pitch is a misread (an octave error), not a jump: it keeps the smooth one.
+  local follow = {}
+  for i = 1, #raw_pitch do
+    local d = raw_pitch[i] - smooth_pitch[i]
+    local mag = math.abs(d)
+    local w = smoothstep((mag - K.FOLLOW.NEAR_ST) / (K.FOLLOW.FAR_ST - K.FOLLOW.NEAR_ST))
+      * (1 - smoothstep((mag - K.FOLLOW.MISREAD_ST) / K.FOLLOW.MISREAD_FADE_ST))
+    follow[i] = (w > 0) and smooth_pitch[i] + d * w or smooth_pitch[i]
+  end
+
+  note.smooth = smooth_pitch   -- the lightly smoothed pitch: the note's body, landing and pitch points are read on it
+  note.follow = follow         -- the pitch Tighten takes away (K.tighten_line)
   note.smart_spots = smart_spots
 
   -- Default controls: NO correction (green preview = raw pitch). Every value of K.NOTE_CONTROLS starts unset.
@@ -4830,6 +4844,10 @@ end
 K.TIGHTEN_BODY_ST = 0.5     -- the note's body: from its first to its last frame this close to its centre
 K.TIGHTEN_WINDOW_S = 0.4    -- the time window at 0 %
 K.TIGHTEN_FADE = 0.1        -- the first tenth of the dial fades the correction in
+-- note.follow (extract_note_features), in semitones between a frame's pitch and the smooth pitch: up to NEAR_ST
+-- the smooth pitch is used, from FAR_ST the frame's own, and from MISREAD_ST the smooth one again, faded over
+-- MISREAD_FADE_ST (a real jump inside one note does not leave the smooth line that far behind)
+K.FOLLOW = { NEAR_ST = 0.10, FAR_ST = 0.25, MISREAD_ST = 2.0, MISREAD_FADE_ST = 1.0 }
 
 --- The body of `note`: the frame indices `a, b` from its first to its last frame whose smoothed pitch is within
 --- K.TIGHTEN_BODY_ST of the note's centre, or nil when the note has fewer than 3 frames, no `smooth` line, or fewer
@@ -4874,7 +4892,8 @@ K.slide_landing = function(note, a, hop)
 end
 
 --- The per-frame pitch (semitones) Tighten takes away from `note`, or nil when it takes nothing (Tighten at 0, or
---- a note with no body to measure). Its Tighten and Slide In are the ones in force: its own, else the item's
+--- a note with no body to measure). It is measured on note.follow (the smooth pitch that keeps up with a fast jump;
+--- a note without one, on note.smooth); the body and the landing are found on note.smooth. Its Tighten and Slide In are the ones in force: its own, else the item's
 --- (get_effective). No REAPER calls.
 --- The body (K.note_body) is measured on its own, so the slide does not bend its line. The slide into the note
 --- (the frames before its landing, K.slide_landing) and the release after the body are tightened by the same
@@ -4891,9 +4910,13 @@ K.tighten_line = function(note)
   amount = math.min(1, amount)
   local nf, centre = #frames, note.avg_note
 
+  local fl = note.follow
+  if not fl or #fl ~= nf then fl = sm end
+
   local tc = note.tighten_cache
-  if not (tc and tc.frames == frames and tc.smooth == sm and tc.avg == centre and tc.amount == amount) then
-    tc = { frames = frames, smooth = sm, avg = centre, amount = amount, raw = false }
+  if not (tc and tc.frames == frames and tc.smooth == sm and tc.follow == fl and tc.avg == centre
+          and tc.amount == amount) then
+    tc = { frames = frames, smooth = sm, follow = fl, avg = centre, amount = amount, raw = false }
     note.tighten_cache = tc
     local a, b = K.note_body(note)
     local hop = (frames[nf].time - frames[1].time) / (nf - 1)
@@ -4906,8 +4929,8 @@ K.tighten_line = function(note)
         return line
       end
       local dev_body, dev_all = {}, {}
-      for i = a, b do dev_body[#dev_body + 1] = sm[i] - centre end
-      for i = 1, nf do dev_all[i] = sm[i] - centre end
+      for i = a, b do dev_body[#dev_body + 1] = fl[i] - centre end
+      for i = 1, nf do dev_all[i] = fl[i] - centre end
       local body, all = filtered(dev_body), filtered(dev_all)
       local land = K.slide_landing(note, a, hop)
       local raw = {}
@@ -4923,7 +4946,7 @@ K.tighten_line = function(note)
   if not raw then return nil end
 
   local tol = math.max(0, tonumber(get_effective(note, "tolerance")) or 0) / 100
-  local slide = math.max(0, math.min(1, tonumber(get_effective(note, "slide_in")) or 1))
+  local slide = math.max(0, math.min(1, tonumber(get_effective(note, "slide_in")) or DEFAULTS.slide_in))
   if tc.tol ~= tol or tc.slide ~= slide then
     local out = {}
     for i = 1, nf do
@@ -6626,6 +6649,88 @@ K.take_rate = function(take)
   return rate
 end
 
+-- How late REAPER's pitch shifters apply a take pitch envelope: the shift heard at a moment is the envelope's value
+-- some milliseconds earlier, so a correction that follows a fast pitch jump arrives after it (a jump of a semitone
+-- in 16 ms came out as a bump of half a semitone). Measured in REAPER 7.86 (elastique 3.3.3) on 137 envelope steps
+-- per engine, on four singers from C3 to C5; a render of the project gave the same samples as the take audio accessor
+-- the steps were read through. Soloist's monophonic modes wait about one and a half periods of the sung pitch (13 ms
+-- on a C3, 5 ms on a G4), the others a fixed time. periods: periods of the sung pitch; s: seconds added to them.
+K.ENGINE_DELAY = {
+  soloist = { periods = 1.5, s = 0.0018 },
+  speech = { periods = 0, s = 0.0115 },
+  elastique = { periods = 0, s = 0.0065 },   -- Pro and Efficient
+}
+K.ENGINE_DELAY_BLEND_S = 0.060   -- from one note to the next, the delay changes over this long around their boundary
+K.ENGINE_DELAY_GAP_S = 1e-6      -- two points the delay would put on one moment are kept this far apart
+
+--- The delay (an entry of K.ENGINE_DELAY) of the pitch shift mode called `name` (as PITCHMODE_FLAT names it), or nil
+--- for a mode that was not measured: its envelope is written where the notes are, as before.
+K.engine_delay_of = function(name)
+  if type(name) ~= "string" then return nil end
+  local l = name:lower()
+  if not l:find("lastique 3", 1, true) then return nil end
+  if l:find("soloist", 1, true) then
+    return l:find("speech", 1, true) and K.ENGINE_DELAY.speech or K.ENGINE_DELAY.soloist
+  end
+  if l:find(" pro ", 1, true) or l:find(" efficient ", 1, true) then return K.ENGINE_DELAY.elastique end
+  return nil
+end
+
+--- The delay of the pitch shift mode `take` plays with (its I_PITCHMODE), or nil: not measured, or the project's
+--- default mode (-1), which a script cannot read.
+K.engine_delay = function(take)
+  local value = take and reaper.GetMediaItemTakeInfo_Value(take, "I_PITCHMODE") or nil
+  if type(value) ~= "number" or value < 0 then return nil end
+  if not K.pitchmode_names then
+    K.pitchmode_names = {}
+    for _, entry in ipairs(PITCHMODE_FLAT) do K.pitchmode_names[entry.value] = entry.name end
+  end
+  return K.engine_delay_of(K.pitchmode_names[math.floor(value)])
+end
+
+--- The points K.write_take_envelope writes for the correction `build` (K.correction_build): thinned to a cent, in
+--- take time (item seconds times `rate`), each moved earlier by the engine's delay (`delay`: an entry of
+--- K.ENGINE_DELAY, nil = none). A delay counted in periods uses the pitch of the note the point lies in (`notes`,
+--- their avg_note), going from one note's delay to the next's around their boundary. Returns { time, val }, in
+--- time order. Pure (no REAPER calls); K.envelope_check compares the item's envelope with the same list.
+K.envelope_points = function(build, notes, item_len, rate, delay)
+  local out = {}
+  local delay_at
+  if delay and delay.periods ~= 0 then
+    local list = {}
+    for _, n in ipairs(notes or {}) do
+      if type(n.avg_note) == "number" and type(n.start_time) == "number" and type(n.end_time) == "number" then
+        list[#list + 1] = { t0 = n.start_time, t1 = n.end_time,
+                            d = delay.periods / (440 * 2 ^ ((n.avg_note - 69) / 12)) + delay.s }
+      end
+    end
+    table.sort(list, function(a, b) return a.t0 < b.t0 end)
+    local half, j = K.ENGINE_DELAY_BLEND_S * 0.5, 1
+    delay_at = function(t)   -- asked with times that only grow
+      if #list == 0 then return delay.s end
+      while list[j + 1] and t > (list[j].t1 + list[j + 1].t0) * 0.5 + half do j = j + 1 end
+      local a, b = list[j], list[j + 1]
+      if not b then return a.d end
+      local u = (t - ((a.t1 + b.t0) * 0.5 - half)) / (2 * half)
+      if u <= 0 then return a.d end
+      return a.d + (b.d - a.d) * math.min(1, u)
+    end
+  elseif delay then
+    delay_at = function() return delay.s end
+  end
+  local prev
+  for _, pt in ipairs(rdp_simplify(build.points, 0.01)) do
+    local t = math.max(0.0, math.min(item_len, pt.time))
+    if delay_at then
+      t = math.max(0.0, t - delay_at(t))
+      if prev and t <= prev then t = prev + K.ENGINE_DELAY_GAP_S end
+      prev = t
+    end
+    out[#out + 1] = { time = t * rate, val = pt.val }
+  end
+  return out
+end
+
 --- The correction K.write_take_envelope writes for the model `data` of the take `guid`, built with `guid` standing in
 --- as the target (get_effective and K.item_scale read the target's item values from state.session_takes[guid]): nil
 --- when it reaches no note (all bypassed or unedited, or none). Raises when it cannot
@@ -6686,10 +6791,9 @@ K.write_take_envelope = function(guid, data, keep_pitch_mode, take, item, opts)
   if build then
     local SHAPE = 5   -- Bezier
     local TENSION = 0 -- Neutral tension
-    -- 3. Adaptive decimation with sub-cent tolerance (0.01 st / 1 cent)
-    for _, pt in ipairs(rdp_simplify(build.points, 0.01)) do
-      local t = math.max(0.0, math.min(item_len, pt.time)) * rate
-      reaper.InsertEnvelopePointEx(env, -1, t, pt.val, SHAPE, TENSION, 0, true)
+    -- 3. Thinned to a cent and written ahead of the pitch shifter's delay (K.envelope_points)
+    for _, pt in ipairs(K.envelope_points(build, data.notes, item_len, rate, K.engine_delay(take))) do
+      reaper.InsertEnvelopePointEx(env, -1, pt.time, pt.val, SHAPE, TENSION, 0, true)
     end
   end
   reaper.Envelope_SortPointsEx(env, -1)
@@ -7072,11 +7176,8 @@ K.envelope_check = function(guid)
     local ok, build = pcall(K.correction_build, notes, item_len)
     state.target_take_guid = saved
     if not ok then return false end   -- a model this script cannot compute is not called stale
-    -- In take time, as K.write_take_envelope writes it
-    local rate = K.take_rate(take)
-    for _, pt in ipairs(rdp_simplify(build.points, 0.01)) do
-      expected[#expected + 1] = { time = math.max(0.0, math.min(item_len, pt.time)) * rate, val = pt.val }
-    end
+    -- In take time and ahead of the pitch shifter's delay, as K.write_take_envelope writes it
+    expected = K.envelope_points(build, notes, item_len, K.take_rate(take), K.engine_delay(take))
     table.sort(expected, by_time)
   end
 

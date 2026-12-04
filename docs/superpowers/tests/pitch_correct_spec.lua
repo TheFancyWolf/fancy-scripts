@@ -484,12 +484,16 @@ test("slide_in_needs_tighten", function()
   for i = 1, 40 do eq(s0[i], 0, "frame " .. i); eq(s1[i], 0, "frame " .. i) end
 end)
 
-test("slide_in_default_follows_tighten", function()
-  eq(S.DEFAULTS.slide_in, 1)
+-- The factory Slide In is 0 (v2.45.0): a note that is tightened keeps the slide into it as sung, as other pitch
+-- correctors do, until the user raises Slide In
+test("slide_in_default_keeps_the_slide_as_sung", function()
+  eq(S.DEFAULTS.slide_in, 0)
   local sd, n = sung_shifts({ tighten = 1 })
-  local s1 = sung_shifts({ tighten = 1, slide_in = 1 })
-  for i = 1, 40 do eq(sd[i], s1[i], "frame " .. i) end
-  if not S.K.slide_frames(n) then error("no slide") end
+  local s0 = sung_shifts({ tighten = 1, slide_in = 0 })
+  for i = 1, 40 do eq(sd[i], s0[i], "frame " .. i) end
+  local last = S.K.slide_frames(n)
+  if not last then error("no slide") end
+  for i = 1, last do eq(sd[i], 0, "slide frame " .. i) end
 end)
 
 test("slide_landing_takes_the_last_half_semitone", function()
@@ -514,6 +518,131 @@ test("slide_in_cap", function()
     most = math.max(most, math.abs(sh[i]))
   end
   near(most, S.K.SCOOP_MAX_ST, 1e-9, "the far slide frames are pulled by the cap")
+end)
+
+-- Tighten follows a fast pitch jump (v2.45.0) -----------------------------------------------------
+-- Tighten takes away the note's pitch as the analysis read it. The lightly smoothed pitch (note.smooth) spreads a
+-- jump of a semitone over about four frames, so at Tighten 100 % the jump came out as a bump of half a semitone
+-- right after it. note.follow is the pitch Tighten removes: the smooth pitch, but the frame's own where the two
+-- lie apart.
+
+-- A note read by the analysis: `pitches` at an 11.6 ms hop, Tighten 100 %, centred where it was sung
+local function analysed_note(pitches, slide_in)
+  local fr = {}
+  for i, v in ipairs(pitches) do fr[i] = { time = (i - 1) * 0.0116, note = v, rms = 0.05 } end
+  local n = { start_time = 0, end_time = (#pitches - 1) * 0.0116, frames = fr, count = #fr }
+  S.extract_note_features(n)
+  n.controls.tighten, n.controls.slide_in, n.controls.tolerance, n.controls.retune_speed = 1, slide_in or 1, 0, 1
+  return n
+end
+
+-- Eight frames 1.5 st under the note, one frame on the way up, then the note
+local function dip_then_jump()
+  local p = {}
+  for i = 1, 8 do p[i] = 58.5 + 0.02 * i end
+  p[9] = 59.3
+  for i = 10, 70 do p[i] = 60 + 0.02 * math.sin(i * 0.7) end
+  return p
+end
+
+test("tighten_full_flattens_a_fast_jump", function()
+  local n = analysed_note(dip_then_jump())
+  S.K.correction_build({ n }, 1)
+  local worst, at = 0, 0
+  for i = 1, #n.frames do
+    local off = math.abs(n.frames[i].note + n.frame_shifts[i] - n.avg_note)
+    if off > worst then worst, at = off, i end
+  end
+  if worst > 0.12 then error(string.format("frame %d is %.3f st off the flat line", at, worst)) end
+end)
+
+test("follow_is_the_smooth_pitch_on_a_steady_note", function()
+  local p = {}
+  for i = 1, 60 do p[i] = 60 + 0.03 * math.sin(i * 0.9) end
+  local n = analysed_note(p)
+  for i = 1, #p do eq(n.follow[i], n.smooth[i], "frame " .. i) end
+end)
+
+test("follow_does_not_chase_an_octave_error", function()
+  local p = {}
+  for i = 1, 60 do p[i] = (i == 30 or i == 31) and 72 or 60 end
+  local n = analysed_note(p)
+  eq(n.follow[30], n.smooth[30], "first misread frame")
+  eq(n.follow[31], n.smooth[31], "second misread frame")
+end)
+
+test("tighten_without_follow_uses_the_smooth_pitch", function()
+  -- a note built by hand (no analysis): Tighten works on its smooth line, as before
+  local sh, n = sung_shifts({ tighten = 1, slide_in = 1 })
+  eq(n.follow, nil)
+  for i = 1, 40 do near(n.frames[i].note + sh[i], 60, 1e-9, "frame " .. i) end
+end)
+
+-- The envelope is written ahead of the pitch shifter's delay (v2.45.0) ------------------------------
+-- REAPER's pitch shifters apply a take pitch envelope late (measured: K.ENGINE_DELAY). K.envelope_points moves
+-- each point earlier by the delay of the take's engine, so the correction lands on the audio it was made for.
+
+test("engine_delay_by_engine_name", function()
+  local D = S.K.ENGINE_DELAY
+  eq(S.K.engine_delay_of("\xC3\xA9lastique 3.3.3 Soloist - Monophonic"), D.soloist)
+  eq(S.K.engine_delay_of("\xC3\xA9lastique 3.3.3 Soloist - Monophonic [Mid/Side]"), D.soloist)
+  eq(S.K.engine_delay_of("\xC3\xA9lastique 3.3.3 Soloist - Speech"), D.speech)
+  eq(S.K.engine_delay_of("\xC3\xA9lastique 3.3.3 Pro - Preserve Formants (Most Pitches)"), D.elastique)
+  eq(S.K.engine_delay_of("\xC3\xA9lastique 3.3.3 Efficient - Normal"), D.elastique)
+  eq(S.K.engine_delay_of("Rubber Band Library - Default"), nil, "not measured: no advance")
+  eq(S.K.engine_delay_of("Project Default"), nil)
+  eq(S.K.engine_delay_of(nil), nil)
+end)
+
+-- Two notes a C3 (130.81 Hz) and a C4 (261.63 Hz), and a correction point in the middle of each
+local function delay_case()
+  local notes = {
+    { start_time = 1.0, end_time = 2.0, avg_note = 48, frames = { { time = 1.0, note = 48 }, { time = 2.0, note = 48 } } },
+    { start_time = 3.0, end_time = 4.0, avg_note = 60, frames = { { time = 3.0, note = 60 }, { time = 4.0, note = 60 } } },
+  }
+  local build = { points = { { time = 0.004, val = 0 }, { time = 1.5, val = 1 }, { time = 3.5, val = -1 },
+                             { time = 9.0, val = 0 } } }
+  return build, notes
+end
+
+test("envelope_points_without_a_delay_are_the_thinned_build", function()
+  local build, notes = delay_case()
+  local pts = S.K.envelope_points(build, notes, 10, 1, nil)
+  eq(#pts, 4)
+  eq(pts[1].time, 0.004); eq(pts[2].time, 1.5); eq(pts[3].time, 3.5); eq(pts[4].time, 9.0)
+  eq(pts[2].val, 1); eq(pts[3].val, -1)
+end)
+
+test("envelope_points_move_ahead_by_the_engine_delay", function()
+  local build, notes = delay_case()
+  local d = { periods = 1.5, s = 0.0018 }
+  local pts = S.K.envelope_points(build, notes, 10, 1, d)
+  near(pts[2].time, 1.5 - (1.5 / 130.8128 + 0.0018), 1e-6, "the low note waits longer")
+  near(pts[3].time, 3.5 - (1.5 / 261.6256 + 0.0018), 1e-6, "the high note")
+  eq(pts[2].val, 1); eq(pts[3].val, -1)
+  eq(pts[1].time, 0, "never before the item start")
+  local fixed = S.K.envelope_points(build, notes, 10, 1, { periods = 0, s = 0.0115 })
+  near(fixed[2].time, 1.5 - 0.0115, 1e-9); near(fixed[3].time, 3.5 - 0.0115, 1e-9)
+end)
+
+test("envelope_points_keep_their_order_between_two_notes", function()
+  -- a high note straight into a low one: the delay grows across the boundary, the points must not cross
+  local notes = {
+    { start_time = 1.0, end_time = 2.0, avg_note = 72, frames = { { time = 1.0, note = 72 } } },
+    { start_time = 2.0, end_time = 3.0, avg_note = 40, frames = { { time = 2.0, note = 40 } } },
+  }
+  local build = { points = {} }
+  for i = 0, 400 do build.points[i + 1] = { time = 1.8 + i * 0.001, val = math.sin(i) } end
+  local pts = S.K.envelope_points(build, notes, 10, 1, { periods = 1.5, s = 0.0018 })
+  for i = 2, #pts do
+    if pts[i].time <= pts[i - 1].time then error("point " .. i .. " is not after the one before it") end
+  end
+end)
+
+test("envelope_points_are_in_take_time", function()
+  local build, notes = delay_case()
+  local pts = S.K.envelope_points(build, notes, 10, 0.8, { periods = 0, s = 0.010 })
+  near(pts[2].time, (1.5 - 0.010) * 0.8, 1e-9)
 end)
 
 -- Automatic joins (K.correction_build part 2) ----------------------------------------------------
@@ -3923,7 +4052,7 @@ end)
 
 test("value_defaults_are_the_users", function()
   local D = S.DEFAULTS
-  eq(D.separation, 0.5); eq(D.tighten, 0); eq(D.tolerance, 8); eq(D.retune_speed, 1.0); eq(D.slide_in, 1)
+  eq(D.separation, 0.5); eq(D.tighten, 0); eq(D.tolerance, 8); eq(D.retune_speed, 1.0); eq(D.slide_in, 0)
   eq(D.correct_mode, 0, "Natural")
 end)
 
