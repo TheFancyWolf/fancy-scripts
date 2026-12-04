@@ -1,9 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.43.5
+-- @version 2.44.0
 -- @changelog
---   Fixed: vibrato no longer cuts a held note into pieces.
---   Fixed: a stray frame read octaves too high between two short gaps is put back in its octave.
+--   Added: a Pitch Envelope lane under the notes shows the item's own pitch envelope and its points (press E, or More > Layers). Drag its top edge to resize it.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -376,6 +375,14 @@ local K = {
   POINT_MIN_GAP = 3,                                 -- a detected dot this many frames or closer to a stored point is not a point
   POINT_GRAB = Theme.layout.sm * 2,                  -- grab distance around a drawn point, per side
   POINT_EPS = 0.005,                                 -- an offset under half a cent counts as 0
+
+  -- Envelope lane (see K.env_view, K.draw_env_lane): the item's own pitch envelope and its points, under the notes
+  ENV_DOT_R = Theme.layout.xs,                       -- radius of an envelope point's dot
+  ENV_DOT_HOVER_R = Theme.layout.sm,                 -- ... while the pointer rests on it
+  ENV_GRAB = Theme.layout.sm * 2,                    -- how near the pointer must be to a dot to read its value
+  ENV_DOT_GAP = Theme.layout.xs * 2,                 -- dots closer than this on average (one dot's width) are left out
+  ENV_STEP_PX = Theme.layout.xs,                     -- the line takes the envelope's value this often across the view
+  ENV_SCALE_STEPS = { 10, 20, 50, 100, 200, 300, 600, 1200 },   -- the lane's scales in cents (K.env_lane_cents)
 }
 
 local state = {
@@ -431,6 +438,8 @@ local state = {
   point_ghost = nil,    -- { note_idx, frame }: where a double-click on the pitch line would add a point
   points_hover_note = nil, -- note index whose points stay shown: the pointer is in the box around its block and points
   points_zoom_hint = false, -- the hovered note's points are too small to grab (K.points_live): the status says zoom in
+  hovered_env = nil,        -- the envelope point the pointer rests on in the lane: { span, dot, x, y } (K.env_hit), or nil; it reads a value, it takes no press
+  env_link_note = nil,      -- index of the note whose band the pointer is in, in the envelope lane (K.env_note_at): its block gets an outline
   shift_mode = false,   -- true when Shift held before click (zone remap)
   context_menu_note = nil, -- index of note for right-click context menu
   bar_edit = nil,       -- { id, notes, acc, raws, starts }: a top bar value is being dragged on the selected notes (see draw_value)
@@ -446,7 +455,7 @@ local state = {
   view_t1 = nil,        -- (both nil or both set; changed by the wheel in draw_graph, reset when the target changes or the model is analysed or cleared, kept through undo / redo of the same take)
   view_p0 = nil,        -- visible pitch range of the canvas, semitones (MIDI note numbers); nil = fitted to the notes
   view_p1 = nil,        -- (both nil or both set; same lifetime as view_t0 / view_t1, see K.reset_view)
-  view_drag = nil,      -- a drag on the overview strip or the pitch strip: { kind ("t_pan" / "t0" / "t1" / "p_pan" / "p0" / "p1"), start (pointer x or y), a0, a1 (the window when it began) }
+  view_drag = nil,      -- a drag on the overview strip, the pitch strip or the envelope lane's top edge ("env_h": start = pointer y, a0 = the lane's height when it began): { kind ("t_pan" / "t0" / "t1" / "p_pan" / "p0" / "p1"), start (pointer x or y), a0, a1 (the window when it began) }
   note_bar_rect = nil,  -- { x1, y1, x2, y2 }: where the note action bar was drawn last frame (K.draw_note_bar); nil = not drawn
 
   -- Visualization toggles
@@ -454,6 +463,8 @@ local state = {
   show_raw_pitch = true,
   show_smart_spots = true,
   show_preview = true,
+  show_envelope = false,   -- the envelope lane under the notes: the item's own pitch envelope (K.env_view); hidden until asked for (E, Layers)
+  env_lane_px = 0,         -- the envelope lane's height as the user dragged it, in px; 0 = automatic (K.env_lane_h)
   note_bar_size = DEFAULTS.note_bar_size,   -- Settings > Appearance: Small / Medium / Large (K.NOTE_BAR_SIZES)
   note_bar_dx = 0,      -- the note action bar's offset from its place under the note, pixels (its grip; saved)
   note_bar_dy = 0,
@@ -479,7 +490,8 @@ local state = {
   -- K.refresh_project_cache, K.drop_project_cache): takes by GUID (take = pointer, or false when the item is not in
   -- the project; scanned = the full item scan ran), the item of a take, whether a take's pitch envelope is bypassed,
   -- the track of a take (false: none), the Track Default of a track (K.track_defaults) and the Pitched Items row's
-  -- track name and position text of a GUID (K.row_info)
+  -- track name and position text of a GUID (K.row_info), and the Pitch Envelope layer's view of the open take
+  -- (env: { take, notes, n, t0, t1, w, view }, see K.env_view; nil until the layer is shown)
   cache = { count = nil, proj = nil, takes = {}, items = {}, bypass = {}, tracks = {}, trackdef = {}, trackscan = {},
             rowinfo = {} },
   -- The target as loop_body resolved it this frame (see K.frame_target)
@@ -1237,6 +1249,9 @@ K.PERSIST = (function()
   flag("layers", "pitch_show_raw_pitch", state, "show_raw_pitch")
   flag("layers", "pitch_show_preview", state, "show_preview")
   flag("layers", "pitch_show_smart_spots", state, "show_smart_spots")
+  flag("layers", "pitch_show_envelope", state, "show_envelope")
+  -- ... and the envelope lane's height, saved when a drag of its top edge ends or the edge is double-clicked
+  number("layers", "pitch_env_lane_h", state, "env_lane_px", { 0 }, "%.0f")
 
   -- Appearance: the note action bar's size, saved when the Settings combo changes
   choice("appearance", "pitch_note_bar_size", state, "note_bar_size", { 1, 2, 3 })
@@ -1333,6 +1348,7 @@ K.drop_project_cache = function()
   cache.count, cache.proj = nil, nil
   cache.takes, cache.items, cache.bypass, cache.tracks, cache.trackdef = {}, {}, {}, {}, {}
   cache.trackscan, cache.rowinfo = {}, {}
+  cache.env = nil
 end
 
 --- Once per frame, before anything reads the cache: one GetProjectStateChangeCount call and one EnumProjects call;
@@ -9332,6 +9348,430 @@ K.points_shown = function(n_idx, hovered)
     or state.selected_note == n_idx or state.selected_notes[n_idx] == true)
 end
 
+--- The envelope lane shows the take's own Pitch envelope, as the item holds it: one line around one zero line, in a
+--- lane of its own under the notes (K.draw_env_lane). The view is still read per note (K.env_spans): a note's
+--- stretch is the unit that decides whether its dots fit.
+
+--- Pure: the stretch of [t0, t1] each note stands for, in time order: { { note, t0, t1 } ... }. Two notes that touch
+--- divide at their shared edge, a gap between two notes in its middle, and the first and last note take what lies
+--- before and after them. Only notes with controls count; {} when there is none.
+K.env_spans = function(notes, t0, t1)
+  local spans = {}
+  if not notes or t1 <= t0 then return spans end
+  local list = {}
+  for _, note in ipairs(notes) do
+    if note.controls then list[#list + 1] = note end
+  end
+  for i, note in ipairs(list) do
+    local a = (i == 1) and t0 or (list[i - 1].end_time + note.start_time) * 0.5
+    local b = (i == #list) and t1 or (note.end_time + list[i + 1].start_time) * 0.5
+    a, b = math.max(a, t0), math.min(b, t1)
+    if b > a then spans[#spans + 1] = { note = note, t0 = a, t1 = b } end
+  end
+  return spans
+end
+
+--- Pure: true when n dots across width_px (first dot to last) are on average at least one dot's width (K.ENV_DOT_GAP) apart. Closer than
+--- that they would touch: the stretch is drawn as the line alone.
+K.env_dots_fit = function(n, width_px)
+  return n < 2 or width_px / (n - 1) >= K.ENV_DOT_GAP
+end
+
+--- The take's Pitch envelope over the visible window [t0, t1] (item seconds, w px wide), one span per note:
+--- { missing, spans = { { note, t0, t1, line = { { t, st } ... }, dots = { { t, st } ... }, show_dots } ... } }.
+--- missing: the take has no Pitch envelope (no spans then). dots: the item's own points inside the span. line: the
+--- envelope's value as REAPER plays it (Envelope_Evaluate: the script's points are Bezier, so a straight line between
+--- two dots would be up to a cent off) at the span's ends, at every dot that is drawn (show_dots: K.env_dots_fit)
+--- and every K.ENV_STEP_PX px between, in time order. Times are item seconds: the envelope runs in take time, item seconds times the play rate.
+--- Only the window is read (the first point from GetEnvelopePointByTimeEx), and only once per project state, model
+--- and view: the result is kept in state.cache.env, which K.drop_project_cache clears.
+K.env_view = function(take, notes, t0, t1, w)
+  local kept = state.cache.env
+  local n = notes and #notes or 0
+  if kept and kept.take == take and kept.notes == notes and kept.n == n and kept.t0 == t0 and kept.t1 == t1
+     and kept.w == w then
+    return kept.view
+  end
+  local view = { missing = false, spans = {} }
+  state.cache.env = { take = take, notes = notes, n = n, t0 = t0, t1 = t1, w = w, view = view }
+  local env = take and reaper.GetTakeEnvelopeByName(take, "Pitch") or nil
+  if not env then
+    view.missing = true
+    return view
+  end
+  if t1 <= t0 or w <= 0 then return view end
+  local spans = K.env_spans(notes, t0, t1)
+  if #spans == 0 then return view end
+
+  -- The points of the window, in item seconds
+  local rate = K.take_rate(take)
+  local points = {}
+  local total = reaper.CountEnvelopePointsEx(env, -1) or 0
+  local idx = math.max(0, reaper.GetEnvelopePointByTimeEx(env, -1, t0 * rate) or 0)
+  while idx < total do
+    local ok, pt, val = reaper.GetEnvelopePointEx(env, -1, idx)
+    if not ok or not pt then break end
+    local t = pt / rate
+    if t > t1 then break end
+    if t >= t0 then points[#points + 1] = { t = t, st = val or 0 } end
+    idx = idx + 1
+  end
+
+  local step = K.ENV_STEP_PX * (t1 - t0) / w
+  local by_t = function(a, b) return a.t < b.t end
+  local function value_at(t)
+    local _, val = reaper.Envelope_Evaluate(env, t * rate, 0, 0)
+    return val or 0
+  end
+  local next_point = 1
+  for s_idx, span in ipairs(spans) do
+    local dots, line = {}, {}
+    local last = s_idx == #spans
+    -- A point on a division belongs to the span that starts there (the last span keeps its own end)
+    while points[next_point] and (points[next_point].t < span.t1 or last) do
+      local p = points[next_point]
+      if p.t >= span.t0 then dots[#dots + 1] = p end
+      next_point = next_point + 1
+    end
+    -- The line passes through the dots that are drawn. Where they are left out (too many to tell apart) the
+    -- values every K.ENV_STEP_PX px are the line, so a zoomed-out view never draws more than its width asks for
+    -- Their room is the stretch the dots themselves take, first to last: a span also holds half of each rest
+    -- beside its note, where the script writes no points, and that room would hide a crowd on a short note
+    local room = #dots > 1 and (dots[#dots].t - dots[1].t) / (t1 - t0) * w or 0
+    span.show_dots = K.env_dots_fit(#dots, room)
+    if span.show_dots then
+      for i = 1, #dots do line[i] = dots[i] end
+    end
+    line[#line + 1] = { t = span.t0, st = value_at(span.t0) }
+    line[#line + 1] = { t = span.t1, st = value_at(span.t1) }
+    local k = 1
+    while span.t0 + k * step < span.t1 do
+      local t = span.t0 + k * step
+      line[#line + 1] = { t = t, st = value_at(t) }
+      k = k + 1
+    end
+    table.sort(line, by_t)
+    span.dots, span.line = dots, line
+    view.spans[#view.spans + 1] = span
+  end
+  return view
+end
+
+--- E, and More > Layers > Pitch Envelope: show or hide the envelope lane. One saved setting, written at once.
+K.toggle_envelope = function()
+  state.show_envelope = not state.show_envelope
+  K.save_settings("layers")
+end
+
+--- Pure: the height of the envelope lane, in whole pixels, out of the room_h px it shares with the note area, for a
+--- text line of line_h px. Automatic (wanted nil or 0): a third of the room, never under two text lines and never
+--- over five. A height the user dragged (wanted, px; state.env_lane_px): that height, never under two text lines
+--- and never over half the room.
+K.env_lane_h = function(room_h, line_h, wanted)
+  if wanted and wanted > 0 then
+    return math.floor(math.max(line_h * 2, math.min(room_h * 0.5, wanted)))
+  end
+  return math.floor(math.max(line_h * 2, math.min(line_h * 5, room_h / 3)))
+end
+
+--- Where the notes are, in the lane: a band per note (K.env_bands) in the hue of the note's own border, faint so the
+--- envelope stays the strongest thing there. Its alpha: at rest (a subtle guide), for a selected note, a step more
+--- while the note or its band is under the pointer, and a gain for a bypassed note (its grey is close to the lane's
+--- ground).
+--- The theme's own table: the envelope colour is fitted on these (Theme.env_band_alpha).
+K.ENV_BAND_ALPHA = Theme.env_band_alpha
+
+--- Pure: the index of the note whose stretch holds the item time t (its start counts, its end does not), or nil in
+--- a rest.
+K.env_note_at = function(notes, t)
+  if not notes then return nil end
+  for i, note in ipairs(notes) do
+    if t >= note.start_time and t < note.end_time then return i end
+  end
+  return nil
+end
+
+--- The bands of the notes that show between x_lo and x_hi: { { x0, x1, col, idx } ... }. A band runs from its note's
+--- start to its end, half of Theme.layout.xs short of each, so two notes that touch keep a gap and the join shows;
+--- a note thinner than that still gets a pixel. col: the note's border hue (untouched, edited or bypassed, as its
+--- block) at K.ENV_BAND_ALPHA. selected: state.selected_notes; hot: the index of the note under the pointer, on the
+--- notes or in the lane, or nil.
+K.env_bands = function(notes, selected, hot, t_to_x, x_lo, x_hi, C)
+  local bands = {}
+  if not notes then return bands end
+  local inset, A = Theme.layout.xs * 0.5, K.ENV_BAND_ALPHA
+  for i, note in ipairs(notes) do
+    local a, b = t_to_x(note.start_time), t_to_x(note.end_time)
+    if b > x_lo and a < x_hi then
+      local x0, x1 = a + inset, b - inset
+      if x1 - x0 < 1 then
+        x0 = (a + b) * 0.5 - 0.5
+        x1 = x0 + 1
+      end
+      x0, x1 = math.max(x_lo, x0), math.min(x_hi, x1)
+      if x1 > x0 then
+        local bypassed = (note.controls and note.controls.bypassed) and true or false
+        local hue = bypassed and C.note_bypassed_border
+          or (K.is_note_modified(note) and C.note_edited_border or C.note_border)
+        local alpha = ((selected and selected[i]) and A.selected or A.rest) + (hot == i and A.hover or 0)
+        if bypassed then alpha = math.min(1, alpha * A.bypassed_gain) end
+        bands[#bands + 1] = { x0 = x0, x1 = x1, col = Theme.with_alpha(hue, alpha), idx = i }
+      end
+    end
+  end
+  return bands
+end
+
+--- A double-click on a note's band: that note, and only it, is selected (as a click on its block). No such note:
+--- nothing.
+K.env_select_note = function(idx)
+  if not (idx and state.notes and state.notes[idx]) then return end
+  state.selected_note = idx
+  state.selected_notes = { [idx] = true }
+end
+
+--- The lane's top edge, the line between the note area and the lane at edge_y, is its resize handle. True when a
+--- pointer at height my is within its reach: Theme.layout.xs above the line (the notes end there) to
+--- Theme.layout.sm below it (the lane's own top padding, where no dot can be).
+K.env_edge_hit = function(my, edge_y)
+  return my >= edge_y - Theme.layout.xs and my <= edge_y + Theme.layout.sm
+end
+K.ENV_EDGE_TIP = "Drag to resize the pitch envelope lane.\n\nDouble-click: automatic height."
+
+--- Pure: the lane's height after its top edge was dragged dy px (down = positive = shorter) from a height of h0,
+--- within K.env_lane_h's limits for a dragged height.
+K.env_lane_dragged = function(h0, dy, room_h, line_h)
+  return K.env_lane_h(room_h, line_h, math.max(1, h0 - dy))
+end
+
+--- One frame of a drag of the lane's top edge (vd: state.view_drag of kind "env_h", my: the pointer): the height
+--- follows the pointer once it has moved Theme.layout.xs, so a press alone, or a click that wobbles, leaves an
+--- automatic height automatic. Not saved here.
+K.env_lane_drag = function(vd, my, room_h, line_h)
+  if math.abs(my - vd.start) >= Theme.layout.xs then vd.moved = true end
+  if vd.moved then state.env_lane_px = K.env_lane_dragged(vd.a0, my - vd.start, room_h, line_h) end
+end
+
+--- The drag of the lane's top edge ended: the height is saved (with the layers).
+K.env_lane_drag_end = function()
+  K.save_settings("layers")
+end
+
+--- A double-click on the lane's top edge: the automatic height again, saved.
+K.env_lane_reset = function()
+  state.env_lane_px = 0
+  K.save_settings("layers")
+end
+
+--- Pure: the lane's scale in cents, the same above and below zero: the largest shift in the view (line and dots of
+--- every span), rounded up to one of K.ENV_SCALE_STEPS, beyond the last to whole octaves; never under the first, so
+--- a flat envelope still has a scale. nil or an envelope-less view: the first step.
+K.env_lane_cents = function(view)
+  local peak = 0
+  if view then
+    for _, span in ipairs(view.spans) do
+      for _, p in ipairs(span.line) do peak = math.max(peak, math.abs(p.st)) end
+      for _, p in ipairs(span.dots) do peak = math.max(peak, math.abs(p.st)) end
+    end
+  end
+  local cents = peak * 100 - 1e-6   -- a shift of exactly a step stays on that step
+  local steps = K.ENV_SCALE_STEPS
+  for _, step in ipairs(steps) do
+    if cents <= step then return step end
+  end
+  return math.ceil(cents / 1200) * 1200
+end
+
+--- The lane's value-to-y mapping for a scale of `cents`: zero in the middle of lane ({ x, y, w, h }), the scale's
+--- value Theme.layout.sm inside its top and bottom edge, up = raised. Returns function(st) -> y.
+K.env_lane_y = function(lane, cents)
+  local mid = lane.y + lane.h * 0.5
+  local per_st = (lane.h * 0.5 - Theme.layout.sm) / (cents / 100)
+  return function(st) return mid - st * per_st end
+end
+
+--- Pure: a scale label of the lane, in signed whole cents: "+50¢", "-50¢", "0".
+K.env_scale_label = function(cents)
+  if cents == 0 then return "0" end
+  return string.format("%s%d\xC2\xA2", cents > 0 and "+" or "-", math.abs(cents))
+end
+
+--- Draw the envelope lane from its view (K.env_view) on the scale `cents` (K.env_lane_cents). lane: { x, y, w, h,
+--- gutter_x, right }: the lane proper is as wide as the note area (x, w); its scale column starts at gutter_x (the
+--- note-name column's width) and its ground runs on to `right` (the corner under the pitch strip). From the bottom
+--- up: ground, scale column with "+N¢" / "0" / "-N¢" (the 0 only from three text lines of line_h px; a label wider
+--- than the column loses its cent sign), a line along the top, a band under each note (lane.bands), the one
+--- dashed zero line, the envelope as one line through every span (a span's line starts on the value the one before
+--- ended on), a dot on each of the item's points where they fit, and the playhead (playhead_x, nil when it is not in
+--- view). A take without a Pitch envelope (view.missing) gets the zero line and a sentence on a pill; no view, the
+--- bare lane.
+K.draw_env_lane = function(dctx, draw_list, C, view, lane, cents, t_to_x, line_h, playhead_x)
+  local L = Theme.layout
+  local x0, x1, y0, y1 = lane.x, lane.x + lane.w, lane.y, lane.y + lane.h
+  local mid = y0 + lane.h * 0.5
+  reaper.ImGui_DrawList_AddRectFilled(draw_list, x0, y0, lane.right, y1, C.row)
+  reaper.ImGui_DrawList_AddRectFilled(draw_list, lane.gutter_x, y0, x0, y1, C.gutter_bg)
+  -- Its top edge, the resize handle: stronger and in the handle colour while it is within reach or dragged
+  reaper.ImGui_DrawList_AddLine(draw_list, lane.gutter_x, y0, lane.right, y0,
+    lane.edge_hot and C.handle_hover or C.ruler_edge, lane.edge_hot and 2.0 or 1.0)
+
+  -- The scale, in the column left of the lane
+  local col_w = x0 - lane.gutter_x - L.sm * 2
+  local function label(value, y)
+    local text = K.env_scale_label(value)
+    if (reaper.ImGui_CalcTextSize(dctx, text) or 0) > col_w then text = text:gsub("\xC2\xA2", "") end
+    reaper.ImGui_DrawList_AddText(draw_list, lane.gutter_x + L.sm, y, C.gutter_text, text)
+  end
+  label(cents, y0 + L.xs)
+  label(-cents, y1 - line_h - L.xs)
+  if lane.h >= line_h * 3 then label(0, mid - line_h * 0.5) end
+
+  reaper.ImGui_DrawList_PushClipRect(draw_list, x0, y0, x1, y1, true)
+  -- Where the notes are: a faint band under each (lane.bands, K.env_bands), behind everything else in the lane
+  for _, band in ipairs(lane.bands or {}) do
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, band.x0, y0, band.x1, y1, band.col)
+  end
+  -- Zero: one dashed line across the lane
+  local dash = L.xs
+  local x = x0
+  while x < x1 do
+    reaper.ImGui_DrawList_AddLine(draw_list, x, mid, math.min(x + dash, x1), mid, C.envelope_zero, 1.0)
+    x = x + dash * 2
+  end
+  if view and view.missing then
+    -- On a pill of its own (as the point readout, K.draw_env_pill): the notes' bands run under it
+    local text = "No pitch envelope yet. Edit a note to write one."
+    local tw = reaper.ImGui_CalcTextSize(dctx, text) or 0
+    local tx = math.max(x0 + L.sm, x0 + (lane.w - tw) * 0.5)
+    local ty = math.max(y0 + L.xs, mid - line_h - L.xs * 2)
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, tx - L.sm, ty - L.xs, tx + tw + L.sm, ty + line_h + L.xs,
+      C.pill_bg, L.rounding)
+    reaper.ImGui_DrawList_AddText(draw_list, tx, ty, C.pill_text, text)
+  elseif view then
+    local st_to_y = K.env_lane_y(lane, cents)
+    for _, span in ipairs(view.spans) do
+      -- The line, in pieces of at most K.POLYLINE_MAX points, each starting on the last point of the one before
+      local line = span.line
+      local n, first = #line, 1
+      while first < n do
+        local last = math.min(n, first + K.POLYLINE_MAX - 1)
+        local count = last - first + 1
+        local arr = K.fit_array(span.arr, count * 2)
+        span.arr = arr
+        for i = 0, count - 1 do
+          local p = line[first + i]
+          arr[2 * i + 1] = t_to_x(p.t)
+          arr[2 * i + 2] = st_to_y(p.st)
+        end
+        reaper.ImGui_DrawList_AddPolyline(draw_list, arr, C.envelope, 0, 1.5)
+        first = last
+      end
+    end
+    for _, span in ipairs(view.spans) do   -- the dots over every piece of the line
+      if span.show_dots then
+        for _, p in ipairs(span.dots) do
+          reaper.ImGui_DrawList_AddCircleFilled(draw_list, t_to_x(p.t), st_to_y(p.st), K.ENV_DOT_R, C.envelope)
+        end
+      end
+    end
+  end
+  if playhead_x then
+    reaper.ImGui_DrawList_AddLine(draw_list, playhead_x, y0, playhead_x, y1, C.playhead, 1.5)
+  end
+  reaper.ImGui_DrawList_PopClipRect(draw_list)
+end
+
+--- Pure: the drawn envelope point nearest (mx, my) within K.ENV_GRAB px, as { span, dot, x, y } (x, y: where the
+--- lane draws it, st_to_y from K.env_lane_y), or nil. Only dots that are drawn can be read (span.show_dots).
+K.env_hit = function(view, mx, my, t_to_x, st_to_y)
+  if not view then return nil end
+  local best, best_d2 = nil, K.ENV_GRAB * K.ENV_GRAB
+  for _, span in ipairs(view.spans) do
+    if span.show_dots then
+      for _, dot in ipairs(span.dots) do
+        local x = t_to_x(dot.t)
+        local dx = x - mx
+        if dx > K.ENV_GRAB then break end   -- the dots are in time order: the rest lie further right
+        if dx >= -K.ENV_GRAB then
+          local y = st_to_y(dot.st)
+          local d2 = dx * dx + (y - my) * (y - my)
+          if d2 <= best_d2 then best, best_d2 = { span = span, dot = dot, x = x, y = y }, d2 end
+        end
+      end
+    end
+  end
+  return best
+end
+
+--- Pure: the readout of an envelope value (semitones) in whole cents, signed: "Envelope +31¢", "Envelope 0¢".
+K.env_readout = function(st)
+  local cents = math.floor(math.abs(st) * 100 + 0.5)
+  if cents == 0 then return "Envelope 0\xC2\xA2" end
+  return string.format("Envelope %s%d\xC2\xA2", st < 0 and "-" or "+", cents)
+end
+
+--- Where the readout pill of an envelope point goes for a pointer at (mx, my): beside the pointer and above it,
+--- the pill (one text line of line_h px plus its padding) ending Theme.layout.sm over the pointer. A canvas hint
+--- (a tooltip) opens below and right of the pointer, so it never covers the value.
+K.env_pill_pos = function(mx, my, line_h)
+  return mx + Theme.layout.xl, my - Theme.layout.sm - line_h - Theme.layout.xs * 2
+end
+
+--- One frame of the envelope lane (lane: see K.draw_env_lane): the view of the visible window [vt0, vt1], the
+--- drawing, and the point under the pointer (state.hovered_env). mx, my: the pointer while it is over the lane, else nil. A gesture or an open menu comes first: then no point is read. The lane takes no press.
+--- Returns the point's readout pill { x, y, w, h, text }, or nil: the caller draws it last (K.draw_env_pill), over
+--- the status pill. It is kept inside the lane's width and under the canvas's top (K.canvas_rect).
+K.env_lane_frame = function(dctx, draw_list, C, take, lane, vt0, vt1, t_to_x, mx, my, line_h, playhead_x)
+  state.hovered_env = nil
+  local view = nil
+  if take and state.notes and #state.notes > 0 then view = K.env_view(take, state.notes, vt0, vt1, lane.w) end
+  local cents = K.env_lane_cents(view)
+  K.draw_env_lane(dctx, draw_list, C, view, lane, cents, t_to_x, line_h, playhead_x)
+  if not (mx and my) or state.drag or state.edge_drag or state.point_drag or state.marquee or state.view_drag
+     or reaper.ImGui_IsPopupOpen(dctx, "", reaper.ImGui_PopupFlags_AnyPopupId()) then
+    return
+  end
+  local hit = K.env_hit(view, mx, my, t_to_x, K.env_lane_y(lane, cents))
+  if not hit then return end
+  state.hovered_env = hit
+  reaper.ImGui_DrawList_AddCircleFilled(draw_list, hit.x, hit.y, K.ENV_DOT_HOVER_R, C.envelope)
+  reaper.ImGui_DrawList_AddCircle(draw_list, hit.x, hit.y, K.ENV_DOT_HOVER_R, C.handle_hover, 0, 1.5)
+  -- Its value on a pill beside the pointer, above it; left of the pointer where it would run past the lane's end
+  local L = Theme.layout
+  local text = K.env_readout(hit.dot.st)
+  local pill_w, pill_h = (reaper.ImGui_CalcTextSize(dctx, text) or 0) + L.sm * 2, line_h + L.xs * 2
+  local bx, by = K.env_pill_pos(mx, my, line_h)
+  if bx + pill_w > lane.x + lane.w then bx = mx - L.xl - pill_w end
+  bx = math.max(lane.x, bx)
+  if K.canvas_rect then by = math.max(K.canvas_rect.y, by) end
+  return { x = bx, y = by, w = pill_w, h = pill_h, text = text }
+end
+
+--- Draws the readout pill K.env_lane_frame handed back (nil: nothing), on the canvas pill's colours.
+K.draw_env_pill = function(draw_list, C, pill)
+  if not pill then return end
+  local L = Theme.layout
+  reaper.ImGui_DrawList_AddRectFilled(draw_list, pill.x, pill.y, pill.x + pill.w, pill.y + pill.h, C.pill_bg, L.rounding)
+  reaper.ImGui_DrawList_AddText(draw_list, pill.x + L.sm, pill.y + L.xs, C.pill_text, pill.text)
+end
+
+--- True when there is something for the lane to stand under: the item is analysed and has notes, and no analysis
+--- is running.
+K.env_lane_can_show = function()
+  return (not state.is_analyzing and state.notes ~= nil and #state.notes > 0) and true or false
+end
+
+--- True when the lane is shown: it is asked for (E, Layers > Pitch Envelope) and it can show.
+K.env_lane_on = function()
+  return (state.show_envelope and K.env_lane_can_show()) and true or false
+end
+
+--- The lane is hidden: the point and the band a shown lane left under the pointer are forgotten.
+K.env_lane_off = function()
+  state.hovered_env = nil
+  state.env_link_note = nil
+end
+
 --- True when the note's points can be hovered, grabbed and added to: a semitone row (row_h px) is at least
 --- K.POINT_GRAB tall and its knots are on average at least K.POINT_GRAB apart across its block (block_w px).
 --- Otherwise they are drawn at half size and the note behaves as if it had none.
@@ -10201,6 +10641,10 @@ local function draw_graph(draw_ctx, w, h)
   local pv_w = L.xl                             -- pitch strip (right of the note area)
   h = h - ov_h
   w = w - pv_w
+  -- The envelope lane, while it is shown (E, Layers > Pitch Envelope): between the note area and the overview strip,
+  -- as wide as the note area; its height comes off the note area too (K.env_lane_h)
+  local env_h = K.env_lane_on() and K.env_lane_h(h, line_h, state.env_lane_px) or 0
+  h = h - env_h
 
   local duration = state.end_time - state.start_time
   if duration <= 0 then duration = 1 end
@@ -10292,7 +10736,11 @@ local function draw_graph(draw_ctx, w, h)
   -- strip (below the note area, the corner under the pitch strip included) and the pitch strip (right of it).
   local ruler_h = line_h + L.xs * 2
   local on_ruler = is_canvas_hovered and mx >= px and mx <= px + w and my >= py and my <= py + ruler_h
-  local on_overview = is_canvas_hovered and my > py + h
+  local on_overview = is_canvas_hovered and my > py + h + env_h
+  -- The envelope lane (and the corners beside it) takes no press: a point there is only read (K.env_lane_frame)
+  local on_lane = is_canvas_hovered and my > py + h and my <= py + h + env_h
+  -- ... but its top edge is a handle: a drag resizes the lane, a double-click gives the automatic height back
+  local on_edge = env_h > 0 and is_canvas_hovered and mx <= px + w and K.env_edge_hit(my, py + h)
   local on_pstrip = is_canvas_hovered and mx > px + w and my <= py + h
   -- The note-name column left of the note area: each of its rows is a button of its own (DRAW NOTE-NAME COLUMN), so a
   -- press there never reaches a note, the marquee or the edit cursor. A row takes the hover from the canvas from the
@@ -10418,10 +10866,34 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
 
+  if on_edge and not is_bypassed and not gesture and not state.view_drag then
+    reaper.ImGui_SetMouseCursor(draw_ctx, reaper.ImGui_MouseCursor_ResizeNS())
+    if canvas_tip_ready then Theme.tooltip(draw_ctx, K.ENV_EDGE_TIP) end
+    if reaper.ImGui_IsMouseDoubleClicked(draw_ctx, 0) then
+      K.env_lane_reset()
+    elseif reaper.ImGui_IsMouseClicked(draw_ctx, 0) then
+      flush_nudge_burst()   -- a new gesture starts: commit a pending arrow-key nudge first
+      state.view_drag = { kind = "env_h", start = my, a0 = env_h }
+    end
+  end
+
+  -- A note's band in the lane ties it to the note above: while the pointer is in a band its note gets an outline
+  -- (and the band is stronger, K.env_bands), and a double-click there selects that note
+  state.env_link_note = (on_lane and not on_edge and not is_bypassed and not gesture and not state.view_drag
+    and mx >= px and mx <= px + w) and K.env_note_at(state.notes, x_to_t(mx)) or nil
+  if state.env_link_note and reaper.ImGui_IsMouseDoubleClicked(draw_ctx, 0) then
+    flush_nudge_burst()   -- a new selection: commit a pending arrow-key nudge first
+    K.env_select_note(state.env_link_note)
+  end
+
   if state.view_drag then
     local vd = state.view_drag
     if not reaper.ImGui_IsMouseDown(draw_ctx, 0) then
+      if vd.kind == "env_h" then K.env_lane_drag_end() end
       state.view_drag = nil
+    elseif vd.kind == "env_h" then
+      reaper.ImGui_SetMouseCursor(draw_ctx, reaper.ImGui_MouseCursor_ResizeNS())
+      K.env_lane_drag(vd, my, h + env_h, line_h)
     elseif vd.kind:sub(1, 1) == "t" then
       reaper.ImGui_SetMouseCursor(draw_ctx, vd.kind == "t_pan" and reaper.ImGui_MouseCursor_Hand() or reaper.ImGui_MouseCursor_ResizeEW())
       local dt = (mx - vd.start) / math.max(w, 1) * duration
@@ -10446,7 +10918,7 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
   -- Nothing on a note is hovered, clicked or dragged from the ruler or a strip, nor while a strip is dragged
-  local off_notes = on_ruler or on_overview or on_pstrip or on_names or state.view_drag ~= nil
+  local off_notes = on_ruler or on_overview or on_lane or on_edge or on_pstrip or on_names or state.view_drag ~= nil
 
   -- Text on a small panel-coloured pill (C.pill_bg), so it stays readable over any canvas surface (HC1): the text tokens
   -- (C.pill_text, C.marquee_text) are fitted to >= 4.5:1 on the pill over every row and every note fill. The pill
@@ -11234,7 +11706,7 @@ local function draw_graph(draw_ctx, w, h)
 
   -- Double-click: a pitch point back to 0, a point added on the add-square, else on the pitch zone: Snap to nearest
   -- semitone (single or batch). With Shift held the points are left alone, as for a press.
-  if is_canvas_hovered and not on_names and reaper.ImGui_IsMouseDoubleClicked(draw_ctx, 0) then
+  if is_canvas_hovered and not on_names and not on_lane and not on_edge and reaper.ImGui_IsMouseDoubleClicked(draw_ctx, 0) then
     local dc_shift = ((reaper.ImGui_GetKeyMods(draw_ctx) or 0) & reaper.ImGui_Mod_Shift()) ~= 0
     local hp = not dc_shift and state.hovered_point
     local hp_note = hp and state.notes and state.notes[hp.note_idx]
@@ -11452,6 +11924,10 @@ local function draw_graph(draw_ctx, w, h)
         -- Border (thicker for selected notes)
         reaper.ImGui_DrawList_AddRect(draw_list,
           sx, top_y, ex, bot_y, border, L.xs, 0, is_selected and 2.0 or 1.0)
+        -- The pointer is in this note's band in the envelope lane: an outline around the block ties the two together
+        if state.env_link_note == n_idx then
+          reaper.ImGui_DrawList_AddRect(draw_list, sx - L.xs, top_y - L.xs, ex + L.xs, bot_y + L.xs, C.handle_hover, L.xs, 0, 2.0)
+        end
 
         if is_bypassed_note then
           reaper.ImGui_DrawList_AddLine(draw_list, sx, mid_y, ex, mid_y, border, 1.5)
@@ -11954,6 +12430,23 @@ local function draw_graph(draw_ctx, w, h)
   if name_click then K.user_scale_toggle(name_click) end
 
   ---------------------------------------------------------------------------
+  -- DRAW ENVELOPE LANE (under the note area, over the overview strip; only while it is shown)
+  ---------------------------------------------------------------------------
+  local env_pill = nil   -- the readout of the point under the pointer: drawn after the status pill
+  if env_h > 0 then
+    local in_lane = on_lane and not on_edge and mx >= px and mx <= px + w
+    local resizing = state.view_drag ~= nil and state.view_drag.kind == "env_h"
+    env_pill = K.env_lane_frame(draw_ctx, draw_list, C, target_take,
+      { x = px, y = py + h, w = w, h = env_h, gutter_x = full_px, right = full_px + full_w,
+        bands = K.env_bands(state.notes, state.selected_notes, state.hovered_note or state.env_link_note, t_to_x, px, px + w, C),
+        edge_hot = resizing or (on_edge and not is_bypassed and not gesture and not state.view_drag) }, vt0, vt1, t_to_x,
+      in_lane and mx or nil, in_lane and my or nil, line_h,
+      (playhead_t and playhead_t >= vt0 and playhead_t <= vt1) and t_to_x(playhead_t) or nil)
+  else
+    K.env_lane_off()
+  end
+
+  ---------------------------------------------------------------------------
   -- DRAW PITCH STRIP (right of the note area) and OVERVIEW STRIP (below it): track, thumb, end grips
   ---------------------------------------------------------------------------
   do
@@ -11970,7 +12463,7 @@ local function draw_graph(draw_ctx, w, h)
     end
   end
   do
-    local y0, y1 = py + h, py + full_h
+    local y0, y1 = py + h + env_h, py + full_h
     reaper.ImGui_DrawList_AddRectFilled(draw_list, px, y0, full_px + full_w, y1, C.overview_bg)
     reaper.ImGui_DrawList_AddLine(draw_list, full_px, y0, full_px + full_w, y0, P.border)
     -- Every note, small: placed by time over the whole item and by pitch over the fitted range
@@ -12051,6 +12544,7 @@ local function draw_graph(draw_ctx, w, h)
   K.canvas_status(draw_list, px + L.sm, py + h - L.sm, w - L.sm * 2, not is_bypassed, function(x1, y1, x2, y2)
     return K.note_under(state.notes, t_to_x, py, h, min_note, note_range, x1, y1, x2, y2)
   end)
+  K.draw_env_pill(draw_list, C, env_pill)
 
   -- Note action bar (Snap, Quantize, Cursor, Split, Merge) under the selected note, over everything on the canvas but the
   -- menus; real Buttons, so they take the hover from the canvas (see the overlap above)
@@ -13259,7 +13753,7 @@ K.INFO_SECTIONS = {
     { "Right-click a row", "Rename, or remove this, the selected or all items" },
     { "Select an audio item in REAPER", "Becomes the active item" },
     { "Drag the divider", "Resize Pitched Items" },
-    { "H", "Show / hide the Shortcuts list", panel = { "View", 6, "Hide this list" } },
+    { "H", "Show / hide the Shortcuts list", panel = { "View", 7, "Hide this list" } },
   } },
   { title = "Pitch & Note Editing", rows = {
     { "Drag Center Zone", string.format("Move note pitch (%s = fine adjust)", K.MOD_LABEL) },
@@ -13282,6 +13776,9 @@ K.INFO_SECTIONS = {
     { "Shift + Wheel or horizontal scroll", "Scroll the timeline (when zoomed)", panel = { "View", 4, "Scroll time", "Shift + Wheel" } },
     { "Z", "Zoom to the selected notes", panel = { "View", 1, "Zoom to selection" } },
     { "F", "Show the whole item, fit the pitch range", panel = { "View", 2, "Fit whole item" } },
+    { "E", "Show or hide the pitch envelope lane: the envelope REAPER plays on the item, with its points", panel = { "View", 6, "Pitch envelope" } },
+    { "Drag the envelope lane's top edge", "Resize the lane (double-click: automatic height)" },
+    { "Double-click a note's band in the envelope lane", "Select that note" },
     { "Drag the overview strip", "Scroll; drag an end to zoom" },
     { "Drag the pitch strip", "Scroll; drag an end to zoom" },
     { "↑ / ↓", "Nudge pitch ±1 semitone", panel = { "Pitch", 1, "±1 semitone" } },
@@ -19498,6 +19995,13 @@ do
     if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
       Theme.tooltip(ctx, "The points on a note that bend its pitch.\n\nPeaks and valleys, the note's start and end, and points you add.")
     end
+    layer_checkbox("Pitch Envelope", "show_envelope", function(dl, x, cy)
+      reaper.ImGui_DrawList_AddLine(dl, x, cy, x + sw_w, cy, LC.envelope, 1.5)
+      reaper.ImGui_DrawList_AddCircleFilled(dl, x + sw_w * 0.5, cy, K.ENV_DOT_R, LC.envelope)
+    end)
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+      Theme.tooltip(ctx, "The pitch envelope REAPER plays on the item, with its points, in a lane under the notes.\n\nAbove the dashed line the pitch is raised, below it lowered. Press E to show or hide it.")
+    end
   end
 
   --- "…" (More) and its popup: Analyze / Re-Analyze, Analyze Selected Items and Reset (with the reason beside a
@@ -21080,6 +21584,14 @@ local function loop_body()
        and not reaper.ImGui_IsAnyItemActive(ctx)
        and reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_H()) then
       K.toggle_shortcuts()
+    end
+    -- E: show or hide the envelope lane (the same setting as More > Layers > Pitch Envelope). A view key with H's
+    -- guards: an E typed into a text field is that field's, and a held key toggles once.
+    if not popup_open_at_start
+       and not reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
+       and not reaper.ImGui_IsAnyItemActive(ctx)
+       and reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_E()) then
+      K.toggle_envelope()
     end
 
     -- Asked here, in the window's own ID scope, for the analysis card (drawn inside the body table, see K.child_dim)

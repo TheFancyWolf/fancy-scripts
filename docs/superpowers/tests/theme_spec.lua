@@ -702,12 +702,14 @@ local CANVAS_KEYS = {
   -- (v2.14.0, aa76959), the time ruler (v2.18.0, 269b358), the note readout (4a8b367), Separation (v2.37.0, d741dc9)
   "trace_far", "trace_note", "ruler_edge", "ruler_text", "ruler_tick",
   "readout_cents_in", "readout_cents_off", "readout_name", "readout_name_dim", "readout_name_tonic", "param_separation",
+  -- the Pitch Envelope layer (2026-12-03): the item's pitch envelope and the lane's zero line
+  "envelope", "envelope_zero",
 }
 
 local CANVAS_PALETTES = { { mode = "fancy" }, { mode = "match", theme = REAPERTIPS }, { mode = "match", theme = LIGHT } }
 
 test("canvas: key set unchanged, both modes", function()
-  assert(#CANVAS_KEYS == 97)
+  assert(#CANVAS_KEYS == 99)
   for _, o in ipairs(CANVAS_PALETTES) do
     local C = load_theme(o).build_palette().canvas
     for _, k in ipairs(CANVAS_KEYS) do assert(C[k] ~= nil, k) end
@@ -764,6 +766,63 @@ test("canvas: contrast, all three palettes", function()
     check(contrast(C.gutter_text_dim, composite(C.gutter_bg_dim, C.gutter_bg)), 3.0, "gutter text dim")
     assert(contrast(C.gutter_text_dim, C.gutter_bg_dim) < contrast(C.gutter_text, C.gutter_bg), tag .. ": dim name dimmer")
     check(contrast(C.pill_text, composite(C.pill_bg, C.row)), 4.5, "pill text")
+  end
+end)
+
+-- The Pitch Envelope layer: its line and dots are a state the user reads. Since the lane (2026-12-03) they are drawn
+-- only there, on C.row and on the notes' bands, no longer on the rows and note fills: see the two lane tests below.
+-- The envelope lane's note bands (2026-12-04): a wash of the note's border hue over the lane's row, at the strengths of
+-- Theme.env_band_alpha. Every palette, the mid-grey and white fixtures included: a band has to show against the bare
+-- row (a rest has no band), the bypassed grey as much as the two hues, and the envelope has to read on the strongest
+-- band (selected and under the pointer).
+local LANE_PALETTES = {
+  { "fancy", { mode = "fancy" } }, { "match reapertips", { mode = "match", theme = REAPERTIPS } },
+  { "match light", { mode = "match", theme = LIGHT } }, { "match white", { mode = "match", theme = WHITE } },
+  { "match midgrey", { mode = "match", theme = MIDGREY } }, { "match empty", { mode = "match", theme = {} } },
+}
+local function lane_band(T, C, key, selected, hot)
+  local A = T.env_band_alpha
+  local alpha = (selected and A.selected or A.rest) + (hot and A.hover or 0)
+  if key == "note_bypassed_border" then alpha = math.min(1, alpha * A.bypassed_gain) end
+  return composite(T.with_alpha(C[key], alpha), C.row)
+end
+
+-- At rest a band is a subtle guide (the user, 2026-12-04: "it should be a subtle guide when not selected"): it shows
+-- against the bare row, the bypassed grey as much as the blue and the green, but only just; a selected note's band
+-- and the one under the pointer stand clearly above it.
+test("canvas: a resting band is a subtle guide on the envelope lane, bypassed included, every palette", function()
+  for _, o in ipairs(LANE_PALETTES) do
+    local T = load_theme(o[2]); local C = T.build_palette().canvas
+    for _, key in ipairs({ "note_border", "note_edited_border", "note_bypassed_border" }) do
+      local rest = contrast(lane_band(T, C, key), C.row)
+      assert(rest >= 1.07, string.format("%s: %s band on the row %.2f: it has to show", o[1], key, rest))
+      assert(rest <= 1.20, string.format("%s: %s band on the row %.2f: too strong for a guide", o[1], key, rest))
+      local hot = contrast(lane_band(T, C, key, false, true), C.row)
+      local sel = contrast(lane_band(T, C, key, true), C.row)
+      assert(hot >= rest + 0.10, string.format("%s: %s band under the pointer %.2f (rest %.2f)", o[1], key, hot, rest))
+      assert(sel >= rest + 0.20, string.format("%s: %s band of a selected note %.2f (rest %.2f)", o[1], key, sel, rest))
+    end
+  end
+end)
+
+test("canvas: the envelope reads on the lane under the strongest band, every palette", function()
+  for _, o in ipairs(LANE_PALETTES) do
+    local T = load_theme(o[2]); local C = T.build_palette().canvas
+    local r = contrast(C.envelope, C.row)
+    assert(r >= 3.0, string.format("%s: envelope on the lane %.2f", o[1], r))
+    for _, key in ipairs({ "note_border", "note_edited_border", "note_bypassed_border" }) do
+      r = contrast(C.envelope, lane_band(T, C, key, true, true))
+      assert(r >= 3.0, string.format("%s: envelope on a %s band %.2f", o[1], key, r))
+    end
+  end
+end)
+
+test("canvas: the envelope guide is the envelope colour, fainter", function()
+  for _, o in ipairs(CANVAS_PALETTES) do
+    local C = load_theme(o).build_palette().canvas
+    assert(C.envelope & 0xFF == 0xFF, "the envelope is opaque")
+    assert(C.envelope_zero >> 8 == C.envelope >> 8, "the zero line has the envelope's colour")
+    assert(C.envelope_zero & 0xFF < 0xFF, "the zero line is fainter")
   end
 end)
 

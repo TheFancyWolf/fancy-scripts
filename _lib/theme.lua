@@ -682,6 +682,14 @@ local function fit_fill(fill, rows, ink, min_ratio)
   return fill, false
 end
 
+--- Pitch Correct's envelope lane shows where the notes are with a band per note: the note's border hue (note_border,
+--- note_edited_border, note_bypassed_border) over the lane's ground (canvas.row) at these alphas. rest: any note, a
+--- subtle guide; selected: a selected one; hover: added while the note or its band is under the pointer;
+--- bypassed_gain: the alpha of the bypassed grey is multiplied by it (never past 1), because that grey sits so close
+--- to the row that at the hues' alpha it does not show at all. Kept here, not in the script, because
+--- canvas.envelope is fitted on the strongest band (build_canvas_match).
+Theme.env_band_alpha = { rest = 0.07, selected = 0.26, hover = 0.10, bypassed_gain = 2.8 }
+
 --- Fancy (curated) canvas values, modelled on the Reapertips MIDI editor: recessed grey rows, #1D1D1D
 --- hairlines, a #333333 note column and ruler. Literal tokens are the colours Pitch Correct drew with hex literals; the ones
 --- built from P are exactly the palette colour (or an alpha of it) the script used next to them.
@@ -780,6 +788,11 @@ local function build_canvas_fancy(P)
   C.trend           = 0x00FFFFFF
   C.spot            = 0xFFFF00FF
   C.anchor          = 0x00FFFFFF
+  -- The Pitch Envelope layer of Pitch Correct: the item's own pitch envelope and its points (orange: every other
+  -- hue on the canvas already means something; light enough to stay >= 3:1 in its lane on the strongest of the
+  -- notes' bands, Theme.env_band_alpha), and the lane's zero line, a guide in the same colour, fainter
+  C.envelope        = lighten(P.orange, 0.20)
+  C.envelope_zero   = with_alpha(C.envelope, 0.45)
   C.param_slide_in  = C.anchor   -- Slide In moves the start and end diamonds: it takes their colour
   C.marker_split      = with_alpha(P.blue, 0.67)
   C.marker_split_text = P.blue_l
@@ -961,6 +974,17 @@ local function build_canvas_match(P)
   C.param_separation = fit_hue(P.accent, shown, 3.0, rows,
     { C.param_tighten, C.param_strength, C.param_tolerance, C.param_slide_in })
   C.spot       = fit_contrast(P.yellow, curve_on, 3.0, rows, true)               -- smart-spot circle: yellow
+  -- The item's pitch envelope and its points: orange. It is drawn only in its lane, on C.row and on the notes' bands
+  -- (Theme.env_band_alpha, the strongest: selected and under the pointer), not on the rows and blocks the other
+  -- curves cross, so it is fitted on those few surfaces and keeps its hue even in a mid-grey theme. Its swatch in
+  -- the Layers menu sits on the panel: fitted there too, the lane first
+  local A = Theme.env_band_alpha
+  local band_max = A.selected + A.hover
+  local lane_on = concat_lists({ C.row }, over_each({
+    with_alpha(C.note_border, band_max), with_alpha(C.note_edited_border, band_max),
+    with_alpha(C.note_bypassed_border, math.min(1, band_max * A.bypassed_gain)) }, { C.row }))
+  C.envelope      = fit_contrast(P.orange, concat_lists(lane_on, { P.panel }), 3.0, lane_on, true)
+  C.envelope_zero = with_alpha(C.envelope, 0.45)                                 -- the lane's zero line: a guide, the same colour fainter
   -- Split markers are drawn before the wash: the line on rows and blocks, its label on rows and blocks
   C.marker_split      = fit_contrast(with_alpha(P.blue, 0.67), shown, 3.0, rows, true)   -- split-point line: blue (67 % alpha)
   C.marker_split_text = fit_contrast(P.blue_l, shown, 4.5, rows)                    -- split-point label: blue_l, >= 4.5:1
