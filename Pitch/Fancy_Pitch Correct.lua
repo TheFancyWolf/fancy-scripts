@@ -1,8 +1,8 @@
 -- @description Fancy Pitch Correct
 -- @author Fancy Scripts
--- @version 2.45.0
+-- @version 2.46.0
 -- @changelog
---   Changed: Slide In starts at 0% (the slide into a note stays as sung until you raise it). Fixed: a correction that follows a fast pitch jump no longer leaves a bump after it (the envelope is written ahead of the pitch shifter's delay).
+--   Changed: Pitched Items is in timeline order (by item start, then track), and follows an item you move in REAPER. New: a right-click on a row opens its item and offers Bypass, Re-Analyze (Analyze Selected Items with several rows selected), Find Range and Key Again, Reset, Apply to Other Items, Set as System or Track Default and Clear This Track, next to Rename, Remove and Clear All Items. New: a Solo button (S) on each row solos the item's track alone, whatever else was soloed; click it again to unsolo, Cmd/Ctrl-click to add its track to the ones already soloed. Lit, it is yellow as REAPER's solo button. With several rows selected, a click on the power icon or the S of one of them bypasses or solos all of them, as REAPER does for selected tracks.
 -- @about
 --   Native Lua pitch correction and tracking.
 --   Requirements: REAPER 7.0+, ReaImGui
@@ -520,7 +520,9 @@ local state = {
 
   -- Multi-item Pitched Items state
   session_takes = {},  -- [guid] = take_data table
-  session_order = {},  -- array of guids
+  session_order = {},  -- array of guids, in timeline order (K.session_order_refresh)
+  order_dirty = false, -- the project changed since the last sort
+  order_n = 0,         -- the length of session_order at the last sort
   -- Pitched Items row selection (in memory only): guid -> true, the Shift-click anchor row, and the active item the
   -- selection was last made for (when the active item changes from elsewhere the selection becomes just that row)
   row_sel = {},
@@ -5215,29 +5217,54 @@ local function is_take_pitch_bypassed(take)
   return bypassed
 end
 
-local function toggle_take_pitch_bypass(take)
-  if not take then return end
+--- is_take_pitch_bypassed, reachable from the K functions that act on several rows.
+K.take_bypassed = function(take)
+  return is_take_pitch_bypassed(take)
+end
+
+--- The take's Pitch envelope and its item; the envelope is made first when the take has none.
+K.take_bypass_env = function(take)
   local env = reaper.GetTakeEnvelopeByName(take, "Pitch")
   local item = reaper.GetMediaItemTake_Item(take)
   if not env and item then
     env = ensure_take_pitch_envelope(take, item, true)
   end
+  return env, item
+end
+
+--- Flip the Pitch envelope `env` of `item` between on and bypassed. No undo block of its own: the caller opens one.
+K.env_bypass_flip = function(env, item)
+  local ok, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
+  if ok and chunk then
+    if chunk:match("ACT%s+0") then
+      chunk = chunk:gsub("ACT%s+0", "ACT 1")
+      if chunk:match("VIS%s+0") then
+        chunk = chunk:gsub("VIS%s+0", "VIS 1")
+      end
+    else
+      chunk = chunk:gsub("ACT%s+1", "ACT 0")
+    end
+    reaper.SetEnvelopeStateChunk(env, chunk, false)
+    if item then reaper.UpdateItemInProject(item) end
+    reaper.UpdateArrange()
+  end
+end
+
+--- Flip the take's Pitch envelope between on and bypassed, inside the caller's undo block. Returns false when the
+--- take has no envelope and none could be made.
+K.take_bypass_flip = function(take)
+  local env, item = K.take_bypass_env(take)
+  if not env then return false end
+  K.env_bypass_flip(env, item)
+  return true
+end
+
+local function toggle_take_pitch_bypass(take)
+  if not take then return end
+  local env, item = K.take_bypass_env(take)
   if env then
     reaper.Undo_BeginBlock()
-    local ok, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
-    if ok and chunk then
-      if chunk:match("ACT%s+0") then
-        chunk = chunk:gsub("ACT%s+0", "ACT 1")
-        if chunk:match("VIS%s+0") then
-          chunk = chunk:gsub("VIS%s+0", "VIS 1")
-        end
-      else
-        chunk = chunk:gsub("ACT%s+1", "ACT 0")
-      end
-      reaper.SetEnvelopeStateChunk(env, chunk, false)
-      if item then reaper.UpdateItemInProject(item) end
-      reaper.UpdateArrange()
-    end
+    K.env_bypass_flip(env, item)
     reaper.Undo_EndBlock("Toggle Pitch Envelope Bypass", -1)
   end
   note_own_write()
@@ -5951,6 +5978,7 @@ local function sync_with_project()
   local count = reaper.GetProjectStateChangeCount(0)
   if state.last_change_count == count then return end
   state.last_change_count = count
+  state.order_dirty = true   -- an item may have moved: Pitched Items is put in timeline order again (loop_body)
   K.queue_stale_checks()   -- an undo, a redo or an edit in REAPER may have changed an envelope
   K.pending_key_prune()   -- a key picked for an item that was deleted goes with it
 
@@ -13484,6 +13512,240 @@ local function request_wipe_confirm()
   })
 end
 
+--- Pure: `order` (an array of take GUIDs) in timeline order, as a new array: by item start, then track (top first),
+--- then the order they had. keys[guid] = { pos = seconds, track = number }; a guid without a key (its item is not in
+--- the project) goes last, in the order it had (docs/design/pitch-correct-row-menu.md).
+K.order_sorted = function(order, keys)
+  local rows = {}
+  for i, guid in ipairs(order) do rows[i] = { guid = guid, key = keys[guid], at = i } end
+  table.sort(rows, function(a, b)
+    local ka, kb = a.key, b.key
+    if ka and kb then
+      if ka.pos ~= kb.pos then return ka.pos < kb.pos end
+      if ka.track ~= kb.track then return ka.track < kb.track end
+    elseif ka or kb then
+      return ka ~= nil
+    end
+    return a.at < b.at
+  end)
+  local out = {}
+  for i, row in ipairs(rows) do out[i] = row.guid end
+  return out
+end
+
+--- Put Pitched Items (state.session_order) in timeline order. Not per frame (HI5): only when asked (`force`), when
+--- the project changed (state.order_dirty, set by sync_with_project) or when the list grew or shrank since the last
+--- sort (an analysis, a batch, a removal).
+K.session_order_refresh = function(force)
+  local n = #state.session_order
+  if not (force or state.order_dirty or n ~= state.order_n) then return end
+  state.order_dirty = false
+  state.order_n = n
+  if n < 2 then return end
+  local keys = {}
+  for _, guid in ipairs(state.session_order) do
+    local take = resolve_take_by_guid(guid, true)
+    local item = take and K.take_item(take) or nil
+    if item then
+      local track = reaper.GetMediaItem_Track(item)
+      keys[guid] = {
+        pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION") or 0,
+        track = track and reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") or 0,
+      }
+    end
+  end
+  state.session_order = K.order_sorted(state.session_order, keys)
+end
+
+--- Pure: whether a right-click on row `guid` leaves the row selection `row_sel` (guid -> true) as it is: only when the
+--- row is one of two or more selected rows. Otherwise the row becomes the selection, as on a plain click.
+K.row_menu_keeps_sel = function(row_sel, guid)
+  if not row_sel[guid] then return false end
+  local n = 0
+  for _ in pairs(row_sel) do n = n + 1 end
+  return n >= 2
+end
+
+--- Pure: the rows a click on the power icon or Solo of row `guid` acts on, in list order (`order`): every selected row
+--- when the row is one of two or more selected rows (as REAPER's mute and solo act on the selected tracks), else the
+--- row alone.
+K.row_group = function(row_sel, guid, order)
+  if not K.row_menu_keeps_sel(row_sel, guid) then return { guid } end
+  local list = {}
+  for _, g in ipairs(order) do
+    if row_sel[g] then list[#list + 1] = g end
+  end
+  return list
+end
+
+--- The take of the Pitched Items row `guid`, nil when its item is not in the project.
+K.row_take = function(guid)
+  return resolve_take_by_guid(guid, true)
+end
+
+--- Pure: what a click on the power icon of row `at` writes to a group of `n` rows. `states[i]`: true bypassed, false
+--- on, nil a missing item. Every row takes the state the clicked row gets (REAPER's rule for selected tracks), so only
+--- the rows in the other state are written.
+--- Returns { want = bypassed afterwards, change = { index, ... }, n = rows that have an item }.
+K.bypass_plan = function(states, n, at)
+  local plan = { want = not states[at], change = {}, n = 0 }
+  for i = 1, n do
+    local bypassed = states[i]
+    if bypassed ~= nil then
+      plan.n = plan.n + 1
+      if bypassed ~= plan.want then plan.change[#plan.change + 1] = i end
+    end
+  end
+  return plan
+end
+
+--- Pure: the status message and the undo label of a power-icon click on `n` selected rows.
+K.bypass_status = function(want, n)
+  return string.format(want and "Bypassed the pitch envelope of %d items." or "Turned on the pitch envelope of %d items.", n)
+end
+K.bypass_undo_label = function(want, n)
+  return string.format(want and "Bypass Pitch Envelope: %d Items" or "Turn On Pitch Envelope: %d Items", n)
+end
+
+--- A row's power icon (and its menu's Bypass): bypass or turn on the row `guid`'s pitch envelope, and with it every
+--- other selected row's when the row is one of two or more selected rows (K.row_group, K.bypass_plan), as ONE undo
+--- point with a status message. One row alone is toggle_take_pitch_bypass, as before. Never while an analysis runs.
+K.rows_bypass_toggle = function(guid)
+  if state.is_analyzing or K.batch then return end
+  local group = K.row_group(state.row_sel, guid, state.session_order)
+  local takes, states, at = {}, {}, nil
+  for i, g in ipairs(group) do
+    local take = K.row_take(g)
+    takes[i] = take or false
+    if take then states[i] = K.take_bypassed(take) == true end
+    if g == guid then at = i end
+  end
+  if not at or not takes[at] then
+    set_status("This item is no longer in the project")
+    return
+  end
+  local plan = K.bypass_plan(states, #group, at)
+  if plan.n <= 1 then
+    toggle_take_pitch_bypass(takes[at])
+    return
+  end
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  for _, i in ipairs(plan.change) do K.take_bypass_flip(takes[i]) end
+  reaper.PreventUIRefresh(-1)
+  reaper.Undo_EndBlock(K.bypass_undo_label(plan.want, plan.n), -1)
+  note_own_write()
+  set_status(K.bypass_status(plan.want, plan.n))
+end
+
+--- Pure: what a click on a row's Solo button writes (docs/design/pitch-correct-row-solo.md). `solos`: every track's
+--- I_SOLO in project order (0 = not soloed), `at`: the index of the row's track in it, `group`: the indices the click
+--- acts on ({ [index] = true }, default the row's track alone; the tracks of the selected rows, K.row_group). The
+--- group takes the state the row's track gets. Not soloed: the group's tracks are soloed in place (2; one already
+--- soloed keeps its kind) and every other soloed track is unsoloed; with `add` (the Ctrl/Cmd-click) every other
+--- track keeps its state. Soloed (any kind): the group's soloed tracks are unsoloed, nothing else.
+--- Returns { on = it ends soloed, add = it was added to the solo, set = { [index] = new I_SOLO } (only what changes),
+--- others = other tracks unsoloed, total = tracks soloed afterwards (meaningful for an add), n = tracks in the group }.
+K.solo_plan = function(solos, at, add, group)
+  group = group or { [at] = true }
+  local plan = { on = (solos[at] or 0) <= 0, add = false, set = {}, others = 0, total = 0, n = 0 }
+  for _ in pairs(group) do plan.n = plan.n + 1 end
+  if not plan.on then
+    for i in pairs(group) do
+      if (solos[i] or 0) > 0 then plan.set[i] = 0 end
+    end
+    return plan
+  end
+  plan.add = add == true
+  for i, value in ipairs(solos) do
+    if group[i] then
+      if value <= 0 then plan.set[i] = 2 end
+      plan.total = plan.total + 1
+    elseif value > 0 then
+      if plan.add then
+        plan.total = plan.total + 1
+      else
+        plan.set[i] = 0
+        plan.others = plan.others + 1
+      end
+    end
+  end
+  return plan
+end
+
+--- Pure: the status message of a row's Solo click: track `name`, or "N tracks" for a group of `n` >= 2, soloed alone
+--- (with the tracks it unsoloed, when any), added to the solo (`total`: the tracks soloed after a Ctrl/Cmd-click, nil
+--- for a plain click), or unsoloed.
+K.solo_status = function(name, on, others, total, n)
+  n = n or 1
+  local who = n >= 2 and string.format("%d tracks", n) or string.format("\"%s\"", name)
+  if not on then return string.format("Unsoloed %s.", who) end
+  if total then
+    if total > n then return string.format("Soloed %s too (%d tracks soloed).", who, total) end
+    return string.format("Soloed %s.", who)
+  end
+  if (others or 0) > 0 then
+    return string.format("Soloed %s alone (%d other %s unsoloed).", who, others, plural(others, "track", "tracks"))
+  end
+  return string.format("Soloed %s alone.", who)
+end
+
+--- Pure: the undo label of a row's Solo click (see K.solo_status).
+K.solo_undo_label = function(name, on, add, n)
+  if (n or 1) >= 2 then
+    if not on then return string.format("Unsolo %d Tracks", n) end
+    return string.format(add and "Solo %d Tracks" or "Solo %d Tracks Alone", n)
+  end
+  if not on then return string.format("Unsolo Track: %s", name) end
+  return string.format(add and "Solo Track: %s" or "Solo Track Alone: %s", name)
+end
+
+--- Whether the track of the Pitched Items row `guid` is soloed in REAPER now (any kind of solo). Read while the row
+--- is drawn: REAPER's own S button and the row's always agree.
+K.row_track_soloed = function(guid)
+  local track = K.take_track(guid)
+  return track ~= nil and (reaper.GetMediaTrackInfo_Value(track, "I_SOLO") or 0) > 0
+end
+
+--- A row's Solo button: solo the track of the item `guid` alone (`add`, the Ctrl/Cmd-click: beside the tracks already
+--- soloed), or unsolo it when it is soloed (K.solo_plan), as ONE undo point, and say what was done. When the row is
+--- one of two or more selected rows, the tracks of every selected row go with it (K.row_group). Never while an
+--- analysis runs (its undo block is open).
+K.row_solo_toggle = function(guid, add)
+  if state.is_analyzing or K.batch then return end
+  local track = K.take_track(guid)
+  local tracks, solos, at, group = {}, {}, nil, {}
+  if track and reaper.ValidatePtr2(0, track, "MediaTrack*") then
+    local in_group = { [track] = true }
+    for _, g in ipairs(K.row_group(state.row_sel, guid, state.session_order)) do
+      local t = K.take_track(g)
+      if t then in_group[t] = true end
+    end
+    for i = 0, (reaper.CountTracks(0) or 0) - 1 do
+      local t = reaper.GetTrack(0, i)
+      tracks[i + 1] = t
+      solos[i + 1] = t and reaper.GetMediaTrackInfo_Value(t, "I_SOLO") or 0
+      if t and in_group[t] then group[i + 1] = true end
+      if t == track then at = i + 1 end
+    end
+  end
+  if not at then
+    set_status("This item is no longer in the project")
+    return
+  end
+  local plan = K.solo_plan(solos, at, add, group)
+  local name = K.track_label(track)
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  for i, value in pairs(plan.set) do
+    if tracks[i] then reaper.SetMediaTrackInfo_Value(tracks[i], "I_SOLO", value) end
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.Undo_EndBlock(K.solo_undo_label(name, plan.on, plan.add, plan.n), -1)
+  note_own_write()
+  set_status(K.solo_status(name, plan.on, plan.others, plan.add and plan.total or nil, plan.n))
+end
+
 --- The selected Pitched Items rows, in list order. Drops any selected guid that is no longer in the list, and makes the
 --- selection just the active row when the active item changed from elsewhere (REAPER's selection, a removal, an undo).
 K.row_sel_sync = function()
@@ -13687,6 +13949,17 @@ local BODY = {
   -- The row's power icon (the pitch envelope on / bypassed) and its Remove ×
   tip_power_on = "Envelope on: click to bypass it",
   tip_power_off = "Envelope bypassed: click to turn it on",
+  -- The same four tooltips on a row that is one of several selected rows: the click acts on all of them (%d rows)
+  tip_power_on_n = "Envelope on: click to bypass the %d selected items",
+  tip_power_off_n = "Envelope bypassed: click to turn on the %d selected items",
+  tip_solo_off_n = "Solo the tracks of the %d selected items alone (every other track is unsoloed)\n\n"
+    .. "%s-click: add them to the tracks already soloed",
+  tip_solo_on_n = "Track soloed: click to unsolo the tracks of the %d selected items",
+  -- The row's Solo button (docs/design/pitch-correct-row-solo.md): REAPER's letter for solo, and its two tooltips
+  solo_letter = "S",
+  tip_solo_off = string.format("Solo this item's track alone (every other track is unsoloed)\n\n"
+    .. "%s-click: add it to the tracks already soloed", K.MOD_LABEL),
+  tip_solo_on = "Track soloed: click to unsolo it",
   tip_remove = "Remove from Pitched Items and clear its envelope and saved analysis (asks to confirm)",
   -- The row's detail line (track · position · notes) and the row tooltip's facts
   detail_sep = " · ",
@@ -13711,8 +13984,13 @@ local BODY = {
   menu_wipe_fmt = "Clear All Items (%d)…",
   menu_rename = "Rename…",
   menu_rename_missing = "item not in project",
+  -- The item commands of the row menu (docs/design/pitch-correct-row-menu.md); the others are drawn by
+  -- K.row_menu_item_entries with the labels of their other routes
+  menu_bypass = "Bypass",
+  menu_clear_track = "Clear This Track\xE2\x80\xA6",
+  menu_apply = "Apply to Other Items\xE2\x80\xA6",
   row_click_tip = string.format("Click to make this the active item and show it in the arrange · %s-click to add or remove · Shift-click for a range"
-    .. "\nDouble-click to rename (the take in REAPER is renamed too)", K.MOD_LABEL),
+    .. "\nDouble-click to rename (the take in REAPER is renamed too) · Right-click for the item's menu", K.MOD_LABEL),
 }
 
 --- `text` shortened with a trailing ellipsis to at most max_w wide in the font pushed now (font_tag names
@@ -13768,12 +14046,27 @@ K.clear_track_target = function()
   return nil, "Open an item or select a track to clear it"
 end
 
---- Settings > Clear This Track: confirm before clearing the open item's track (or the selected track) (names the track, the item count and
+--- Clear This Track on `track` now, for its button (Settings) and its menu entry (a Pitched Items row): the reason
+--- it can do nothing (nothing is saved on the track), or nil and the tooltip that says what it clears.
+K.clear_track_tip = function(track)
+  local guids, heard = K.clear_track_scope(track)
+  local name = K.track_label(track)
+  local n = #guids
+  if n > 0 then
+    return nil, string.format("Clears the %d %s on \"%s\" in Pitched Items%s", n, plural(n, "item", "items"),
+      name, heard and " and forgets the range and key heard on it" or "")
+  elseif heard then
+    return nil, string.format("Forgets the range and key heard on \"%s\"", name)
+  end
+  return string.format("Nothing saved on track \"%s\"", name), nil
+end
+
+--- Settings > Clear This Track (`track` nil) and a row's Clear This Track… (its track): confirm before clearing the open item's track (or the selected track) (names the track, the item count and
 --- the pitch-algorithm resets). With items Cmd/Ctrl+Z cannot bring them back to Pitched Items (the red ! line); the
 --- range and key alone come back with one undo. The counts are read again when the user confirms.
-K.request_clear_track_confirm = function()
-  local track = K.clear_track_target()
-  if not track then return end
+K.request_clear_track_confirm = function(track)
+  track = track or K.clear_track_target()
+  if not (track and reaper.ValidatePtr2(0, track, "MediaTrack*")) then return end
   local guids, heard = K.clear_track_scope(track)
   local n = #guids
   if n == 0 and not heard then return end
@@ -13850,8 +14143,10 @@ K.INFO_SECTIONS = {
     { "Click a Pitched Items row", "Switch the active item, select only that row, show it in the arrange view" },
     { K.MOD_LABEL .. " + Click a row", "Add / remove the row from the selection" },
     { "Shift + Click a row", "Select a range of rows" },
+    { "Power or S on a selected row", "With several rows selected: bypass or solo all of them" },
     { "Double-click a row's name", "Rename the item (Enter renames, Esc keeps the name)" },
-    { "Right-click a row", "Rename, or remove this, the selected or all items" },
+    { K.MOD_LABEL .. " + Click S on a row", "Add the item's track to the tracks already soloed" },
+    { "Right-click a row", "Row menu: rename, bypass, analyze again, reset, apply or save its values, remove, clear its track or all items" },
     { "Select an audio item in REAPER", "Becomes the active item" },
     { "Drag the divider", "Resize Pitched Items" },
     { "H", "Show / hide the Shortcuts list", panel = { "View", 7, "Hide this list" } },
@@ -13918,6 +14213,7 @@ K.INFO_SECTIONS = {
     { "> / <", "Hide / show the Pitched Items panel" },
     { "Click a section header", "Collapse / expand the section" },
     { "Power icon (item row)", "Pitch envelope on / bypassed" },
+    { "S (item row)", "Solo the item's track alone / unsolo it" },
     { "× (item row)", "Remove the item from Pitched Items (shows on hover and on the open item)" },
     { "* after a value", "Differs from the default (a note: from its item)" },
   } },
@@ -14098,15 +14394,22 @@ K.panel_columns = function(cctx)
   return { a_left = pad_x, a_mid = pad_x + font_h * 0.5, b = pad_x + font_h + L.md }
 end
 
---- The power icon's "on" colour on the row surface `surface` (opaque): the accent when it reads at 3:1 there (HC1, a
---- state indicator), else the text colour (a Match Theme accent can be too close to the background). Cached per colours.
-K.panel_on_color = function(P, surface)
+--- A row's "on" colour on the row surface `surface` (opaque): `want` (default the accent, the power icon's; the Solo
+--- chip asks for the palette's yellow) when it reads at 3:1 there (HC1, a state indicator), else the text colour (a
+--- Match Theme accent can be too close to the background, yellow too faint on a light one). Cached per colours.
+K.panel_on_color = function(P, surface, want)
+  want = want or P.accent
   local cache = K.panel_on_cache
-  if not cache or cache.accent ~= P.accent or cache.text ~= P.text then
-    cache = { accent = P.accent, text = P.text, by_surface = {} }
+  if not cache or cache.text ~= P.text then
+    cache = { text = P.text, by_want = {} }
     K.panel_on_cache = cache
   end
-  local hit = cache.by_surface[surface]
+  local by_surface = cache.by_want[want]
+  if not by_surface then
+    by_surface = {}
+    cache.by_want[want] = by_surface
+  end
+  local hit = by_surface[surface]
   if hit then return hit end
   local function luminance(rgba)
     local function channel(v)
@@ -14115,10 +14418,10 @@ K.panel_on_color = function(P, surface)
     end
     return 0.2126 * channel((rgba >> 24) & 0xFF) + 0.7152 * channel((rgba >> 16) & 0xFF) + 0.0722 * channel((rgba >> 8) & 0xFF)
   end
-  local la, lb = luminance(P.accent), luminance(surface)
+  local la, lb = luminance(want), luminance(surface)
   local ratio = (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
-  local color = ratio >= 3 and P.accent or P.text
-  cache.by_surface[surface] = color
+  local color = ratio >= 3 and want or P.text
+  by_surface[surface] = color
   return color
 end
 
@@ -14239,6 +14542,21 @@ K.draw_items_body = function(sidebar_ctx)
 
   -- The selected rows (Remove Selected is on the section's header, K.draw_sel_remove: no line is kept for it here)
   local sel_list = K.row_sel_sync()
+  -- A click on the power icon or Solo of a selected row acts on every selected row (K.row_group): their tooltips say so
+  local group_tips = nil
+  if #sel_list >= 2 then
+    group_tips = {
+      power_on = string.format(BODY.tip_power_on_n, #sel_list),
+      power_off = string.format(BODY.tip_power_off_n, #sel_list),
+      solo_off = string.format(BODY.tip_solo_off_n, #sel_list, K.MOD_LABEL),
+      solo_on = string.format(BODY.tip_solo_on_n, #sel_list),
+    }
+  end
+  -- Whether the last item was right-clicked this frame: the test OpenPopupOnItemClick itself makes
+  local function row_menu_asked()
+    return reaper.ImGui_IsMouseReleased(sidebar_ctx, reaper.ImGui_MouseButton_Right())
+      and reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_AllowWhenBlockedByPopup())
+  end
 
   -- Only the rows in view are drawn, and only those ask REAPER anything: the clipper skips the rest, each of which takes
   -- the height of a row here (its card plus the window's item spacing, since every row ends in a Dummy). The clipper
@@ -14312,13 +14630,17 @@ K.draw_items_body = function(sidebar_ctx)
         local dim_col = (is_selected or is_row_hovered) and P.text or P.text_dim
 
         local line_y = start_y + card_pad_y
-        local name_x = start_x + cols.b
+        -- The Solo button's slot follows the power icon's target; the name and the detail line start after it
+        local solo_x = start_x + math.floor(cols.a_mid + target_sz * 0.5) + L.xs
+        local text_off = cols.b + target_sz + L.xs
+        local name_x = start_x + text_off
         local del_x = start_x + avail_w - L.sm - target_sz   -- the × and Remove Selected end on one right edge
         local target_y = line_y + math.floor((card_h - target_sz) * 0.5)
 
         -- 2. Power icon on column A: the pitch envelope on (the accent at 3:1 on the row, else P.text) or bypassed
         -- (P.text_dim); disabled, its reason in the tooltip, while the rows are locked or the item is missing
         local power_off = is_missing or rows_locked
+        local row_tips = is_selected and group_tips or nil   -- the row is one of several selected rows
         local on_col = K.panel_on_color(P, surface)
         local is_on = (not is_missing) and not is_bypassed
         reaper.ImGui_SetCursorPos(sidebar_ctx, start_x + math.floor(cols.a_mid - target_sz * 0.5), target_y)
@@ -14335,7 +14657,8 @@ K.draw_items_body = function(sidebar_ctx)
           icon_size = L.icon_md.size,   -- the glyph matches the other icons; only the click target is 24 px
           w = target_sz, h = target_sz,
           color = is_on and on_col or P.text_dim,
-          tooltip = (not power_off) and (is_on and BODY.tip_power_on or BODY.tip_power_off) or nil,
+          tooltip = (not power_off) and (is_on and (row_tips and row_tips.power_on or BODY.tip_power_on)
+            or (row_tips and row_tips.power_off or BODY.tip_power_off)) or nil,
         })
         if power_off then
           reaper.ImGui_EndDisabled(sidebar_ctx)
@@ -14343,9 +14666,60 @@ K.draw_items_body = function(sidebar_ctx)
             Theme.tooltip(sidebar_ctx, is_missing and BODY.tip_missing or K.REASON_ANALYZING)
           end
         else
-          if power_clicked then toggle_take_pitch_bypass(take_obj) end
+          if power_clicked then row_action = { kind = "bypass", guid = guid } end
           -- Right-click on the icon opens the row menu, as on the name
           reaper.ImGui_OpenPopupOnItemClick(sidebar_ctx, "##row_menu", reaper.ImGui_PopupFlags_MouseButtonRight())
+          if row_menu_asked() then
+            K.row_menu_seen = nil
+            row_action = { kind = "menu", guid = guid, take = take_obj }
+          end
+        end
+
+        -- 2b. Solo, after the power icon (docs/design/pitch-correct-row-solo.md): REAPER's own solo of the item's
+        -- track, read as the row is drawn. Lit: a filled chip in REAPER's solo yellow (the text colour where yellow
+        -- does not read at 3:1 on the row) with a letter that reads on it; off: the bare letter in the row's dim
+        -- colour (shape as well as colour, CL2). Ctrl/Cmd-click adds the track to the solo. Disabled as the power icon.
+        local is_soloed = (not is_missing) and K.row_track_soloed(guid)
+        local solo_col = K.panel_on_color(P, surface, P.yellow)
+        reaper.ImGui_SetCursorPos(sidebar_ctx, solo_x, target_y)
+        if power_off then reaper.ImGui_BeginDisabled(sidebar_ctx) end
+        local function solo_glyph(gdl, gx, gy, _, gcol)
+          local lit = is_soloed
+          -- A click is reported on the release: that frame already draws the new state
+          if reaper.ImGui_IsItemDeactivated(sidebar_ctx) and reaper.ImGui_IsItemHovered(sidebar_ctx) then lit = not lit end
+          if lit then
+            local chip_hs = (L.icon_target.size + L.xs) * 0.5
+            reaper.ImGui_DrawList_AddRectFilled(gdl, gx - chip_hs, gy - chip_hs, gx + chip_hs, gy + chip_hs, solo_col, L.rounding)
+            gcol = Theme.label_on(solo_col)
+          end
+          local tw, th = reaper.ImGui_CalcTextSize(sidebar_ctx, BODY.solo_letter)
+          reaper.ImGui_DrawList_AddText(gdl, math.floor(gx - (tw or 0) * 0.5 + 0.5), math.floor(gy - (th or 0) * 0.5 + 0.5),
+            gcol, BODY.solo_letter)
+        end
+        local solo_clicked = Theme.icon_btn(sidebar_ctx, "##solo", solo_glyph, {
+          preset = L.icon_target,
+          w = target_sz, h = target_sz,
+          color = dim_col,
+          tooltip = (not power_off) and (is_soloed and (row_tips and row_tips.solo_on or BODY.tip_solo_on)
+            or (row_tips and row_tips.solo_off or BODY.tip_solo_off)) or nil,
+        })
+        if power_off then
+          reaper.ImGui_EndDisabled(sidebar_ctx)
+          if reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+            Theme.tooltip(sidebar_ctx, is_missing and BODY.tip_missing or K.REASON_ANALYZING)
+          end
+        else
+          if solo_clicked then
+            -- Cmd on macOS is Mod_Ctrl
+            local add = ((reaper.ImGui_GetKeyMods(sidebar_ctx) or 0) & reaper.ImGui_Mod_Ctrl()) ~= 0
+            row_action = { kind = "solo", guid = guid, add = add }
+          end
+          -- Right-click opens the row menu, as on the power icon and the name
+          reaper.ImGui_OpenPopupOnItemClick(sidebar_ctx, "##row_menu", reaper.ImGui_PopupFlags_MouseButtonRight())
+          if row_menu_asked() then
+            K.row_menu_seen = nil
+            row_action = { kind = "menu", guid = guid, take = take_obj }
+          end
         end
 
         -- Room for the name (and the outdated tag after it on the name line) between column B and the × slot. The ×
@@ -14412,6 +14786,11 @@ K.draw_items_body = function(sidebar_ctx)
         -- fill, the row's text colour and font) is popped, so the menu looks and hovers like every other menu
         if not renaming and not rows_locked then
           reaper.ImGui_OpenPopupOnItemClick(sidebar_ctx, "##row_menu", reaper.ImGui_PopupFlags_MouseButtonRight())
+          -- ... and opens the row's item first, so the menu's commands act on the item the canvas shows
+          if row_menu_asked() then
+            K.row_menu_seen = nil
+            if not is_missing then row_action = { kind = "menu", guid = guid, take = take_obj } end
+          end
         end
         if rows_locked then reaper.ImGui_EndDisabled(sidebar_ctx) end
         reaper.ImGui_PopStyleVar(sidebar_ctx, 2)
@@ -14440,13 +14819,22 @@ K.draw_items_body = function(sidebar_ctx)
           local pushed_small = Theme.push_font(sidebar_ctx, fonts.small)
           local detail = is_missing and fit_text(sidebar_ctx, BODY.tag_missing, math.max(room, 1), "small")
             or K.row_detail_fit(sidebar_ctx, K.row_detail_parts(info or {}, n_notes), room, "small")
-          reaper.ImGui_DrawList_AddText(dl, rx + cols.b, card_y1 + block_off + name_lh + L.xs, dim_col, detail)
+          reaper.ImGui_DrawList_AddText(dl, rx + text_off, card_y1 + block_off + name_lh + L.xs, dim_col, detail)
           Theme.pop_font(sidebar_ctx, pushed_small)
         end
 
         -- The row menu (opened on the name or the power icon above), outside the row's pushed style
         if not renaming and not rows_locked and reaper.ImGui_BeginPopup(sidebar_ctx, "##row_menu") then
           if reaper.ImGui_Shortcut(sidebar_ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(sidebar_ctx) end
+          -- The item commands act on the open item, which the right-click made this row's. Once it has been, the
+          -- menu closes if another item is opened under it (REAPER's selection changed)
+          local is_open = is_active and not is_missing
+          if is_open then
+            K.row_menu_seen = guid
+          elseif K.row_menu_seen == guid then
+            K.row_menu_seen = nil
+            reaper.ImGui_CloseCurrentPopup(sidebar_ctx)
+          end
           -- A disabled entry has its reason in its tooltip (EP2); the shortcut column only carries real gestures
           local missing_reason = is_missing and BODY.menu_rename_missing or nil
           local row_tip_flags = reaper.ImGui_HoveredFlags_ForTooltip() | reaper.ImGui_HoveredFlags_AllowWhenDisabled()
@@ -14457,6 +14845,17 @@ K.draw_items_body = function(sidebar_ctx)
           if missing_reason and reaper.ImGui_IsItemHovered(sidebar_ctx, row_tip_flags) then
             Theme.tooltip(sidebar_ctx, missing_reason)
           end
+          -- Bypass: the row's power icon as a ticked entry
+          if reaper.ImGui_MenuItem(sidebar_ctx, BODY.menu_bypass .. "###menu_bypass", nil, is_bypassed,
+               missing_reason == nil) and missing_reason == nil then
+            row_action = { kind = "bypass", guid = guid }
+          end
+          if missing_reason and reaper.ImGui_IsItemHovered(sidebar_ctx, row_tip_flags) then
+            Theme.tooltip(sidebar_ctx, missing_reason)
+          end
+          -- Analyze, Find Range and Key Again, Reset; Apply and the defaults: the open item's, as in "…"
+          reaper.ImGui_Separator(sidebar_ctx)
+          K.row_menu_item_entries(sidebar_ctx, (not is_open) and BODY.menu_rename_missing or nil)
           -- The clicked row inside a selection of two or more: Remove acts on the selection, else on the row
           local on_sel = state.row_sel[guid] and #sel_list >= 2
           reaper.ImGui_Separator(sidebar_ctx)
@@ -14464,7 +14863,16 @@ K.draw_items_body = function(sidebar_ctx)
           if reaper.ImGui_MenuItem(sidebar_ctx, remove_label .. "###menu_remove") then
             row_action = on_sel and { kind = "remove_selected" } or { kind = "remove_one", guid = guid }
           end
-          reaper.ImGui_Separator(sidebar_ctx)
+          -- Clear This Track…: the row's track, as Settings > Clear Data (its confirm names the track and the count)
+          local row_track = (not is_missing) and K.take_track(guid) or nil
+          local track_reason, track_tip = missing_reason, nil
+          if row_track then track_reason, track_tip = K.clear_track_tip(row_track) end
+          if K.menu_entry(sidebar_ctx, BODY.menu_clear_track .. "###menu_clear_track", track_reason) then
+            row_action = { kind = "clear_track", guid = guid }
+          end
+          if track_tip and reaper.ImGui_IsItemHovered(sidebar_ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+            Theme.tooltip(sidebar_ctx, track_tip)
+          end
           local all_n = #state.session_order
           if reaper.ImGui_MenuItem(sidebar_ctx, string.format(BODY.menu_wipe_fmt, all_n) .. "###menu_wipe") then
             row_action = { kind = "wipe" }
@@ -14608,6 +15016,28 @@ K.run_row_action = function(a)
       local take = resolve_take_by_guid(a.guid, true)
       K.scroll_arrange_to_item(take and K.take_item(take) or nil)
     end
+  elseif a.kind == "menu" then
+    -- A right-click: the row's item is opened (not again when it is the open one: its note selection stays). Outside
+    -- the row selection the row becomes it, in REAPER too, as on a plain click but without the arrange scroll: the
+    -- analysis card analyses what is selected in REAPER. Inside a selection of two or more, the selection stays.
+    if a.guid ~= state.target_take_guid then switch_active_target(a.guid, a.take) end
+    if not K.row_menu_keeps_sel(state.row_sel, a.guid) then
+      state.row_sel = { [a.guid] = true }
+      state.row_anchor = a.guid
+      -- REAPER's selection is written only when it is not this item alone already (a selection change can add an
+      -- undo entry in REAPER, by the user's preference)
+      local take = resolve_take_by_guid(a.guid, true)
+      local item = take and K.take_item(take) or nil
+      local alone = item ~= nil and reaper.CountSelectedMediaItems(0) == 1 and reaper.GetSelectedMediaItem(0, 0) == item
+      if not alone then K.mirror_row_sel_to_arrange() end
+    end
+    state.row_sel_target = state.target_take_guid
+  elseif a.kind == "clear_track" then
+    K.request_clear_track_confirm(K.take_track(a.guid))
+  elseif a.kind == "solo" then
+    K.row_solo_toggle(a.guid, a.add)
+  elseif a.kind == "bypass" then
+    K.rows_bypass_toggle(a.guid)
   elseif a.kind == "remove_one" then
     -- The row menu's Remove Item… on a row outside the selection: that row becomes the selection
     state.row_sel = { [a.guid] = true }
@@ -16599,19 +17029,7 @@ local function draw_settings_modal()
   -- (K.clear_track_scope) and the tooltip that says it
   local open_track, track_reason = K.clear_track_target()
   local track_tip = nil
-  if open_track then
-    local track_guids, track_heard = K.clear_track_scope(open_track)
-    local track_name = K.track_label(open_track)
-    local track_n = #track_guids
-    if track_n > 0 then
-      track_tip = string.format("Clears the %d %s on \"%s\" in Pitched Items%s", track_n, plural(track_n, "item", "items"),
-        track_name, track_heard and " and forgets the range and key heard on it" or "")
-    elseif track_heard then
-      track_tip = string.format("Forgets the range and key heard on \"%s\"", track_name)
-    else
-      track_reason = string.format("Nothing saved on track \"%s\"", track_name)
-    end
-  end
+  if open_track then track_reason, track_tip = K.clear_track_tip(open_track) end
   if locked or K.batch then   -- an analysis owns the open item and, in a batch, holds models of others
     clear_reason, track_reason, wipe_reason = K.REASON_ANALYZING, K.REASON_ANALYZING, K.REASON_ANALYZING
   end
@@ -19399,6 +19817,20 @@ K.apply_finish = function(cancelled)
     total = #batch.queue }))
 end
 
+--- The label of Reset in "…" and in a Pitched Items row's menu, with the counts request_reset takes: the selected
+--- notes when there are any, else every note of the open item. has_notes: the open item holds notes.
+K.reset_menu_label = function(has_notes)
+  local sel_n = has_notes and count_selected_notes() or 0
+  local note_n = has_notes and state.notes and #state.notes or 0
+  local label = "Reset"
+  if sel_n > 0 then
+    label = string.format("Reset selected (%d)", sel_n)
+  elseif note_n > 0 then
+    label = string.format("Reset %d %s", note_n, plural(note_n, "note", "notes"))
+  end
+  return label, sel_n, note_n
+end
+
 --- Header Reset. With a selection (or a single note) it acts right away; resetting every note of a
 --- phrase that has edits asks first. sel_n = selected notes, note_n = all notes.
 local function request_reset(sel_n, note_n)
@@ -19585,7 +20017,7 @@ do
   local HDR_RANGE_FOUND = "found %s"
   local HDR_RANGE_TIP_PICK = "Click to pick the singer's range: the item is analyzed again with it."
   -- "…": the entries for every value at once (they were the selection pill's menu)
-  local HDR_APPLY_ALL = "Apply to Other Items\xE2\x80\xA6"
+  local HDR_APPLY_ALL = BODY.menu_apply
 
   -- The units of each group, and the group every unit belongs to (the group gap goes where the group changes)
   local HDR_CLIP = { "brand", "badge", "keyscale", "range" }
@@ -20248,14 +20680,7 @@ do
 
     local plan, badge_w = hdr_choose_plan(s, avail_w, s.badge_fixed_w)
 
-    local reset_sel_n = has_notes and count_selected_notes() or 0
-    local reset_note_n = has_notes and #state.notes or 0
-    local reset_label = "Reset"
-    if reset_sel_n > 0 then
-      reset_label = string.format("Reset selected (%d)", reset_sel_n)
-    elseif reset_note_n > 0 then
-      reset_label = string.format("Reset %d %s", reset_note_n, plural(reset_note_n, "note", "notes"))
-    end
+    local reset_label, reset_sel_n, reset_note_n = K.reset_menu_label(has_notes)
 
     local hs = {
       P = P, s = s, docked = docked, badge_w = badge_w, margin = right_margin,
@@ -20592,9 +21017,10 @@ do
     return nil
   end
 
-  --- A menu entry that opens the Apply confirm for `keys` (nil = every value), disabled with its reason in its tooltip.
-  K.apply_menu_item = function(mctx, text, keys)
-    if K.menu_entry(mctx, text, K.apply_reason()) then K.apply_open(keys) end
+  --- A menu entry that opens the Apply confirm for `keys` (nil = every value), disabled with its reason in its tooltip
+  --- (`reason`, when given, comes first: why the menu's item cannot take a command at all).
+  K.apply_menu_item = function(mctx, text, keys, reason)
+    if K.menu_entry(mctx, text, reason or K.apply_reason()) then K.apply_open(keys) end
   end
 
   -- The Apply confirm's copy (docs/design/pitch-correct-value-levels.md, Copy deck)
@@ -20830,15 +21256,53 @@ do
 
   --- The default entries of a menu for `keys` (nil: every value): Set as System Default… and Set as Track Default.
   --- Clear Track Default lives in Settings only. Each disabled entry has its reason in its tooltip (EP2).
-  K.default_menu_items = function(mctx, keys)
+  --- `reason`, when given, disables both (why the menu's item cannot take a command at all).
+  K.default_menu_items = function(mctx, keys, reason)
     keys = keys or DEFAULT_ALL_KEYS
-    if K.menu_entry(mctx, DEFAULT_COPY.sys_all .. "###menu_sys_default", K.default_reason(keys, "system")) then
+    if K.menu_entry(mctx, DEFAULT_COPY.sys_all .. "###menu_sys_default",
+        reason or K.default_reason(keys, "system")) then
       local req = K.sys_default_request(keys)
       if req then request_confirm(req) end
     end
-    if K.menu_entry(mctx, DEFAULT_COPY.track_all .. "###menu_track_default", K.default_reason(keys, "track")) then
+    if K.menu_entry(mctx, DEFAULT_COPY.track_all .. "###menu_track_default",
+        reason or K.default_reason(keys, "track")) then
       K.set_track_default(keys)
     end
+  end
+
+  --- The item commands of a Pitched Items row's menu (docs/design/pitch-correct-row-menu.md), for the open item, with
+  --- the labels, reasons and functions of their other routes ("…"): Analyze, Find Range and Key Again and Reset, a
+  --- separator, then Apply to Other Items… and the two defaults. `reason` (the row's item is not in the project, or
+  --- is not the open item) disables them all, with it in each tooltip.
+  K.row_menu_item_entries = function(mctx, reason)
+    local has_notes = reason == nil and state.notes ~= nil and #state.notes > 0
+    -- Two or more audio items selected in REAPER (the selected rows are): the analysis card is the batch over them
+    local peek_n = (reason == nil) and (K.batch_peek(reaper.time_precise()).n or 0) or 0
+    if peek_n >= 2 then
+      if K.menu_entry(mctx, string.format("Analyze Selected Items (%d)\xE2\x80\xA6###row_analyze", peek_n), nil) then
+        K.form_card_open()
+      end
+    else
+      if K.menu_entry(mctx, (has_notes and "Re-Analyze\xE2\x80\xA6" or "Analyze") .. "###row_analyze", reason) then
+        K.request_analyze()
+      end
+      -- Re-Analyze…: what the item was analysed with (ST1)
+      local tip = has_notes and K.analyzed_with_tip(state.session_takes[state.target_take_guid or ""]) or nil
+      if tip and reaper.ImGui_IsItemHovered(mctx, reaper.ImGui_HoveredFlags_ForTooltip()) then
+        Theme.tooltip(mctx, tip)
+      end
+    end
+    if K.menu_entry(mctx, "Find Range and Key Again###row_find_again", reason or K.find_again_reason(true)) then
+      K.find_again_request()
+    end
+    local reset_label, sel_n, note_n = K.reset_menu_label(has_notes)
+    if K.menu_entry(mctx, reset_label .. "###row_reset",
+        reason or ((not has_notes) and BAR_REASON_NOT_ANALYZED or nil)) then
+      request_reset(sel_n, note_n)
+    end
+    reaper.ImGui_Separator(mctx)
+    K.apply_menu_item(mctx, BODY.menu_apply .. "###row_apply", nil, reason)
+    K.default_menu_items(mctx, nil, reason)
   end
 
   --- "Apply to other items…" (keys nil: every value, Key and Scale included) or "Apply <Value> to other items…"
@@ -21534,6 +21998,7 @@ local function loop_body()
 
   -- Follow REAPER's undo / redo / project changes (one cheap count check per frame)
   sync_with_project()
+  K.session_order_refresh()   -- Pitched Items in timeline order (only when the project or the list changed)
   local form_guid = state.target_take_guid
   if form_guid and (not state.analysis_form or state.analysis_form.guid ~= form_guid) then   -- HI5: only on a target change
     K.form_sync(form_guid, state.session_takes[form_guid])
@@ -21917,6 +22382,7 @@ local function main()
   end)
 
   scan_project_for_saved_takes()
+  K.session_order_refresh(true)   -- timeline order before the first item is opened (the earliest, with none selected)
   -- Items whose saved analysis could not be read are not listed: say so once (the Pitched Items banner stays)
   local unreadable = #K.unreadable_guids()
   if unreadable > 0 then

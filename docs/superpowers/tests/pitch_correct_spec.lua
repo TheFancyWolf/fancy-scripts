@@ -11934,6 +11934,360 @@ test("env_help_and_shortcuts_rows", function()
   assert(at, "the Shortcuts panel lists it"); eq(hide, #view, "Hide this list stays last"); eq(at, #view - 1)
 end)
 
+-- Pitched Items in timeline order (docs/design/pitch-correct-row-menu.md)
+local function order_text(list) return table.concat(list, " ") end
+
+test("order_by_start", function()
+  local out = S.K.order_sorted({ "c", "a", "b" },
+    { c = { pos = 30, track = 1 }, a = { pos = 10, track = 1 }, b = { pos = 20, track = 1 } })
+  eq(order_text(out), "a b c")
+end)
+
+test("order_same_start_by_track", function()
+  local out = S.K.order_sorted({ "c", "a", "b" },
+    { c = { pos = 5, track = 3 }, a = { pos = 5, track = 1 }, b = { pos = 5, track = 2 } })
+  eq(order_text(out), "a b c", "the same start: top track first")
+  out = S.K.order_sorted({ "x", "y" }, { x = { pos = 9, track = 1 }, y = { pos = 2, track = 7 } })
+  eq(order_text(out), "y x", "the start counts before the track")
+end)
+
+test("order_ties_keep_their_order", function()
+  local keys = {}
+  local list = {}
+  for i = 1, 12 do list[i] = "g" .. i; keys[list[i]] = { pos = 4, track = 2 } end
+  local out = S.K.order_sorted(list, keys)
+  eq(order_text(out), order_text(list), "identical keys: the order they had")
+  eq(order_text(S.K.order_sorted(out, keys)), order_text(list), "and again on the next sort")
+end)
+
+test("order_missing_last_in_order", function()
+  local out = S.K.order_sorted({ "gone2", "b", "gone1", "a" }, { b = { pos = 20, track = 1 }, a = { pos = 10, track = 1 } })
+  eq(order_text(out), "a b gone2 gone1", "no key: last, in the order they had")
+end)
+
+test("order_empty", function()
+  local list = {}
+  local out = S.K.order_sorted(list, {})
+  eq(#out, 0); assert(out ~= list, "a new table")
+end)
+
+-- The row menu (docs/design/pitch-correct-row-menu.md)
+test("row_menu_sel_inside", function()
+  eq(S.K.row_menu_keeps_sel({ a = true, b = true }, "a"), true, "inside a selection of two: it stays")
+end)
+
+test("row_menu_sel_outside", function()
+  eq(S.K.row_menu_keeps_sel({ a = true, b = true }, "c"), false, "outside the selection: the row replaces it")
+end)
+
+test("row_menu_sel_single", function()
+  eq(S.K.row_menu_keeps_sel({ a = true }, "a"), false, "one row selected: nothing to keep")
+  eq(S.K.row_menu_keeps_sel({}, "a"), false)
+end)
+
+test("row_menu_keeps_open_item", function()
+  local st, K = S.state, S.K
+  local saved = { st.target_take_guid, st.row_sel, st.row_anchor, st.row_sel_target, st.selected_notes }
+  local ok, err = pcall(function()
+    local picked = { [3] = true }
+    st.session_takes["{a}"] = { guid = "{a}", name = "a", notes = {} }
+    st.target_take_guid, st.row_sel, st.selected_notes = "{a}", {}, picked
+    K.run_row_action({ kind = "menu", guid = "{a}" })
+    eq(st.selected_notes, picked, "the open row is not opened again: its note selection stays")
+    eq(st.target_take_guid, "{a}")
+    eq(st.row_sel["{a}"], true, "it is the selected row"); eq(K.count_keys(st.row_sel), 1)
+    eq(st.row_sel_target, "{a}", "the selection belongs to this open item")
+    -- Inside a selection of two or more the selection stays
+    st.row_sel = { ["{a}"] = true, ["{b}"] = true }
+    K.run_row_action({ kind = "menu", guid = "{a}" })
+    eq(K.count_keys(st.row_sel), 2, "inside the selection: it stays")
+  end)
+  st.session_takes["{a}"] = nil
+  st.target_take_guid, st.row_sel, st.row_anchor, st.row_sel_target, st.selected_notes = table.unpack(saved, 1, 5)
+  if not ok then error(err, 0) end
+end)
+
+test("reset_menu_label", function()
+  local label, sel_n, note_n = S.K.reset_menu_label(false)
+  eq(label, "Reset"); eq(sel_n, 0); eq(note_n, 0)
+end)
+
+-- The Solo button of a Pitched Items row (docs/design/pitch-correct-row-solo.md)
+test("solo_plan_off_to_on", function()
+  local plan = S.K.solo_plan({ 0, 2, 0, 1 }, 3)
+  eq(plan.on, true); eq(plan.others, 2, "two other tracks were soloed")
+  eq(plan.set[3], 2, "the row's track: soloed in place")
+  eq(plan.set[2], 0); eq(plan.set[4], 0, "every other soloed track is unsoloed")
+  eq(plan.set[1], nil, "a track that was not soloed is not written")
+end)
+
+test("solo_plan_nothing_else_soloed", function()
+  local plan = S.K.solo_plan({ 0, 0 }, 1)
+  eq(plan.on, true); eq(plan.others, 0); eq(plan.set[1], 2); eq(plan.set[2], nil)
+end)
+
+test("solo_plan_on_to_off", function()
+  local plan = S.K.solo_plan({ 0, 2, 1 }, 2)
+  eq(plan.on, false); eq(plan.others, 0)
+  eq(plan.set[2], 0, "the row's track is unsoloed")
+  eq(plan.set[3], nil, "another soloed track stays soloed")
+  eq(S.K.solo_plan({ 5 }, 1).on, false, "a safe-soloed track counts as soloed")
+end)
+
+test("solo_status_text", function()
+  eq(S.K.solo_status("Lead", true, 0), "Soloed \"Lead\" alone.")
+  eq(S.K.solo_status("Lead", true, 1), "Soloed \"Lead\" alone (1 other track unsoloed).")
+  eq(S.K.solo_status("Lead", true, 2), "Soloed \"Lead\" alone (2 other tracks unsoloed).")
+  eq(S.K.solo_status("Lead", false, 0), "Unsoloed \"Lead\".")
+end)
+
+test("row_solo_toggle_writes_one_undo_block", function()
+  local st, K = S.state, S.K
+  local solos = { t1 = 2, t2 = 0, t3 = 1 }
+  local order = { "t1", "t2", "t3" }
+  local undo, saved_status = {}, { st.status.text, st.status.until_time, st.status.hold, reaper.time_precise }
+  local saved = { K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing }
+  local ok, err = pcall(function()
+    K.take_track = function(guid) return guid == "{a}" and "t2" or nil end
+    reaper.ValidatePtr2 = function() return true end
+    reaper.CountTracks = function() return #order end
+    reaper.GetTrack = function(_, i) return order[i + 1] end
+    reaper.GetMediaTrackInfo_Value = function(track) return solos[track] end
+    reaper.SetMediaTrackInfo_Value = function(track, key, value) eq(key, "I_SOLO"); solos[track] = value end
+    reaper.Undo_BeginBlock = function() undo[#undo + 1] = "begin" end
+    reaper.Undo_EndBlock = function(label) undo[#undo + 1] = label end
+    reaper.GetTrackName = function(track) return true, "Track " .. track end
+    reaper.time_precise = function() return 0 end
+    st.is_analyzing = false
+    K.row_solo_toggle("{a}")
+    eq(solos.t1, 0); eq(solos.t2, 2); eq(solos.t3, 0, "only the row's track is soloed")
+    eq(#undo, 2); eq(undo[2], "Solo Track Alone: Track t2")
+    eq(st.status.text, "Soloed \"Track t2\" alone (2 other tracks unsoloed).")
+    K.row_solo_toggle("{a}")
+    eq(solos.t2, 0, "a second click unsolos it"); eq(undo[4], "Unsolo Track: Track t2")
+    -- An item that is gone writes nothing
+    K.row_solo_toggle("{gone}")
+    eq(#undo, 4, "no undo block for a missing item")
+  end)
+  K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing
+    = table.unpack(saved, 1, 10)
+  st.status.text, st.status.until_time, st.status.hold, reaper.time_precise = table.unpack(saved_status, 1, 4)
+  if not ok then error(err, 0) end
+end)
+
+-- Ctrl/Cmd-click on the Solo button adds the row's track to the solo; the lit chip is yellow (the doc's amendment)
+test("solo_plan_add", function()
+  local plan = S.K.solo_plan({ 0, 2, 0, 1 }, 3, true)
+  eq(plan.on, true); eq(plan.add, true); eq(plan.others, 0, "no other track is unsoloed")
+  eq(plan.set[3], 2, "the row's track: soloed in place")
+  eq(plan.set[2], nil); eq(plan.set[4], nil, "the soloed tracks are not written")
+  eq(plan.total, 3, "three tracks are soloed after it")
+  eq(S.K.solo_plan({ 0, 0 }, 1, true).total, 1, "nothing else soloed: one track")
+  eq(S.K.solo_plan({ 0, 2 }, 1).add, false, "a plain click is not an add")
+end)
+
+test("solo_plan_add_on_lit_unsolos_it", function()
+  local plan = S.K.solo_plan({ 0, 2, 1 }, 2, true)
+  eq(plan.on, false); eq(plan.add, false, "unsoloing is the same with or without the modifier")
+  eq(plan.set[2], 0); eq(plan.set[3], nil, "another soloed track stays soloed")
+end)
+
+test("solo_status_added", function()
+  eq(S.K.solo_status("BVs", true, 0, 2), "Soloed \"BVs\" too (2 tracks soloed).")
+  eq(S.K.solo_status("BVs", true, 0, 3), "Soloed \"BVs\" too (3 tracks soloed).")
+  eq(S.K.solo_status("BVs", true, 0, 1), "Soloed \"BVs\".", "added with nothing else soloed")
+  eq(S.K.solo_status("BVs", false, 0, 2), "Unsoloed \"BVs\".")
+end)
+
+test("row_solo_toggle_add_keeps_other_solos", function()
+  local st, K = S.state, S.K
+  local solos = { t1 = 2, t2 = 0, t3 = 1 }
+  local order = { "t1", "t2", "t3" }
+  local undo, saved_status = {}, { st.status.text, st.status.until_time, st.status.hold, reaper.time_precise }
+  local saved = { K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing }
+  local ok, err = pcall(function()
+    K.take_track = function(guid) return guid == "{a}" and "t2" or nil end
+    reaper.ValidatePtr2 = function() return true end
+    reaper.CountTracks = function() return #order end
+    reaper.GetTrack = function(_, i) return order[i + 1] end
+    reaper.GetMediaTrackInfo_Value = function(track) return solos[track] end
+    reaper.SetMediaTrackInfo_Value = function(track, key, value) eq(key, "I_SOLO"); solos[track] = value end
+    reaper.Undo_BeginBlock = function() undo[#undo + 1] = "begin" end
+    reaper.Undo_EndBlock = function(label) undo[#undo + 1] = label end
+    reaper.GetTrackName = function(track) return true, "Track " .. track end
+    reaper.time_precise = function() return 0 end
+    st.is_analyzing = false
+    K.row_solo_toggle("{a}", true)
+    eq(solos.t1, 2); eq(solos.t2, 2); eq(solos.t3, 1, "the other solos are kept as they were")
+    eq(#undo, 2); eq(undo[2], "Solo Track: Track t2")
+    eq(st.status.text, "Soloed \"Track t2\" too (3 tracks soloed).")
+    K.row_solo_toggle("{a}", true)
+    eq(solos.t2, 0, "Ctrl/Cmd-click on a lit button unsolos its track")
+    eq(solos.t1, 2); eq(solos.t3, 1); eq(undo[4], "Unsolo Track: Track t2")
+  end)
+  K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing
+    = table.unpack(saved, 1, 10)
+  st.status.text, st.status.until_time, st.status.hold, reaper.time_precise = table.unpack(saved_status, 1, 4)
+  if not ok then error(err, 0) end
+end)
+
+test("panel_on_color_takes_the_colour_to_try", function()
+  local K = S.K
+  local saved = K.panel_on_cache
+  K.panel_on_cache = nil
+  local P = { accent = 0x8B70FAFF, text = 0x202020FF }
+  local yellow, dark, light = 0xFEC13AFF, 0x101010FF, 0xF0F0F0FF
+  local ok, err = pcall(function()
+    eq(K.panel_on_color(P, dark, yellow), yellow, "yellow reads at 3:1 on a dark row")
+    eq(K.panel_on_color(P, light, yellow), P.text, "too faint on a light row: the text colour")
+    eq(K.panel_on_color(P, dark), P.accent, "no colour given: the accent, as before")
+    eq(K.panel_on_color(P, dark, yellow), yellow, "the two colours do not share a cache entry")
+  end)
+  K.panel_on_cache = saved
+  if not ok then error(err, 0) end
+end)
+
+-- A click on the power icon or Solo of a selected row acts on every selected row, as REAPER's selected tracks do
+test("row_group_of_a_click", function()
+  local K = S.K
+  local order = { "a", "b", "c", "d" }
+  local group = K.row_group({ d = true, b = true }, "d", order)
+  eq(#group, 2); eq(group[1], "b"); eq(group[2], "d", "the selected rows, in list order")
+  group = K.row_group({ a = true, b = true }, "c", order)
+  eq(#group, 1); eq(group[1], "c", "a row outside the selection: itself only")
+  group = K.row_group({ a = true }, "a", order)
+  eq(#group, 1); eq(group[1], "a")
+end)
+
+test("bypass_plan_follows_the_clicked_row", function()
+  local K = S.K
+  -- states[i]: true bypassed, false on, nil a missing item
+  local plan = K.bypass_plan({ [1] = false, [2] = true, [4] = false }, 4, 1)
+  eq(plan.want, true, "the clicked row was on: all are bypassed")
+  eq(#plan.change, 2); eq(plan.change[1], 1); eq(plan.change[2], 4, "a row already bypassed is not written")
+  eq(plan.n, 3, "the missing item is not counted")
+  plan = K.bypass_plan({ [1] = false, [2] = true, [4] = false }, 4, 2)
+  eq(plan.want, false); eq(#plan.change, 1); eq(plan.change[1], 2, "the clicked row was bypassed: all are turned on")
+end)
+
+test("bypass_status_and_label", function()
+  local K = S.K
+  eq(K.bypass_status(true, 6), "Bypassed the pitch envelope of 6 items.")
+  eq(K.bypass_status(false, 2), "Turned on the pitch envelope of 2 items.")
+  eq(K.bypass_undo_label(true, 6), "Bypass Pitch Envelope: 6 Items")
+  eq(K.bypass_undo_label(false, 2), "Turn On Pitch Envelope: 2 Items")
+end)
+
+test("rows_bypass_toggle_writes_the_selection_as_one_undo_block", function()
+  local st, K = S.state, S.K
+  local bypassed = { ta = false, tb = true, td = false }
+  local undo, flips = {}, {}
+  local saved = { K.row_take, K.take_bypassed, K.take_bypass_flip, reaper.Undo_BeginBlock, reaper.Undo_EndBlock,
+    st.row_sel, st.session_order, reaper.time_precise, st.is_analyzing }
+  local saved_status = { st.status.text, st.status.until_time, st.status.hold }
+  local ok, err = pcall(function()
+    K.row_take = function(guid) return ({ a = "ta", b = "tb", d = "td" })[guid] end   -- "c" is missing
+    K.take_bypassed = function(take) return bypassed[take] end
+    K.take_bypass_flip = function(take) bypassed[take] = not bypassed[take]; flips[#flips + 1] = take; return true end
+    reaper.Undo_BeginBlock = function() undo[#undo + 1] = "begin" end
+    reaper.Undo_EndBlock = function(label) undo[#undo + 1] = label end
+    reaper.time_precise = function() return 0 end
+    st.is_analyzing = false
+    st.session_order = { "a", "b", "c", "d", "e" }
+    st.row_sel = { a = true, b = true, c = true, d = true }
+    K.rows_bypass_toggle("a")
+    eq(bypassed.ta, true); eq(bypassed.tb, true); eq(bypassed.td, true, "every selected item is bypassed")
+    eq(#flips, 2, "the one already bypassed is not written")
+    eq(#undo, 2); eq(undo[2], "Bypass Pitch Envelope: 3 Items")
+    eq(st.status.text, "Bypassed the pitch envelope of 3 items.")
+    K.rows_bypass_toggle("b")
+    eq(bypassed.ta, false); eq(bypassed.tb, false); eq(bypassed.td, false, "a second click turns them all on")
+    eq(undo[4], "Turn On Pitch Envelope: 3 Items")
+  end)
+  K.row_take, K.take_bypassed, K.take_bypass_flip, reaper.Undo_BeginBlock, reaper.Undo_EndBlock,
+    st.row_sel, st.session_order, reaper.time_precise, st.is_analyzing = table.unpack(saved, 1, 9)
+  st.status.text, st.status.until_time, st.status.hold = table.unpack(saved_status, 1, 3)
+  if not ok then error(err, 0) end
+end)
+
+test("solo_plan_group_alone", function()
+  local plan = S.K.solo_plan({ 0, 2, 0, 1, 0, 1 }, 3, false, { [3] = true, [5] = true, [6] = true })
+  eq(plan.on, true); eq(plan.n, 3, "three tracks in the group")
+  eq(plan.set[3], 2); eq(plan.set[5], 2, "the group's tracks are soloed in place")
+  eq(plan.set[6], nil, "a group track already soloed keeps its solo")
+  eq(plan.set[2], 0); eq(plan.set[4], 0); eq(plan.others, 2, "every other soloed track is unsoloed")
+end)
+
+test("solo_plan_group_add_and_off", function()
+  local plan = S.K.solo_plan({ 0, 2, 0, 1, 0 }, 3, true, { [3] = true, [5] = true })
+  eq(plan.add, true); eq(plan.set[3], 2); eq(plan.set[5], 2); eq(plan.set[2], nil); eq(plan.set[4], nil)
+  eq(plan.total, 4, "four tracks soloed after it"); eq(plan.n, 2)
+  plan = S.K.solo_plan({ 0, 2, 1, 0, 2 }, 2, false, { [2] = true, [3] = true, [4] = true })
+  eq(plan.on, false); eq(plan.n, 3)
+  eq(plan.set[2], 0); eq(plan.set[3], 0, "the group's soloed tracks are unsoloed")
+  eq(plan.set[4], nil); eq(plan.set[5], nil, "a track outside the group stays soloed")
+  eq(S.K.solo_plan({ 0, 0 }, 1).n, 1, "no group given: the row's track alone")
+end)
+
+test("solo_status_group", function()
+  local K = S.K
+  eq(K.solo_status("Lead", true, 0, nil, 3), "Soloed 3 tracks alone.")
+  eq(K.solo_status("Lead", true, 1, nil, 3), "Soloed 3 tracks alone (1 other track unsoloed).")
+  eq(K.solo_status("Lead", true, 0, 5, 3), "Soloed 3 tracks too (5 tracks soloed).")
+  eq(K.solo_status("Lead", true, 0, 3, 3), "Soloed 3 tracks.")
+  eq(K.solo_status("Lead", false, 0, nil, 3), "Unsoloed 3 tracks.")
+  eq(K.solo_undo_label("Lead", true, false, 3), "Solo 3 Tracks Alone")
+  eq(K.solo_undo_label("Lead", true, true, 3), "Solo 3 Tracks")
+  eq(K.solo_undo_label("Lead", false, false, 3), "Unsolo 3 Tracks")
+  eq(K.solo_undo_label("Lead", true, false, 1), "Solo Track Alone: Lead")
+  eq(K.solo_undo_label("Lead", true, true, 1), "Solo Track: Lead")
+  eq(K.solo_undo_label("Lead", false, false, 1), "Unsolo Track: Lead")
+end)
+
+test("row_solo_toggle_solos_the_selected_rows_tracks", function()
+  local st, K = S.state, S.K
+  local solos = { t1 = 2, t2 = 0, t3 = 0, t4 = 0 }
+  local order = { "t1", "t2", "t3", "t4" }
+  local undo, saved_status = {}, { st.status.text, st.status.until_time, st.status.hold, reaper.time_precise }
+  local saved = { K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing,
+    st.row_sel, st.session_order }
+  local ok, err = pcall(function()
+    -- Rows a and b are on track t2, c on t3, d (not selected) on t4; "gone" has no track
+    K.take_track = function(guid) return ({ a = "t2", b = "t2", c = "t3", d = "t4" })[guid] end
+    reaper.ValidatePtr2 = function() return true end
+    reaper.CountTracks = function() return #order end
+    reaper.GetTrack = function(_, i) return order[i + 1] end
+    reaper.GetMediaTrackInfo_Value = function(track) return solos[track] end
+    reaper.SetMediaTrackInfo_Value = function(track, key, value) eq(key, "I_SOLO"); solos[track] = value end
+    reaper.Undo_BeginBlock = function() undo[#undo + 1] = "begin" end
+    reaper.Undo_EndBlock = function(label) undo[#undo + 1] = label end
+    reaper.GetTrackName = function(track) return true, "Track " .. track end
+    reaper.time_precise = function() return 0 end
+    st.is_analyzing = false
+    st.session_order = { "a", "b", "c", "d", "gone" }
+    st.row_sel = { a = true, b = true, c = true, gone = true }
+    K.row_solo_toggle("a")
+    eq(solos.t1, 0); eq(solos.t2, 2); eq(solos.t3, 2); eq(solos.t4, 0, "the selected rows' tracks, alone")
+    eq(#undo, 2); eq(undo[2], "Solo 2 Tracks Alone")
+    eq(st.status.text, "Soloed 2 tracks alone (1 other track unsoloed).")
+    K.row_solo_toggle("c")
+    eq(solos.t2, 0); eq(solos.t3, 0, "a click on a lit one unsolos them all"); eq(undo[4], "Unsolo 2 Tracks")
+    -- A row outside the selection acts alone
+    K.row_solo_toggle("d", true)
+    eq(solos.t4, 2); eq(solos.t2, 0); eq(undo[6], "Solo Track: Track t4")
+  end)
+  K.take_track, reaper.ValidatePtr2, reaper.CountTracks, reaper.GetTrack, reaper.GetMediaTrackInfo_Value,
+    reaper.SetMediaTrackInfo_Value, reaper.Undo_BeginBlock, reaper.Undo_EndBlock, reaper.GetTrackName, st.is_analyzing,
+    st.row_sel, st.session_order = table.unpack(saved, 1, 12)
+  st.status.text, st.status.until_time, st.status.hold, reaper.time_precise = table.unpack(saved_status, 1, 4)
+  if not ok then error(err, 0) end
+end)
+
 -- Tests appended by later tasks go above this line.
 local failed = false
 for _, t in ipairs(tests) do
