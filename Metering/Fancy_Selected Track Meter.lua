@@ -92,7 +92,26 @@ local VisualSettings = {
 -------------------------------------------------------------------------------
 -- 4. FUNCTIONAL STATE & DEFAULTS
 -------------------------------------------------------------------------------
+local POINTS = { "in", "pre", "post" }   -- signal order
+
+local POINT_INFO = {
+    ["in"]  = { label = "Input",      short = "In",   caption = "INPUT",
+                send_mode = 1, track_name = "Fancy Meter: Input (metering only)" },
+    pre     = { label = "Pre-fader",  short = "Pre",  caption = "PRE-FADER",
+                send_mode = 3, track_name = "Fancy Meter: Pre-fader (metering only)" },
+    post    = { label = "Post-fader", short = "Post", caption = "POST-FADER",
+                send_mode = 0, track_name = "Fancy Meter: Post-fader (metering only)" },
+}
+
+local DEFAULTS = {
+    show_in = false, show_pre = false, show_post = true,
+    tgt_peak_db = -10.0, tgt_rms_db = -18.0, warn_db = -6.0,
+}
+
 local State = {
+    show_in             = DEFAULTS.show_in,
+    show_pre            = DEFAULTS.show_pre,
+    show_post           = DEFAULTS.show_post,
     show_settings       = false,
     show_balance_meter  = true,
 
@@ -111,7 +130,7 @@ local State = {
     balance_val_fast       = 0.0,
 
     column_gap    = 12,
-    peak_warn_db  = -6.0,
+    peak_warn_db  = DEFAULTS.warn_db,
 
     peak_db_min   = -60.0,
     peak_db_max   = 0.0,
@@ -131,9 +150,9 @@ local State = {
     num_rms_max   = -150,
 
     tgt_peak_active = false,
-    tgt_peak_db     = -10.0,
+    tgt_peak_db     = DEFAULTS.tgt_peak_db,
     tgt_rms_active  = false,
-    tgt_rms_db      = -18.0,
+    tgt_rms_db      = DEFAULTS.tgt_rms_db,
 
     -- Target Marker Appearance
     tgt_marker_size     = 1,    -- 0: Small, 1: Large (Defaulted to Large)
@@ -160,6 +179,7 @@ local State = {
 }
 
 local PersistStateKeys = {
+    "show_in", "show_pre", "show_post",
     "show_balance_meter", "meter_scale_mode",
     "balance_meter_height", "balance_db_scale", "balance_window_sec", "balance_window_sec_fast",
     "column_gap", "peak_db_min", "peak_db_max", "rms_db_min", "rms_db_max",
@@ -201,23 +221,29 @@ local function LoadSettings()
     end
 end
 
-local function SaveSettings()
-    -- Save Functional State
-    for _, k in ipairs(PersistStateKeys) do
-        reaper.SetExtState("FW_TrackMeter", "S_"..k, tostring(State[k]), true)
-    end
-    -- Save Visual Settings
-    for _, k in ipairs(PersistVisualKeys) do
-        local v = VisualSettings[k]
-        reaper.SetExtState("FW_TrackMeter", "V_"..k, tostring(v), true)
-    end
-end
+-- The value last written (or loaded) for each ExtState key; persist_changes() writes only what differs
+local last_saved = nil
 
--- Force save on script exit
-reaper.atexit(SaveSettings)
+local function persist_changes()
+    local first = (last_saved == nil)
+    if first then last_saved = {} end
+    local function sync(key, value)
+        local text = tostring(value)
+        if last_saved[key] == text then return end
+        if not first then reaper.SetExtState("FW_TrackMeter", key, text, true) end
+        last_saved[key] = text
+    end
+    for _, k in ipairs(PersistStateKeys) do sync("S_"..k, State[k]) end
+    for _, k in ipairs(PersistVisualKeys) do sync("V_"..k, VisualSettings[k]) end
+end
 
 -- Load previously saved settings before generating fonts
 LoadSettings()
+
+-- A saved state with every point off is read as the default
+if not (State.show_in or State.show_pre or State.show_post) then
+    State.show_in, State.show_pre, State.show_post = DEFAULTS.show_in, DEFAULTS.show_pre, DEFAULTS.show_post
+end
 
 -- Attach the dynamic font objects using the user's preferred sizes
 local base_font = reaper.ImGui_CreateFont(VisualSettings.Global_Font_Family, 16)
@@ -744,6 +770,33 @@ local function DrawStereoMeterPair(draw_list, x_pos, start_y, val_l, val_r, labe
     end
 
     return clicked_inf_reset, clicked_roll_reset, new_tgt_active, new_tgt_db
+end
+
+-------------------------------------------------------------------------------
+-- 6b. SHOWN POINTS (plain functions on plain tables)
+-------------------------------------------------------------------------------
+local Logic = {}
+
+-- The ids of the points that are on, in signal order
+function Logic.shown_points(state)
+    local shown = {}
+    for _, id in ipairs(POINTS) do
+        if state["show_"..id] then shown[#shown + 1] = id end
+    end
+    return shown
+end
+
+-- The point the header, hold readouts and clip log follow: the last one shown
+function Logic.watched_point(shown)
+    return shown[#shown]
+end
+
+-- Flips a point; the only point that is on stays on (returns false, no change)
+function Logic.toggle_point(state, id)
+    local key = "show_"..id
+    if state[key] and #Logic.shown_points(state) <= 1 then return false end
+    state[key] = not state[key]
+    return true
 end
 
 -------------------------------------------------------------------------------
@@ -1549,6 +1602,8 @@ local function loop()
         if not set_open then State.show_settings = false end
     end
 
+    persist_changes()
+
     if open then
         reaper.defer(loop)
     end
@@ -1560,7 +1615,8 @@ end
 
 -- Test switch (unset for users: nothing here runs). FANCY_METER_TEST: docs/superpowers/tests/track_meter_spec.lua
 if FANCY_METER_TEST then   -- luacheck: ignore 113
-  return { State = State, VisualSettings = VisualSettings, loop = loop }
+  return { State = State, VisualSettings = VisualSettings, DEFAULTS = DEFAULTS, POINTS = POINTS,
+           POINT_INFO = POINT_INFO, Logic = Logic, loop = loop }
 end
 
 main()

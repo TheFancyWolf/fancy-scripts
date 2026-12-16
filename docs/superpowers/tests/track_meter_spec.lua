@@ -14,9 +14,13 @@ local function amp(db) return 10 ^ (db / 20) end
 --   keys, mods                  keys[name] = "press" | "repeat" (a held key repeating), GetKeyMods
 --   pushed                      every PushStyleColor as { id, colour }
 --   texts                       every text drawn with DrawList_AddTextEx
-local function load_meter()
-  local env = { now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
+--   ext                         what GetExtState answers, keyed "S_show_in" and the like
+--   calls                       every SetExtState as { "SetExtState", section, key, value }
+--   opts (optional table)       fields copied into env before the script loads
+local function load_meter(opts)
+  local env = { ext = {}, calls = {}, now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
                 master = { name = "" }, levels = {}, visible = false, keys = {}, mods = 0, pushed = {}, texts = {} }
+  for k, v in pairs(opts or {}) do env[k] = v end
   local function selection(want_master)
     local list = {}
     if want_master and env.master_selected then list[#list + 1] = env.master end
@@ -25,7 +29,8 @@ local function load_meter()
   end
   reaper = setmetatable({
     ImGui_CreateContext = function() return "ctx" end,
-    GetExtState = function() return "" end,
+    GetExtState = function(_, key) return env.ext[key] or "" end,
+    SetExtState = function(section, key, value) env.calls[#env.calls + 1] = { "SetExtState", section, key, value } end,
     time_precise = function() return env.now end,
     GetPlayState = function() return env.play_state end,
     GetPlayPosition = function() return env.play_pos end,
@@ -235,6 +240,43 @@ test("the settings tabs get their own colours", function()
   eq(by_id.ImGui_Col_TabSelected, V.Tab_Active, "selected tab")
   eq(by_id.ImGui_Col_TabDimmed, V.Tab_Inactive, "unselected tab, window not focused")
   eq(by_id.ImGui_Col_TabDimmedSelected, V.Tab_Active, "selected tab, window not focused")
+end)
+
+test("the meter opens on Post-fader only", function()
+  local M = load_meter()
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "post")
+end)
+
+test("shown points come back in signal order", function()
+  local M = load_meter()
+  M.State.show_in, M.State.show_pre, M.State.show_post = true, true, true
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in,pre,post")
+  eq(M.Logic.watched_point({ "in", "pre" }), "pre")
+  eq(M.Logic.watched_point({}), nil)
+end)
+
+test("the last lit point cannot be switched off", function()
+  local M = load_meter()
+  eq(M.Logic.toggle_point(M.State, "post"), false)
+  eq(M.State.show_post, true)
+  eq(M.Logic.toggle_point(M.State, "in"), true)
+  eq(M.Logic.toggle_point(M.State, "post"), true)
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+end)
+
+test("the shown points are restored from the saved settings", function()
+  local M = load_meter({ ext = { S_show_in = "true", S_show_post = "false" } })
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+end)
+
+test("a setting is saved when it changes and not otherwise", function()
+  local M, env = load_meter()
+  frame(M, env); env.calls = {}
+  frame(M, env)
+  eq(#env.calls, 0, "nothing changed, nothing written")
+  M.Logic.toggle_point(M.State, "in")
+  frame(M, env)
+  eq(env.calls[1][3], "S_show_in"); eq(env.calls[1][4], "true"); eq(#env.calls, 1)
 end)
 
 -- Tests appended by later tasks go above this line.
