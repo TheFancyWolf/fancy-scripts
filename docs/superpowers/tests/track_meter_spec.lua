@@ -1359,6 +1359,73 @@ test("the Shortcuts tab explains the boxes", function()
   assert(not t:find("Click the readouts", 1, true) and not t:find("TGT", 1, true))
 end)
 
+-- Fix batch after the first real-REAPER test of Amendment A
+
+test("the strip's left column fits the top bar, up to a third of the window", function()
+  local L = load_meter().Logic
+  eq(L.strip_col_w(300, 150, 1200), 300, "the full name fits")
+  eq(L.strip_col_w(500, 150, 1200), 400, "capped at a third")
+  eq(L.strip_col_w(100, 150, 1200), 150, "never under the bar's least width")
+  eq(L.strip_col_w(500, 150, 300), 150, "the least width wins over the cap")
+end)
+
+test("the clip count shortens to the number before the name is cut", function()
+  local L = load_meter().Logic
+  eq(L.clip_short(false, 120, 150), false, "the name fits beside the long label")
+  eq(L.clip_short(false, 120, 120), false)
+  eq(L.clip_short(false, 121, 120), true, "the name would be cut")
+  eq(L.clip_short(true, 10, 150), true, "narrow window")
+end)
+
+test("the target box value is never larger than the readout value", function()
+  local L = load_meter().Logic
+  local steps = { { w = 60, h = 28 }, { w = 40, h = 14 }, { w = 36, h = 13 }, { w = 30, h = 11 } }
+  local step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 13); eq(step, 3); eq(labels, true)
+  step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 28);       eq(step, 1); eq(labels, true)
+  step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 11);       eq(step, 4); eq(labels, true)
+  step, labels = L.target_box_form(70, 20, steps, 22, 11, 6, 13);        eq(step, 4); eq(labels, false)
+end)
+
+test("a scale number too wide for the pair is drawn bare, or not at all", function()
+  local L = load_meter().Logic
+  local marks = { { db = 0, y = 100, w = 20, w_bare = 8 }, { db = -12, y = 160, w = 26, w_bare = 14 },
+                  { db = -18, y = 190, w = 26, w_bare = 14 } }
+  local a = { pair_w = 30, text_h = 12, top = 100, bottom = 300, db_min = -60, db_max = 0 }
+  local function forms(list)
+    local out = {}
+    for _, n in ipairs(list) do out[#out + 1] = n.db .. (n.bare and "b" or "") end
+    return table.concat(out, " ")
+  end
+  eq(forms(L.scale_numbers(marks, a)), "0 -12 -18", "all fit in full")
+  a.pair_w = 22
+  eq(forms(L.scale_numbers(marks, a)), "0 -12b -18b", "the wide ones lose their dashes")
+  a.pair_w = 10
+  eq(forms(L.scale_numbers(marks, a)), "0b", "the wide ones do not fit even bare")
+  a.pair_w = 6
+  eq(forms(L.scale_numbers(marks, a)), "", "none fits")
+end)
+
+test("after a play start, a level present only while the meters settle never reaches Max", function()
+  local M, env = load_meter()
+  env.selected = { name = "B" }
+  env.tap_levels = { post = QUIET }
+  for _ = 1, WARM do frame(M, env) end        -- stopped; the send has settled
+  near(M.State.points.post.max_peak, -30, 0.01, "read while stopped")
+  env.play_state = 1
+  env.tap_levels = { post = OVER }            -- the hidden track still holds the last track's level
+  for i = 0, 44 do
+    if i == 14 then env.tap_levels = { post = QUIET } end   -- gone well inside the engine's SETTLE (0.5 s)
+    env.play_pos = i / 30
+    frame(M, env)
+    local p = M.State.points.post
+    assert(p.max_peak <= -30 + 0.01 and p.max_rms <= -30 + 0.01, "Max read the stale level at frame " .. i)
+    assert(p.roll_peak <= -30 + 0.01 and p.peak_l <= -30 + 0.01, "bar or rolling hold read the stale level at frame " .. i)
+  end
+  eq(M.State.clip_count, 0, "no clip logged")
+  near(M.State.points.post.max_peak, -30, 0.01, "read once the meters settled")
+  near(M.State.points.post.max_rms, -40, 0.5)
+end)
+
 -- Tests appended by later tasks go above this line.
 local failed = false
 for _, t in ipairs(tests) do

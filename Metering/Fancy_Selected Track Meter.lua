@@ -135,6 +135,7 @@ local UI = {
     box_max          = "MAX",
     box_roll         = "%g S",       -- the rolling window in seconds: "3 S"
     scale_number     = "-%d-",       -- a dB tick across a pair: "-6-"
+    scale_number_bare = "%d",        -- the same where the pair is too narrow for the dashes: "6"
     left             = "L",
     right            = "R",
     balance          = "STEREO BALANCE · %s",
@@ -501,14 +502,18 @@ end
 
 -- How the target box is drawn. half_w: the room for text in one half; avail_h: the height it may take;
 -- steps: { w, h } of a value at each size step, largest first; label_w, label_h: the small label over a
--- value; pad_h: the box's own height around the text.
+-- value; pad_h: the box's own height around the text; max_h (optional): the size of the readout values
+-- above, which a target value never exceeds.
 -- Returns the size step and true (labels over the values), the smallest step and false (values only), or
 -- nil (nothing fits: the line only).
-function Logic.target_box_form(half_w, avail_h, steps, label_w, label_h, pad_h)
+function Logic.target_box_form(half_w, avail_h, steps, label_w, label_h, pad_h, max_h)
     local n = #steps
     if label_w <= half_w then
         for i = 1, n do
-            if steps[i].w <= half_w and steps[i].h + label_h + pad_h <= avail_h then return i, true end
+            local s = steps[i]
+            if (i == n or not max_h or s.h <= max_h) and s.w <= half_w and s.h + label_h + pad_h <= avail_h then
+                return i, true
+            end
         end
     end
     if steps[n].w <= half_w and steps[n].h + pad_h <= avail_h then return n, false end
@@ -516,21 +521,25 @@ function Logic.target_box_form(half_w, avail_h, steps, label_w, label_h, pad_h)
 end
 
 -- The scale numbers drawn across one pair, top down.
---   marks = { { db, y = its tick line, w = its text width }, ... } from the highest dB down
+--   marks = { { db, y = its tick line, w = its width as "-12-", w_bare = its width as "12" (optional) }, ... }
+--           from the highest dB down
 --   a = { pair_w, text_h, top, bottom (of the bars), db_min, db_max, box_top, box_bottom (target box, or nil) }
--- A number sits centred on its line, moved inside the bars at their ends. It is skipped outside the range,
--- when it is wider than the pair, when it touches the target box, or when it would overlap the number above.
--- Returns { { db, y = top of its text }, ... }.
+-- A number sits centred on its line, moved inside the bars at their ends. Wider than the pair with its
+-- dashes, it is drawn bare; wider than the pair even bare, it is skipped. It is also skipped outside the
+-- range, when it touches the target box, or when it would overlap the number above.
+-- Returns { { db, y = top of its text, bare = true when drawn without dashes }, ... }.
 function Logic.scale_numbers(marks, a)
     local out = {}
     local last_bottom = -math.huge
     for _, m in ipairs(marks) do
-        if m.db >= a.db_min and m.db <= a.db_max and m.w <= a.pair_w and a.bottom - a.top >= a.text_h then
+        local full = m.w <= a.pair_w
+        local bare = not full and m.w_bare ~= nil and m.w_bare <= a.pair_w
+        if m.db >= a.db_min and m.db <= a.db_max and (full or bare) and a.bottom - a.top >= a.text_h then
             local y = math.floor(m.y - a.text_h / 2)
             y = math.max(a.top, math.min(y, a.bottom - a.text_h))
             local on_box = a.box_top ~= nil and y <= a.box_bottom and y + a.text_h >= a.box_top
             if not on_box and y >= last_bottom then
-                out[#out + 1] = { db = m.db, y = y }
+                out[#out + 1] = { db = m.db, y = y, bare = bare }
                 last_bottom = y + a.text_h
             end
         end
@@ -559,6 +568,18 @@ end
 function Logic.layout_mode(avail_h, needed_h)
     if avail_h < needed_h then return "strip" end
     return "stack"
+end
+
+-- The clip count is written as the number alone in a narrow window, and whenever the track name (name_w)
+-- would not fit the room it has beside the long label (name_room): the label shortens before the name is cut
+function Logic.clip_short(narrow, name_w, name_room)
+    return narrow or name_w > name_room
+end
+
+-- The width of the strip layout's left column: what the top bar wants (the full name and its controls), at
+-- most a third of the window, never under the bar's least width
+function Logic.strip_col_w(want_w, min_w, avail_w)
+    return math.max(min_w, math.min(want_w, math.floor(avail_w / 3)))
 end
 
 function Logic.clip_label(n, short)
@@ -1232,6 +1253,34 @@ local function top_bar_min_w(docked)
     return L.sm * 2 + pill_height() + L.sm + button_w(Logic.clip_label(State.clip_count, true)) + L.sm + plates
 end
 
+-- The width of the track's "<number> · <name>" at the name size (0 with no track); measured when it changes
+local name_memo = {}
+local function name_width(info)
+    if not info.track then return 0 end
+    local text, size = track_label(info), name_size()
+    if name_memo.text ~= text or name_memo.size ~= size then
+        local pushed = Theme.push_font(ctx, fonts.large_bold, size)
+        name_memo.text, name_memo.size, name_memo.w = text, size, (reaper.ImGui_CalcTextSize(ctx, text))
+        Theme.pop_font(ctx, pushed)
+    end
+    return name_memo.w
+end
+
+-- What the top bar's row holds beside the name itself: the pill's ends and the Lock plate in it, then the
+-- clip count with this label, the gear and (floating) the close button
+local function top_bar_chrome_w(clip_label, docked)
+    local L = Theme.layout
+    local plate = plate_size()
+    local inset = math.floor((pill_height() - plate) / 2)
+    local plates = plate + (docked and 0 or L.sm + plate)
+    return L.lg + L.sm + plate + inset + L.sm + button_w(clip_label) + L.sm + plates
+end
+
+-- The width at which the strip layout's left column shows the whole name with the long clip count
+local function top_bar_want_w(info, docked)
+    return Theme.layout.sm * 2 + name_width(info) + top_bar_chrome_w(Logic.clip_label(State.clip_count, false), docked)
+end
+
 -- A padlock in an icon box of half size hs: closed, or open (the shackle lifted, its right leg out of the body)
 local function draw_padlock(dl, cx, cy, hs, col, is_open)
     local thickness = math.max(1.5, hs * 0.22)
@@ -1254,8 +1303,9 @@ end
 -- The name truncates; Lock, the clip count and the gear never do. Empty parts of the bar hold no item, so
 -- they drag a floating window.
 -- bleed: the strip runs to the window's top and side edges (stacked layout); otherwise it is w wide, rounded
--- (the strip layout's left column). Returns false when the close button was clicked.
-local function draw_top_bar(info, short, w, bleed, docked, now)
+-- (the strip layout's left column). narrow: the clip count is the number alone; it also shortens whenever
+-- the name would otherwise be cut. Returns false when the close button was clicked.
+local function draw_top_bar(info, narrow, w, bleed, docked, now)
     local P, L = Theme.get_palette(), Theme.layout
     local dl = reaper.ImGui_GetWindowDrawList(ctx)
     local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
@@ -1309,6 +1359,8 @@ local function draw_top_bar(info, short, w, bleed, docked, now)
     if plate_btn("options", Theme.icons.gear, UI.tip_gear) then open_options_menu() end
 
     local n = State.clip_count
+    local long_label = Logic.clip_label(n, false)
+    local short = Logic.clip_short(narrow, name_width(info), rw - top_bar_chrome_w(long_label, docked))
     local clip_label = Logic.clip_label(n, short)
     local frame_h = reaper.ImGui_GetFrameHeight(ctx)
     right = right - button_w(clip_label)
@@ -1457,9 +1509,13 @@ local function whole_width()
 end
 
 local number_w = {}
-local function number_width(db)
-    if not number_w[db] then number_w[db] = text_w(fonts.default_bold, UI.scale_number:format(math.abs(db))) end
-    return number_w[db]
+local function number_text(db, bare)
+    return (bare and UI.scale_number_bare or UI.scale_number):format(math.abs(db))
+end
+local function number_width(db, bare)
+    local text = number_text(db, bare)
+    if not number_w[text] then number_w[text] = text_w(fonts.default_bold, text) end
+    return number_w[text]
 end
 
 local function db_y(db, top, h)
@@ -1533,7 +1589,7 @@ local function meter_layout(x, y, w, h, info, mode, narrow)
         for i, size in ipairs(tsteps.sizes) do dims[i] = { w = tsteps.widths[i], h = size } end
         local box_w = S.pair_w - L.xs * 2
         local half_w = math.floor((box_w - L.border) / 2)
-        local tstep, labels = Logic.target_box_form(half_w - L.xs * 2, S.bar_h, dims, box_label_w, small, L.xs * 2)
+        local tstep, labels = Logic.target_box_form(half_w - L.xs * 2, S.bar_h, dims, box_label_w, small, L.xs * 2, S.fsize)
         if tstep then
             local size = tsteps.sizes[tstep]
             S.tbox = { w = box_w, half_w = half_w, size = size, font = value_font(size), labels = labels,
@@ -1588,15 +1644,15 @@ local function draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
     local num_h = Theme.font_sizes.default
     local marks = {}
     for _, db in ipairs(S.ticks) do
-        marks[#marks + 1] = { db = db, y = db_y(db, r.y, r.h), w = number_width(db) }
+        marks[#marks + 1] = { db = db, y = db_y(db, r.y, r.h), w = number_width(db), w_bare = number_width(db, true) }
     end
     local numbers = Logic.scale_numbers(marks, {
         pair_w = r.w, text_h = num_h, top = r.y, bottom = r.y + r.h,
         db_min = State.peak_db_min, db_max = State.peak_db_max,
         box_top = box and box.y or nil, box_bottom = box and (box.y + box.h) or nil })
     for _, number in ipairs(numbers) do
-        local text = UI.scale_number:format(math.abs(number.db))
-        local nx = r.x + math.floor((r.w - number_width(number.db)) / 2)
+        local text = number_text(number.db, number.bare)
+        local nx = r.x + math.floor((r.w - number_width(number.db, number.bare)) / 2)
         local y1, y2 = number.y, number.y + num_h
         local function part(x1, top, x2, bottom, col)
             if bottom <= top then return end
@@ -1605,7 +1661,7 @@ local function draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
             reaper.ImGui_DrawList_PopClipRect(dl)
         end
         if fill_top[1] >= y2 and fill_top[2] >= y2 then
-            reaper.ImGui_DrawList_AddTextEx(dl, fonts.default_bold, num_h, nx, y1, P.text, text)
+            part(r.x, y1, r.x + r.w, y2, P.text)   -- clipped to the pair like the parts below: never over a neighbour
         else
             -- Each bar: text colour above its level, well colour over it; the gap between the bars stays text colour
             for side = 1, 2 do
@@ -1907,9 +1963,11 @@ local function draw_main_body(now, info, docked)
         local w, h = reaper.ImGui_GetContentRegionAvail(ctx)
         draw_meter_area(dl, x, y, w, h, info, mode, narrow)
     else
-        -- Top bar, Show row and status line in a left column as wide as the Show row; the groups beside it
+        -- Top bar, Show row and status line in a left column wide enough for the whole name, at most a third
+        -- of the window; the groups take the rest
         local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-        local col_w = math.max(top_bar_min_w(docked), math.min(show_row_full_w(), math.floor(avail_w / 2)))
+        local col_w = Logic.strip_col_w(math.max(top_bar_want_w(info, docked), show_row_full_w()),
+                                        top_bar_min_w(docked), avail_w)
         local col_form = show_row_form(col_w)
         reaper.ImGui_BeginGroup(ctx)
         if not draw_top_bar(info, col_form == "short", col_w, false, docked, now) then open = false end
@@ -1989,8 +2047,10 @@ local function loop()
         cached_settings_size = VisualSettings.Settings_Font_Size
     end
 
-    local warmup_duration = 0.5
-    local is_warming_up = (is_playing and (now - State.play_start_time < warmup_duration))
+    -- A play start is treated like a send move: REAPER's meters stand still while stopped, so a hidden track
+    -- still holds the level (and RMS window) of whatever fed it last. No reading reaches the bars, holds,
+    -- history or clip log until SETTLE has passed since playback started.
+    local is_warming_up = (is_playing and (now - State.play_start_time < SETTLE))
 
     -- Measuring runs every frame, also while the window is not drawn (collapsed, or another tab of its
     -- docker is in front), so the holds and the clip log miss nothing.
@@ -2030,7 +2090,7 @@ local function loop()
             State.was_shown[id] = false
         else
             State.was_shown[id] = true
-            local src = point_source(id, track, track_is_master, now)
+            local src = not is_warming_up and point_source(id, track, track_is_master, now) or nil
             local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
             if src then
                 peak_l = reaper.Track_GetPeakInfo(src, 0) or 0
