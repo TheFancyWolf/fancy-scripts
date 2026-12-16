@@ -17,7 +17,9 @@ local function amp(db) return 10 ^ (db / 20) end
 --                               when held[chord] is set and flags has the repeat bit (a held key repeating).
 --                               Keys (ImGui_Key_*) answer distinct integers, mods (ImGui_Mod_*) high bits.
 --   chords                      every chord passed to ImGui_Shortcut, in call order
---   click                       ImGui_Button answers true when its label, up to ## or ###, equals click
+--   click                       ImGui_Button answers true when its label, up to ## or ###, equals click;
+--                               ImGui_InvisibleButton answers true when its id equals click
+--   win_w, win_h                what ImGui_GetWindowWidth and ImGui_GetContentRegionAvail answer (default 360 x 720)
 --   deferred                    set by reaper.defer; frame() clears it before the loop runs
 --   pushed                      every PushStyleColor as { id, colour }
 --   texts                       every text drawn with DrawList_AddTextEx, DrawList_AddText, Text, TextColored
@@ -39,7 +41,7 @@ local function load_meter(opts)
   local env = { ext = {}, calls = {}, now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
                 master = { name = "" }, levels = {}, tap_levels = {}, visible = false, docked = false,
                 shortcuts = {}, held = {}, chords = {}, click = nil, deferred = false, pushed = {}, texts = {},
-                tracks = {}, change_count = 1, project = { name = "project" }, atexit = {} }
+                tracks = {}, change_count = 1, project = { name = "project" }, atexit = {}, win_w = 360, win_h = 720 }
   for k, v in pairs(opts or {}) do env[k] = v end
   local function record(name, ...) env.calls[#env.calls + 1] = { name, ... } end
   local function text(t) env.texts[#env.texts + 1] = t end
@@ -110,7 +112,7 @@ local function load_meter(opts)
       return true, true
     end,
     ImGui_GetCursorScreenPos = function() return 0, 0 end,
-    ImGui_GetWindowWidth = function() return 400 end,
+    ImGui_GetWindowWidth = function() return env.win_w end,
     ImGui_GetWindowHeight = function() return 900 end,
     ImGui_CalcTextSize = function() return 40, 13 end,
     ImGui_GetMousePos = function() return 0, 0 end,
@@ -119,7 +121,7 @@ local function load_meter(opts)
     ImGui_GetCursorPos = function() return 0, 0 end,
     ImGui_GetCursorPosX = function() return 0 end,
     ImGui_GetCursorPosY = function() return 0 end,
-    ImGui_GetContentRegionAvail = function() return 200, 100 end,
+    ImGui_GetContentRegionAvail = function() return env.win_w, env.win_h end,
     ImGui_GetWindowDrawList = function() return "drawlist" end,
     ImGui_GetWindowSize = function() return 400, 300 end,
     ImGui_GetWindowPos = function() return 0, 0 end,
@@ -148,6 +150,7 @@ local function load_meter(opts)
       text(shown)
       return env.click ~= nil and env.click == shown
     end,
+    ImGui_InvisibleButton = function(_, id) return env.click ~= nil and env.click == id end,
     ImGui_Text = function(_, t) text(t) end,
     ImGui_TextColored = function(_, _, t) text(t) end,
     ImGui_PushStyleColor = function(_, id, colour) env.pushed[#env.pushed + 1] = { id, colour } end,
@@ -857,6 +860,121 @@ test("the master note shows in the status line", function()
   M.State.show_in = true
   frame(M, env)
   assert(table.concat(env.texts, "|"):find("Master track: only Post-fader is available.", 1, true))
+end)
+
+local function drawn(env) return "|" .. table.concat(env.texts, "|") .. "|" end
+
+test("each shown point draws its own captioned group", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|INPUT|", 1, true) and t:find("|PRE-FADER|", 1, true) and t:find("|POST-FADER|", 1, true))
+  assert(t:find("STEREO BALANCE · POST-FADER", 1, true))
+end)
+
+test("readouts show the level of their own point", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.tap_levels = { ["in"] = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-9), [1025] = amp(-9) },
+                     post = { [0] = amp(-38.1), [1] = amp(-38.1), [1024] = amp(-41.1), [1025] = amp(-41.1) } }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|-6.0|", 1, true) and t:find("|-38.1|", 1, true))
+end)
+
+test("the target row appears only while a target is on", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  assert(not drawn(env):find("|TGT|", 1, true))
+  M.State.tgt_rms_active = true
+  env.texts = {}; frame(M, env)
+  assert(drawn(env):find("|TGT|", 1, true))
+end)
+
+test("on the master, Input says why it is empty", function()
+  local M, env = load_meter({ visible = true, master_selected = true })
+  M.State.show_in = true
+  frame(M, env)
+  assert(drawn(env):find("The master track has no input level.", 1, true))
+end)
+
+test("a click on a column's readouts resets its holds", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  env.click = "readout_post_peak"
+  frame(M, env)
+  near(M.State.points.post.max_peak, -150, 0.01, "peak Max restarted (measuring runs before drawing)")
+  assert(M.State.points.post.max_rms > -100, "the RMS column keeps its Max")
+end)
+
+test("a click on a readout column leaves the other points alone", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  env.click = "readout_post_peak"
+  frame(M, env)
+  near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
+  near(M.State.points["in"].max_peak, -30, 0.01, "Input keeps its Max")
+  near(M.State.points["in"].roll_peak, -30, 0.01, "Input keeps its rolling hold")
+  near(M.State.points.post.roll_rms, -40, 0.01, "the RMS column keeps its rolling hold")
+end)
+
+test("a short, wide window uses the strip layout and still draws every group", function()
+  local M, env = load_meter({ visible = true, win_w = 1200, win_h = 150 })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|INPUT|", 1, true) and t:find("|POST-FADER|", 1, true))
+  assert(not t:find("BALANCE", 1, true))
+end)
+
+test("a narrow window draws without an error at three points", function()
+  local M, env = load_meter({ visible = true, win_w = 260, win_h = 900 })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A long track name that will not fit" }
+  for _ = 1, 8 do frame(M, env) end
+end)
+
+test("a level just under zero is written without a minus sign", function()
+  local L = load_meter().Logic
+  eq(L.fmt_db(-0.04), "0.0"); eq(L.fmt_db(-0.4, 0), "0"); eq(L.fmt_db(0.04), "0.0"); eq(L.fmt_db(0), "0.0")
+end)
+
+test("keys 1 and 2 on the master say why nothing changes", function()
+  local M, env = load_meter({ visible = true, master_selected = true })
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env)
+  eq(M.State.show_in, false, "Input stays off")
+  eq(M.State.status.text, "Master track: only Post-fader is available.")
+end)
+
+test("a track with no name shows as Track and its number", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "" }
+  frame(M, env)
+  assert(drawn(env):find("|1 · Track 1|", 1, true), drawn(env))
+end)
+
+test("the track name is skipped when not even one letter fits", function()
+  local M, env = load_meter({ visible = true, win_w = 150 })
+  env.selected = { name = "Long" }
+  frame(M, env)
+  local t = drawn(env)
+  assert(not t:find("Long", 1, true) and not t:find("…", 1, true), t)
+  assert(t:find("|Lock|", 1, true), "Lock is still drawn")
 end)
 
 -- Tests appended by later tasks go above this line.
