@@ -215,6 +215,60 @@ The three Show buttons replace the two three-way switches sketched in the brains
 └──────────────────────────────┘
 ```
 
+## Amendment A (2026-12-16): old layout, new styling
+
+Approved by TheFancyWolf in chat on 2026-12-16 from a mock-up. The meter is read from across the room, so the old meter's layout comes back, drawn with the shared theme. **Where this section and an earlier section disagree, this section wins.** Engine, measuring, keys, options menu, Settings and Recent Clips are unchanged unless named here.
+
+**Regions, top to bottom:**
+
+1. **Top bar** (replaces the Header and the Track row; `Theme.header` is no longer used and the title "TRACK METER" is gone). A full-width strip filled with the track's colour (`P.card` when there is no track or the track has no colour). On it, left to right:
+   - a pill (`P.well`, fully rounded) holding the track number and name in bold at the name size (see Text size), truncated with "…" and a tooltip; inside the pill at its right end the **Lock** control, now an icon (a padlock, open when off, closed when on) on a round plate: `P.btn` when off, `P.btn_on` with the icon in `Theme.label_on(P.btn_on)` when on. Hidden when there is no track.
+   - the clip count button (unchanged behaviour and colours).
+   - the options gear, and when the window is floating a close ×, each drawn on a `P.well` plate so that their contrast never depends on the track colour.
+   The bar's height follows the name size. Empty areas of the bar drag a floating window.
+2. **Show row.** The three buttons only; the word "Show" is removed at every width. Short labels when narrow, as before.
+3. **Status line**, **Balance**: unchanged.
+4. **Meters.** The left dB gutter (with its "dB", "MAX", "3 S", "TGT" row labels) is removed. One group per shown point, in signal order; a group caption only when more than one group is shown. Each group has two pairs, PEAK and RMS. A pair is, top to bottom:
+   - its head, "PEAK" or "RMS";
+   - two readout boxes side by side (`P.well`, `L.rounding`), each with a small label over a bold value: "MAX" and "3 S" (the rolling window in seconds). A box whose value is at or above 0 dB is filled `P.red` with text in `Theme.label_on(P.red)` and shows the "+" value. Each box is its own click target: MAX resets that column's Max hold; the rolling box restarts that column's rolling window. Hover face `P.hover`.
+   - the L and R bars, with the **dB scale numbers centred across the pair** on each tick line, written "-0-", "-6-", "-12-" … in bold `font_sizes.default`. A number is drawn in `P.text` where no bar is behind it and in `P.well` where the pair's level covers it. A number is skipped when it does not fit the pair's width or would touch the target box. Tick lines stay.
+   - L / R captions (hidden when narrow, as before).
+5. **Target box** (replaces the "TGT" readout row and the small value plate). While a pair's target is on: the target line spans the pair (`P.accent`, 2 px as today) and a box sits centred on it, as wide as the pair less `L.xs` each side, fill `P.panel`, border `P.accent`, split in two halves by a `P.accent` line. Left half: label "MAX" over the distance of the Max hold from the target; right half: "3 S" over the distance of the rolling hold. **Distance is target minus hold**: "+3.2" means the level is 3.2 dB under the target (add 3.2 dB), "-1.6" means 1.6 dB over; "0.0" on target; "–" for silence. Text in `P.text`, labels `font_sizes.small`, values bold at the target size (see Text size). If the two halves do not fit at the smallest size, the labels are dropped; if the values still do not fit, only the line is drawn. While the target is hovered or dragged, the target's own level ("-18.0") shows in the existing small plate at the pair's edge. Gestures on the pair are unchanged.
+
+**Text size.** New setting `text_size` (1 Normal, 2 Large, 3 Extra large; default Normal; saved like the other settings). In the options menu, after "Stereo balance": a "Text size" heading with three radio items "Normal", "Large", "Extra large". It scales three things by a named factor table in the script (`TEXT_SCALE = { 1, 1.5, 2 }`): the track name (base `font_sizes.header`), the readout box values (base `font_sizes.large`) and the target box values (base `font_sizes.medium`). Readout and target values step down (scaled size → base → `font_sizes.default` → `font_sizes.small`) until they fit their box, so with three groups in a narrow docker they are smaller than asked. Buttons, labels, captions and scale numbers do not scale.
+
+**Strip mode (wide and short).** The top bar is the first row of the left column; no "Show" word; readouts stay beside the bars as boxes; scale numbers thin out as the tick labels did; the target box is not drawn (line only). Not tuned further.
+
+**Wireframe, one level shown, about 350 px:**
+
+```
+┌────────────────────────────────────────────┐
+│▓ ( 3 · Piano                  (🔓) ) [0 clips] (⚙) ▓│  strip in the track colour
+│ [Input] [Pre-fader] [■Post-fader■]         │
+│ (status line)                              │
+│        STEREO BALANCE · POST-FADER         │
+│  L ─────────────┼──◆────────── R           │
+│        PEAK                  RMS           │
+│  ┌ MAX ──┐┌ 3 S ──┐   ┌ MAX ──┐┌ 3 S ──┐   │
+│  │ -8.4  ││ -9.1  │   │ -16.2 ││ -17.0 │   │
+│  └───────┘└───────┘   └───────┘└───────┘   │
+│  ┌──────┐ ┌──────┐    ┌──────┐ ┌──────┐    │
+│  │     -0-       │    │     -0-       │    │
+│  │     -6-       │    │     -6-       │    │
+│  ╔═ MAX ═╦═ 3 S ═╗    │    -12-       │    │
+│  ║ -1.6  ║ -0.9  ║    ╔═ MAX ═╦═ 3 S ═╗    │  target box on the target line
+│  ╚═══════╩═══════╝    ║ -1.8  ║ -1.0  ║    │
+│  │█████-18-██████│    ╚═══════╩═══════╝    │
+│  │█████-24-██████│    │█████-24-██████│    │
+│  └──────┘ └──────┘    └──────┘ └──────┘    │
+│     L        R           L        R        │
+└────────────────────────────────────────────┘
+```
+
+**Copy changes.** Removed: "TRACK METER", "Show", "dB" / "TGT" gutter labels, the TGT-row tooltip. Lock tooltips unchanged (the icon has no text label). New: "Text size" · "Normal" · "Large" · "Extra large" · MAX box tooltip "Highest level since the last reset. Click to reset." · rolling box tooltip "Highest level in the last <n> seconds. Click to restart." · target box tooltip "How far Max and the last <n> seconds are from the target. + is under, - is over." Shortcuts tab: "Click MAX : Reset that column's Max." · "Click 3 S : Restart that column's rolling window." · "MAX = highest since reset. 3 S = highest in the rolling window. The target box shows how far each is from the target."
+
+**Rules touched.** LG4: about 260 px and the strip still work; the name truncates, Lock, clip count and gear never do. MT1: the Lock plate and the gear are `L.icon_target`; each readout box is one click target. CL1/HC1: nothing drawn straight on the track colour except the pill and plates. IA3: the name is now the largest text. Earlier designer's calls replaced by this amendment: "To target shows one figure per column" and "One click target per readout column".
+
 ## State inventory
 
 | Region | State | What the user sees | Rule |
@@ -298,6 +352,7 @@ Keyboard map: Esc closes the open menu first, then the window, and the window on
 ## Library proposals
 
 - `Theme.layout.win_meter = { w = 360, h = 720 }` and `Theme.layout.win_meter_min = { w = 240, h = 140 }`: first-use size and minimum size of a tall instrument window. Why no token fits: the layout table has modal sizes only. Beneficiaries: this script and later metering scripts.
+- `Theme.icons.lock(dl, cx, cy, hs, col, open)` (Amendment A): a padlock icon, open or closed. Why no helper fits: the icon set has none. Not added with this change; the padlock is drawn in the script for now, from palette colours and `L` tokens.
 - No canvas keys are proposed for the meter colours: the bars use the semantic `green`, `yellow`, `orange` and `red`. If the contrast check at build time (HC1, both theme modes) fails for one of them on `well`, fitted meter keys in the canvas palette become a proposal then, through the review skill's Tier C flow.
 
 ## Acceptance criteria

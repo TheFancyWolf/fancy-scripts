@@ -17,7 +17,8 @@ local function amp(db) return 10 ^ (db / 20) end
 --                               when held[chord] is set and flags has the repeat bit (a held key repeating).
 --                               Keys (ImGui_Key_*) answer distinct integers, mods (ImGui_Mod_*) high bits.
 --   chords                      every chord passed to ImGui_Shortcut, in call order
---   click                       ImGui_Button answers true when its label, up to ## or ###, equals click;
+--   click                       ImGui_Button answers true when its label, up to ## or ###, or its whole label
+--                               (for buttons with no text: "##close", "###lock") equals click;
 --                               ImGui_InvisibleButton answers true when its id equals click
 --   win_w, win_h                what ImGui_GetWindowWidth and ImGui_GetContentRegionAvail answer (default 360 x 720)
 --   deferred                    set by reaper.defer; frame() clears it before the loop runs
@@ -168,7 +169,7 @@ local function load_meter(opts)
     ImGui_Button = function(_, label)
       local shown = label_text(label)
       text(shown)
-      return env.click ~= nil and env.click == shown
+      return env.click ~= nil and (env.click == shown or env.click == label)
     end,
     ImGui_InvisibleButton = function(_, id) return env.click ~= nil and env.click == id end,
     ImGui_Text = function(_, t) text(t) end,
@@ -717,7 +718,6 @@ end)
 test("levels are written the REAPER way", function()
   local L = load_meter().Logic
   eq(L.fmt_db(-150), "-inf"); eq(L.fmt_db(-38.14), "-38.1"); eq(L.fmt_db(1.04), "+1.0"); eq(L.fmt_db(-38.14, 0), "-38")
-  eq(L.to_target(-15.4, -18, true), "+2.6"); eq(L.to_target(-19, -18, true), "-1.0")
   eq(L.to_target(-19, -18, false), "–"); eq(L.to_target(-150, -18, true), "–")
   eq(L.clip_label(0), "0 clips"); eq(L.clip_label(1), "1 clip"); eq(L.clip_label(12, true), "12")
   eq(L.balance_text(0.02), "Centred"); eq(L.balance_text(-0.4), "Left by 0.4 dB"); eq(L.balance_text(0.4), "Right by 0.4 dB")
@@ -740,12 +740,8 @@ end)
 
 test("readouts and labels shrink with the width", function()
   local L = load_meter().Logic
-  local size, dec = L.readout_size(60, 44, 36, 28); eq(size, "large"); eq(dec, 1)
-  size, dec = L.readout_size(40, 44, 36, 28);       eq(size, "default"); eq(dec, 1)
-  size, dec = L.readout_size(30, 44, 36, 28);       eq(size, "small"); eq(dec, 1)
-  size, dec = L.readout_size(24, 44, 36, 28);       eq(size, "small"); eq(dec, 0)
-  eq(L.show_row_form(330, 250, 210), "label"); eq(L.show_row_form(230, 250, 210), "full")
-  eq(L.show_row_form(200, 250, 210), "short")
+  eq(L.show_row_form(230, 210), "full"); eq(L.show_row_form(210, 210), "full")
+  eq(L.show_row_form(200, 210), "short")
   eq(L.layout_mode(600, 400), "stack"); eq(L.layout_mode(120, 400), "strip")
   eq(L.point_available("in", true), false); eq(L.point_available("post", true), true)
 end)
@@ -914,15 +910,30 @@ test("readouts show the level of their own point", function()
   assert(t:find("|-6.0|", 1, true) and t:find("|-38.1|", 1, true))
 end)
 
-test("the target row appears only while a target is on", function()
+test("the target box appears only while a target is on", function()
   local M, env = load_meter({ visible = true })
   env.selected = { name = "A" }
   for _ = 1, 8 do frame(M, env) end
   env.texts = {}; frame(M, env)
-  assert(not drawn(env):find("|TGT|", 1, true))
+  assert(not drawn(env):find("|–|", 1, true), "no target, no box")
   M.State.tgt_rms_active = true
   env.texts = {}; frame(M, env)
-  assert(drawn(env):find("|TGT|", 1, true))
+  local dashes = 0
+  for _, t in ipairs(env.texts) do if t == "–" then dashes = dashes + 1 end end
+  eq(dashes, 2, "silence: a dash in the MAX half and in the rolling half of the RMS pair")
+end)
+
+test("the target box shows the target minus Max and the target minus the rolling hold", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.levels = QUIET   -- RMS -40: the rolling hold
+  M.State.tgt_rms_active, M.State.tgt_rms_db = true, -18
+  for _ = 1, WARM do frame(M, env) end
+  M.State.points.post.max_rms = -16.4   -- a louder moment earlier on: Max keeps it
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|-1.6|", 1, true), "Max is 1.6 dB over the target: " .. t)
+  assert(t:find("|+22.0|", 1, true), "the rolling hold is 22 dB under the target: " .. t)
 end)
 
 test("on the master, Input says why it is empty", function()
@@ -932,26 +943,30 @@ test("on the master, Input says why it is empty", function()
   assert(drawn(env):find("The master track has no input level.", 1, true))
 end)
 
-test("a click on a column's readouts resets its holds", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, WARM do frame(M, env) end
-  env.click = "readout_post_peak"
-  frame(M, env)
-  near(M.State.points.post.max_peak, -150, 0.01, "peak Max restarted (measuring runs before drawing)")
-  assert(M.State.points.post.max_rms > -100, "the RMS column keeps its Max")
-end)
-
-test("a click on a readout column leaves the other points alone", function()
+test("a click on a MAX box resets that column's Max and nothing else", function()
   local M, env = load_meter({ visible = true })
   M.State.show_in = true
   env.selected = { name = "A" }
   env.levels = QUIET
   for _ = 1, WARM do frame(M, env) end
-  env.click = "readout_post_peak"
+  env.click = "max_post_peak"
+  frame(M, env)
+  near(M.State.points.post.max_peak, -150, 0.01, "peak Max restarted (measuring runs before drawing)")
+  near(M.State.points.post.roll_peak, -30, 0.01, "the rolling window of the same column goes on")
+  assert(M.State.points.post.max_rms > -100, "the RMS column keeps its Max")
+  near(M.State.points["in"].max_peak, -30, 0.01, "Input keeps its Max")
+end)
+
+test("a click on a rolling box restarts that column's rolling window and nothing else", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, WARM do frame(M, env) end
+  env.click = "roll_post_peak"
   frame(M, env)
   near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
+  near(M.State.points.post.max_peak, -30, 0.01, "the Max of the same column stays")
   near(M.State.points["in"].max_peak, -30, 0.01, "Input keeps its Max")
   near(M.State.points["in"].roll_peak, -30, 0.01, "Input keeps its rolling hold")
   near(M.State.points.post.roll_rms, -40, 0.01, "the RMS column keeps its rolling hold")
@@ -968,7 +983,7 @@ test("a short, wide window uses the strip layout and still draws every group", f
   assert(not t:find("BALANCE", 1, true))
 end)
 
-test("in strip layout every group has its rolling label and the balance is left out", function()
+test("in strip layout every pair has its rolling box and the balance is left out", function()
   local M, env = load_meter({ visible = true, win_w = 1200, win_h = 150 })
   M.State.show_in, M.State.show_pre = true, true
   env.selected = { name = "A" }
@@ -976,7 +991,7 @@ test("in strip layout every group has its rolling label and the balance is left 
   env.texts = {}; frame(M, env)
   local rolls = 0
   for _, t in ipairs(env.texts) do if t == "3 S" then rolls = rolls + 1 end end
-  eq(rolls, 3, "one rolling label per group")
+  eq(rolls, 6, "one rolling box per pair, two pairs per group")
   assert(not drawn(env):find("BALANCE", 1, true), "balance is not drawn in the strip")
 end)
 
@@ -1039,7 +1054,9 @@ test("the track name is skipped when not even one letter fits", function()
   frame(M, env)
   local t = drawn(env)
   assert(not t:find("Long", 1, true) and not t:find("…", 1, true), t)
-  assert(t:find("|Lock|", 1, true), "Lock is still drawn")
+  env.click = "###lock"
+  frame(M, env)
+  eq(M.State.is_locked, true, "Lock is still drawn and works")
 end)
 
 test("Settings lists only what still does something", function()
@@ -1145,6 +1162,201 @@ test("a duplicate hidden track is deleted only when it is empty", function()
   eq(#deleted, 1, "one track deleted"); eq(deleted[1], empty, "the empty one")
   eq(untagged, true, "the one with an item is untagged")
   eq(M.Engine.taps.post.track, keep)
+end)
+
+-- Amendment A: track-colour top bar, readout boxes, target box, text size
+
+test("the target distance is the target minus the hold", function()
+  local L = load_meter().Logic
+  eq(L.to_target(-21.2, -18, true), "+3.2", "3.2 dB under the target: add 3.2")
+  eq(L.to_target(-16.4, -18, true), "-1.6", "1.6 dB over the target")
+  eq(L.to_target(-18.04, -18, true), "0.0", "on target")
+  eq(L.to_target(-150, -18, true), "–", "silence")
+  eq(L.to_target(-21.2, -18, false), "–", "target off")
+end)
+
+test("value sizes step down from the scaled size to the small one", function()
+  local L = load_meter().Logic
+  eq(table.concat(L.size_steps(32, 16, 13, 11), ","), "32,16,13,11")
+  eq(table.concat(L.size_steps(16, 16, 13, 11), ","), "16,13,11", "Normal: the scaled size is the base")
+  eq(table.concat(L.size_steps(21, 14, 13, 11), ","), "21,14,13,11")
+end)
+
+test("readout boxes take the first size that fits, then whole dB, then one over the other", function()
+  local L = load_meter().Logic
+  local w1, w0 = { 80, 44, 36, 28 }, 20   -- "-88.8" at each step, "-88" at the smallest
+  local form, step, dec = L.readout_form(100, 204, w1, w0); eq(form, "side"); eq(step, 1); eq(dec, 1)
+  form, step, dec = L.readout_form(60, 124, w1, w0);        eq(form, "side"); eq(step, 2); eq(dec, 1)
+  form, step, dec = L.readout_form(30, 64, w1, w0);         eq(form, "side"); eq(step, 4); eq(dec, 1)
+  form, step, dec = L.readout_form(24, 52, w1, w0);         eq(form, "side"); eq(step, 4); eq(dec, 0)
+  form, step, dec = L.readout_form(15, 34, w1, w0);         eq(form, "stack"); eq(step, 4); eq(dec, 1)
+  form, step, dec = L.readout_form(10, 24, w1, w0);         eq(form, "stack"); eq(step, 4); eq(dec, 0)
+  form, step, dec = L.readout_form(8, 18, w1, w0);          eq(form, "stack"); eq(step, 4); eq(dec, 0)
+  form, step, dec = L.readout_form(nil, 50, w1, w0);        eq(form, "stack"); eq(step, 2); eq(dec, 1)   -- the strip
+end)
+
+test("the target box drops its labels, then itself, when it does not fit", function()
+  local L = load_meter().Logic
+  local steps = { { w = 60, h = 28 }, { w = 40, h = 14 }, { w = 36, h = 13 }, { w = 30, h = 11 } }
+  local step, labels = L.target_box_form(70, 200, steps, 22, 11, 6); eq(step, 1); eq(labels, true)
+  step, labels = L.target_box_form(38, 200, steps, 22, 11, 6);       eq(step, 3); eq(labels, true)
+  step, labels = L.target_box_form(70, 30, steps, 22, 11, 6);        eq(step, 3); eq(labels, true)   -- too tall above
+  step, labels = L.target_box_form(30, 200, steps, 22, 11, 6);       eq(step, 4); eq(labels, true)
+  step, labels = L.target_box_form(30, 20, steps, 22, 11, 6);        eq(step, 4); eq(labels, false)
+  step, labels = L.target_box_form(30, 200, steps, 32, 11, 6);       eq(step, 4); eq(labels, false)
+  eq(L.target_box_form(25, 200, steps, 22, 11, 6), nil, "values too wide: the line only")
+  eq(L.target_box_form(30, 10, steps, 22, 11, 6), nil, "values too tall: the line only")
+end)
+
+local function number_dbs(list)
+  local out = {}
+  for _, n in ipairs(list) do out[#out + 1] = n.db .. "@" .. n.y end
+  return table.concat(out, " ")
+end
+
+test("a scale number is skipped when it does not fit the pair or touches the target box", function()
+  local L = load_meter().Logic
+  local marks = { { db = 0, y = 100, w = 20 }, { db = -6, y = 130, w = 20 }, { db = -12, y = 160, w = 26 },
+                  { db = -18, y = 190, w = 26 }, { db = -60, y = 300, w = 26 } }
+  local a = { pair_w = 30, text_h = 12, top = 100, bottom = 300, db_min = -60, db_max = 0 }
+  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -12@154 -18@184 -60@288", "centred on its line, kept inside the bars")
+  a.pair_w = 22
+  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124", "the wider numbers do not fit")
+  a.pair_w, a.box_top, a.box_bottom = 30, 150, 175
+  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -18@184 -60@288", "-12 is under the target box")
+  a.box_top, a.box_bottom = 136, 150
+  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -12@154 -18@184 -60@288", "-6 touches the target box")
+  a.box_top, a.box_bottom, a.db_min = nil, nil, -12
+  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -12@154", "outside the meter's range")
+  a.db_min = -60
+  local close = { { db = 0, y = 100, w = 20 }, { db = -6, y = 105, w = 20 }, { db = -12, y = 118, w = 20 } }
+  eq(number_dbs(L.scale_numbers(close, a)), "0@100 -12@112", "a number that would overlap the one above is skipped")
+end)
+
+test("MAX resets Max only, the rolling box restarts the rolling window only", function()
+  local L = load_meter().Logic
+  local function point()
+    return { max_peak = -3, max_rms = -9, roll_peak = -4, roll_rms = -10, disp_roll_peak = -4, disp_roll_rms = -10,
+             history = { { time = 1, peak = -4, rms = -10 } } }
+  end
+  local p = point()
+  L.reset_box(p, "peak", "max")
+  eq(p.max_peak, -150); eq(p.roll_peak, -4); eq(p.disp_roll_peak, -4); eq(p.history[1].peak, -4)
+  eq(p.max_rms, -9); eq(p.roll_rms, -10)
+  p = point()
+  L.reset_box(p, "rms", "roll")
+  eq(p.roll_rms, -150); eq(p.disp_roll_rms, -150); eq(p.history[1].rms, -150)
+  eq(p.max_rms, -9, "Max stays"); eq(p.roll_peak, -4); eq(p.history[1].peak, -4); eq(p.max_peak, -3)
+end)
+
+test("text size is Normal at first, is restored, and a value that is not 1, 2 or 3 reads as Normal", function()
+  eq(load_meter().State.text_size, 1)
+  eq(load_meter().DEFAULTS.text_size, 1)
+  eq(load_meter({ ext = { S_text_size = "3" } }).State.text_size, 3)
+  eq(load_meter({ ext = { S_text_size = "7" } }).State.text_size, 1)
+  eq(load_meter({ ext = { S_text_size = "1.5" } }).State.text_size, 1)
+  local T = load_meter().TEXT_SCALE
+  eq(#T, 3); eq(T[1], 1); eq(T[2], 1.5); eq(T[3], 2)
+end)
+
+test("text size is saved when it changes", function()
+  local M, env = load_meter()
+  frame(M, env); env.calls = {}
+  M.State.text_size = 2
+  frame(M, env)
+  local writes = ext_writes(env)
+  eq(#writes, 1); eq(writes[1][3], "S_text_size"); eq(writes[1][4], "2")
+end)
+
+test("the options menu offers the three text sizes", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  reaper.ImGui_BeginPopup = function(_, id) return id == "options" end
+  local items = {}
+  reaper.ImGui_MenuItem = function(_, label, _, selected)
+    items[#items + 1] = label .. (selected and "*" or "")
+    return label == "Extra large"
+  end
+  frame(M, env)
+  local t = "|" .. table.concat(items, "|") .. "|"
+  assert(t:find("|Stereo balance*|Normal*|Large|Extra large|", 1, true), t)
+  assert(drawn(env):find("|Text size|", 1, true), "the heading")
+  eq(M.State.text_size, 3, "a click on Extra large")
+end)
+
+test("the top bar has the track name and no title, and the Show row no label", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "Piano" }
+  M.State.tgt_rms_active = true
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|1 · Piano|", 1, true), t)
+  for _, gone in ipairs({ "TRACK METER", "FANCY", "Show", "dB", "TGT", "Lock" }) do
+    assert(not t:find("|" .. gone .. "|", 1, true), gone .. " is still drawn")
+  end
+  assert(t:find("|Input|", 1, true) and t:find("|Post-fader|", 1, true), "the Show buttons stay")
+end)
+
+test("a floating window has a close button, a docked one has none", function()
+  local M, env = load_meter({ visible = true })
+  env.click = "##close"
+  frame(M, env)
+  eq(env.deferred, false, "floating: the click closes the window")
+  M, env = load_meter({ visible = true, docked = true })
+  env.click = "##close"
+  frame(M, env)
+  eq(env.deferred, true, "docked: there is no close button to click")
+end)
+
+test("the padlock in the name pill locks and unlocks", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  env.click = "###lock"
+  frame(M, env)
+  eq(M.State.is_locked, true)
+  frame(M, env)
+  eq(M.State.is_locked, false)
+  env.selected = nil
+  frame(M, env); frame(M, env)
+  eq(M.State.is_locked, false, "no track: the padlock is not drawn")
+end)
+
+test("one group has no caption, two have one each", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  assert(not drawn(env):find("|POST-FADER|", 1, true), "one group: no caption")
+  assert(drawn(env):find("STEREO BALANCE · POST-FADER", 1, true), "the balance still names its point")
+  M.State.show_in = true
+  for _ = 1, 3 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  assert(drawn(env):find("|INPUT|", 1, true) and drawn(env):find("|POST-FADER|", 1, true))
+end)
+
+test("each pair has a MAX box, a rolling box and its scale numbers", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local seen = {}
+  for _, t in ipairs(env.texts) do seen[t] = (seen[t] or 0) + 1 end
+  eq(seen["MAX"], 2); eq(seen["3 S"], 2)
+  eq(seen["-0-"], 2, "one per pair, centred across it"); eq(seen["-6-"], 2); eq(seen["-60-"], 2)
+end)
+
+test("the Shortcuts tab explains the boxes", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_settings = true
+  frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|Click MAX : Reset that column's Max.|", 1, true))
+  assert(t:find("|Click 3 S : Restart that column's rolling window.|", 1, true))
+  assert(t:find("|MAX = highest since reset. 3 S = highest in the rolling window. "
+                .. "The target box shows how far each is from the target.|", 1, true))
+  assert(not t:find("Click the readouts", 1, true) and not t:find("TGT", 1, true))
 end)
 
 -- Tests appended by later tasks go above this line.
