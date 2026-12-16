@@ -1,8 +1,12 @@
 -- @description Fancy Selected Track Meter
 -- @author Fancy Scripts
--- @version 9.67.2
+-- @version 9.67.3
 -- @changelog
---   + Ships the design system's font files
+--   + Holds and the clip log keep recording while the meter is not on screen
+--   + The master track is metered when it is selected
+--   + Clips are logged again on every pass of a loop; the header counts every clip
+--   + RMS bar speed no longer depends on the frame rate; both RMS holds read the bar
+--   + Settings tabs show the right colours; letter shortcuts act once and only as plain keys
 -- @about
 --   Real-time visual metering display for selected tracks.
 --   Features customizable colors, peak hold, and docking support.
@@ -120,8 +124,8 @@ local State = {
 
     peak_max_l    = -150,
     peak_max_r    = -150,
-    rms_smooth_l  = 0,
-    rms_smooth_r  = 0,
+    rms_smooth_l  = -150,
+    rms_smooth_r  = -150,
 
     num_peak_max  = -150,
     num_rms_max   = -150,
@@ -145,7 +149,8 @@ local State = {
     disp_roll_rms      = -150,
 
     -- Actionable Clip Logging State
-    clip_log           = {},
+    clip_log           = {},   -- the last 10 clips, newest first
+    clip_count         = 0,    -- every clip since the log was last cleared
     show_clip_log      = false,
     last_clip_time     = -100,
 
@@ -786,6 +791,177 @@ local function loop()
     local is_warming_up = (is_playing and (now - State.play_start_time < warmup_duration))
     local do_roll_reset = false
 
+    -- Measuring runs every frame, also while the window is not drawn (collapsed, or another tab of its
+    -- docker is in front), so the holds and the clip log miss nothing.
+    -- 🎯 Robust Track Locking Logic (GetSelectedTrack2 with wantmaster: the plain call skips the master)
+    local track = reaper.GetSelectedTrack2(0, 0, true)
+    if State.is_locked then
+        if State.locked_track and reaper.ValidatePtr(State.locked_track, "MediaTrack*") then
+            track = State.locked_track
+        else
+            State.is_locked = false
+            State.locked_track = track
+        end
+    else
+        State.locked_track = track
+    end
+
+    -- 🧹 Reset when selected track changes
+    if track ~= State.last_active_track then
+        State.num_peak_max = -150
+        State.num_rms_max  = -150
+        State.balance_val  = 0.0
+        State.balance_val_fast = 0.0
+        State.audio_history = {}
+        State.disp_roll_peak = -150
+        State.disp_roll_rms  = -150
+        State.clip_log       = {}
+        State.clip_count     = 0
+        State.last_clip_time = -100
+        State.last_active_track = track
+    end
+
+    local cur_peak_l, cur_peak_r
+    local cur_rms_l, cur_rms_r
+
+    -- "Smoothing" is the share of the way the RMS bar moves per frame at 30 fps (halved); scaled by dt so
+    -- the bar moves as fast at any frame rate
+    local rms_alpha = 1.0 - (1.0 - State.damping * 0.5) ^ (dt * 30.0)
+
+    local track_name = "No Track Selected"
+    local track_color_imgui = VisualSettings.Color_DefaultTrk
+
+    if track then
+        local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+        if name ~= "" then track_name = name
+        else
+            local tr_num = reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") or 0
+            if tr_num == -1 then track_name = "Master"
+            elseif tr_num > 0 then track_name = "Track " .. math.floor(tr_num) end
+        end
+
+        local native_color = reaper.GetTrackColor(track) or 0
+        track_color_imgui = NativeToImGuiColor(native_color, VisualSettings.Color_DimFactor)
+
+        local peak_l_amp = reaper.Track_GetPeakInfo(track, 0) or 0.0
+        local peak_r_amp = reaper.Track_GetPeakInfo(track, 1) or 0.0
+
+        cur_peak_l = AmpToDb(peak_l_amp)
+        cur_peak_r = AmpToDb(peak_r_amp)
+
+        local rms_l_amp = reaper.Track_GetPeakInfo(track, 1024) or 0.0
+        local rms_r_amp = reaper.Track_GetPeakInfo(track, 1025) or 0.0
+
+        if rms_l_amp > 0 or rms_r_amp > 0 then
+            cur_rms_l = AmpToDb(rms_l_amp)
+            cur_rms_r = AmpToDb(rms_r_amp)
+        else
+            cur_rms_l = AmpToDb(peak_l_amp * 0.7071)
+            cur_rms_r = AmpToDb(peak_r_amp * 0.7071)
+        end
+
+        local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
+        local max_incoming_rms = math.max(cur_rms_l, cur_rms_r)
+
+        -- 🛡️ WAKE UP FROM SILENCE FIX
+        -- Snaps the smoothed RMS filter to the incoming volume if waking up from absolute digital silence.
+        -- This prevents the mathematical illusion of a 140 dB Crest Factor spike on block 1!
+        if State.rms_smooth_l < -100.0 then State.rms_smooth_l = cur_rms_l end
+        if State.rms_smooth_r < -100.0 then State.rms_smooth_r = cur_rms_r end
+
+        State.rms_smooth_l = State.rms_smooth_l + (cur_rms_l - State.rms_smooth_l) * rms_alpha
+        State.rms_smooth_r = State.rms_smooth_r + (cur_rms_r - State.rms_smooth_r) * rms_alpha
+
+        -- 📡 Actionable Clip Logging
+        if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
+            local play_pos = reaper.GetPlayPosition()
+            -- Half a second apart in either direction: a loop that jumps back logs its clips again
+            if math.abs(play_pos - State.last_clip_time) > 0.5 then
+                table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
+                if #State.clip_log > 10 then table.remove(State.clip_log) end
+                State.clip_count = State.clip_count + 1
+                State.last_clip_time = play_pos
+            end
+        end
+
+        if max_incoming_peak > -140 and max_incoming_rms > -140 then
+            if max_incoming_peak > State.num_peak_max then State.num_peak_max = max_incoming_peak end
+
+            -- Both RMS holds read the smoothed level: the highest the RMS bar showed
+            local current_smoothed_rms = math.max(State.rms_smooth_l, State.rms_smooth_r)
+            if current_smoothed_rms > State.num_rms_max then State.num_rms_max = current_smoothed_rms end
+
+            if not is_warming_up then
+                table.insert(State.audio_history, {
+                    time = now,
+                    peak = max_incoming_peak,
+                    rms = current_smoothed_rms
+                })
+            end
+        end
+
+        State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
+        if cur_peak_l > State.peak_max_l then State.peak_max_l = cur_peak_l end
+
+        State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
+        if cur_peak_r > State.peak_max_r then State.peak_max_r = cur_peak_r end
+
+        local target_balance_slow = 0.0
+        local target_balance_fast = 0.0
+
+        if max_incoming_rms > -70.0 then target_balance_slow = State.rms_smooth_r - State.rms_smooth_l end
+        if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
+
+        local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
+        State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
+
+        local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
+        State.balance_val_fast = State.balance_val_fast + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
+
+    else
+         State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
+         State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
+         State.rms_smooth_l = State.rms_smooth_l + (-150.0 - State.rms_smooth_l) * rms_alpha
+         State.rms_smooth_r = State.rms_smooth_r + (-150.0 - State.rms_smooth_r) * rms_alpha
+         local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
+         State.balance_val = State.balance_val + (0.0 - State.balance_val) * alpha_bal_slow
+         local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
+         State.balance_val_fast = State.balance_val_fast + (0.0 - State.balance_val_fast) * alpha_bal_fast
+    end
+
+    local max_history_window = State.rolling_window_sec
+    while #State.audio_history > 0 and (now - State.audio_history[1].time) > max_history_window do
+        table.remove(State.audio_history, 1)
+    end
+
+    State.roll_peak_max = -150
+    State.roll_rms_max = -150
+
+    if #State.audio_history > 0 then
+        for i = 1, #State.audio_history do
+            local entry = State.audio_history[i]
+            local age = now - entry.time
+            if age <= State.rolling_window_sec then
+                if entry.peak > State.roll_peak_max then State.roll_peak_max = entry.peak end
+                if entry.rms > State.roll_rms_max then State.roll_rms_max = entry.rms end
+            end
+        end
+    end
+
+    if is_playing then
+        if State.roll_peak_max > State.disp_roll_peak then State.disp_roll_peak = State.roll_peak_max
+        else State.disp_roll_peak = State.disp_roll_peak - (State.falloff_db_sec * dt)
+            if State.disp_roll_peak < State.roll_peak_max then State.disp_roll_peak = State.roll_peak_max end
+        end
+        if State.roll_rms_max > State.disp_roll_rms then State.disp_roll_rms = State.roll_rms_max
+        else State.disp_roll_rms = State.disp_roll_rms - (State.falloff_db_sec * dt)
+            if State.disp_roll_rms < State.roll_rms_max then State.disp_roll_rms = State.roll_rms_max end
+        end
+    else
+        State.disp_roll_peak = -150
+        State.disp_roll_rms  = -150
+    end
+
     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_WindowBg(), VisualSettings.Color_Background)
     reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), 0, 0)
 
@@ -799,192 +975,36 @@ local function loop()
         local win_height = reaper.ImGui_GetWindowHeight(ctx)
 
         -- ⌨️ KEYBOARD SHORTCUTS
-        if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_R()) then
-            State.num_peak_max = -150
-            State.num_rms_max  = -150
-            do_roll_reset      = true
-        end
-        if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_C()) then
-            State.num_peak_max = -150
-            State.num_rms_max  = -150
-            do_roll_reset      = true
-            State.clip_log = {}
-            State.last_clip_time = -100
-        end
-        if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_B()) then
-            State.show_balance_meter = not State.show_balance_meter
-        end
-        if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_M()) then
-            State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
-        end
-        if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_L()) then
-            State.is_locked = not State.is_locked
-            if State.is_locked then
-                State.locked_track = reaper.GetSelectedTrack(0, 0)
-            else
-                State.locked_track = nil
+        -- Plain letters only (with Cmd, Ctrl, Alt or Shift held the key is not ours), and repeat off so a
+        -- held key acts once.
+        if reaper.ImGui_GetKeyMods(ctx) == reaper.ImGui_Mod_None() then
+            if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_R(), false) then
+                State.num_peak_max = -150
+                State.num_rms_max  = -150
+                do_roll_reset      = true
             end
-        end
-
-        -- 🎯 Robust Track Locking Logic
-        local track = reaper.GetSelectedTrack(0, 0)
-        if State.is_locked then
-            if State.locked_track and reaper.ValidatePtr(State.locked_track, "MediaTrack*") then
-                track = State.locked_track
-            else
-                State.is_locked = false
-                State.locked_track = track
+            if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_C(), false) then
+                State.num_peak_max = -150
+                State.num_rms_max  = -150
+                do_roll_reset      = true
+                State.clip_log = {}
+                State.clip_count = 0
+                State.last_clip_time = -100
             end
-        else
-            State.locked_track = track
-        end
-
-        -- 🧹 Reset when selected track changes
-        if track ~= State.last_active_track then
-            State.num_peak_max = -150
-            State.num_rms_max  = -150
-            State.balance_val  = 0.0
-            State.balance_val_fast = 0.0
-            State.audio_history = {}
-            State.disp_roll_peak = -150
-            State.disp_roll_rms  = -150
-            State.clip_log       = {}
-            State.last_clip_time = -100
-            State.last_active_track = track
-        end
-
-        local cur_peak_l, cur_peak_r
-        local cur_rms_l, cur_rms_r
-
-        local track_name = "No Track Selected"
-        local track_color_imgui = VisualSettings.Color_DefaultTrk
-
-        if track then
-            local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
-            if name ~= "" then track_name = name
-            else
-                local tr_num = reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") or 0
-                if tr_num == -1 then track_name = "Master"
-                elseif tr_num > 0 then track_name = "Track " .. math.floor(tr_num) end
+            if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_B(), false) then
+                State.show_balance_meter = not State.show_balance_meter
             end
-
-            local native_color = reaper.GetTrackColor(track) or 0
-            track_color_imgui = NativeToImGuiColor(native_color, VisualSettings.Color_DimFactor)
-
-            local peak_l_amp = reaper.Track_GetPeakInfo(track, 0) or 0.0
-            local peak_r_amp = reaper.Track_GetPeakInfo(track, 1) or 0.0
-
-            cur_peak_l = AmpToDb(peak_l_amp)
-            cur_peak_r = AmpToDb(peak_r_amp)
-
-            local rms_l_amp = reaper.Track_GetPeakInfo(track, 1024) or 0.0
-            local rms_r_amp = reaper.Track_GetPeakInfo(track, 1025) or 0.0
-
-            if rms_l_amp > 0 or rms_r_amp > 0 then
-                cur_rms_l = AmpToDb(rms_l_amp)
-                cur_rms_r = AmpToDb(rms_r_amp)
-            else
-                cur_rms_l = AmpToDb(peak_l_amp * 0.7071)
-                cur_rms_r = AmpToDb(peak_r_amp * 0.7071)
+            if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_M(), false) then
+                State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
             end
-
-            local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
-            local max_incoming_rms = math.max(cur_rms_l, cur_rms_r)
-
-            -- 🛡️ WAKE UP FROM SILENCE FIX
-            -- Snaps the smoothed RMS filter to the incoming volume if waking up from absolute digital silence.
-            -- This prevents the mathematical illusion of a 140 dB Crest Factor spike on block 1!
-            if State.rms_smooth_l < -100.0 then State.rms_smooth_l = cur_rms_l end
-            if State.rms_smooth_r < -100.0 then State.rms_smooth_r = cur_rms_r end
-
-            -- 📡 Actionable Clip Logging
-            if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
-                local play_pos = reaper.GetPlayPosition()
-                if (play_pos - State.last_clip_time) > 0.5 then
-                    table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
-                    if #State.clip_log > 10 then table.remove(State.clip_log) end
-                    State.last_clip_time = play_pos
+            if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_L(), false) then
+                State.is_locked = not State.is_locked
+                if State.is_locked then
+                    State.locked_track = reaper.GetSelectedTrack2(0, 0, true)
+                else
+                    State.locked_track = nil
                 end
             end
-
-            if max_incoming_peak > -140 and max_incoming_rms > -140 then
-                if max_incoming_peak > State.num_peak_max then State.num_peak_max = max_incoming_peak end
-                if max_incoming_rms > State.num_rms_max then State.num_rms_max = max_incoming_rms end
-
-                local current_smoothed_rms = math.max(State.rms_smooth_l, State.rms_smooth_r)
-
-                if not is_warming_up then
-                    table.insert(State.audio_history, {
-                        time = now,
-                        peak = max_incoming_peak,
-                        rms = current_smoothed_rms
-                    })
-                end
-            end
-
-            State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
-            if cur_peak_l > State.peak_max_l then State.peak_max_l = cur_peak_l end
-
-            State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
-            if cur_peak_r > State.peak_max_r then State.peak_max_r = cur_peak_r end
-
-            State.rms_smooth_l = State.rms_smooth_l + (cur_rms_l - State.rms_smooth_l) * (State.damping * 0.5)
-            State.rms_smooth_r = State.rms_smooth_r + (cur_rms_r - State.rms_smooth_r) * (State.damping * 0.5)
-
-            local target_balance_slow = 0.0
-            local target_balance_fast = 0.0
-
-            if max_incoming_rms > -70.0 then target_balance_slow = State.rms_smooth_r - State.rms_smooth_l end
-            if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
-
-            local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-            State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
-
-            local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-            State.balance_val_fast = State.balance_val_fast + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
-
-        else
-             State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
-             State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
-             State.rms_smooth_l = State.rms_smooth_l + (-150.0 - State.rms_smooth_l) * (State.damping * 0.5)
-             State.rms_smooth_r = State.rms_smooth_r + (-150.0 - State.rms_smooth_r) * (State.damping * 0.5)
-             local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-             State.balance_val = State.balance_val + (0.0 - State.balance_val) * alpha_bal_slow
-             local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-             State.balance_val_fast = State.balance_val_fast + (0.0 - State.balance_val_fast) * alpha_bal_fast
-        end
-
-        local max_history_window = State.rolling_window_sec
-        while #State.audio_history > 0 and (now - State.audio_history[1].time) > max_history_window do
-            table.remove(State.audio_history, 1)
-        end
-
-        State.roll_peak_max = -150
-        State.roll_rms_max = -150
-
-        if #State.audio_history > 0 then
-            for i = 1, #State.audio_history do
-                local entry = State.audio_history[i]
-                local age = now - entry.time
-                if age <= State.rolling_window_sec then
-                    if entry.peak > State.roll_peak_max then State.roll_peak_max = entry.peak end
-                    if entry.rms > State.roll_rms_max then State.roll_rms_max = entry.rms end
-                end
-            end
-        end
-
-        if is_playing then
-            if State.roll_peak_max > State.disp_roll_peak then State.disp_roll_peak = State.roll_peak_max
-            else State.disp_roll_peak = State.disp_roll_peak - (State.falloff_db_sec * dt)
-                if State.disp_roll_peak < State.roll_peak_max then State.disp_roll_peak = State.roll_peak_max end
-            end
-            if State.roll_rms_max > State.disp_roll_rms then State.disp_roll_rms = State.roll_rms_max
-            else State.disp_roll_rms = State.disp_roll_rms - (State.falloff_db_sec * dt)
-                if State.disp_roll_rms < State.roll_rms_max then State.disp_roll_rms = State.roll_rms_max end
-            end
-        else
-            State.disp_roll_peak = -150
-            State.disp_roll_rms  = -150
         end
 
         local header_h = VisualSettings.Header_Height
@@ -1010,7 +1030,7 @@ local function loop()
         -- 🚨 Clip Log Header Warning
         if #State.clip_log > 0 then
             reaper.ImGui_PushFont(ctx, settings_font, VisualSettings.Settings_Font_Size)
-            local log_txt = tostring(#State.clip_log) .. " CLIPS"
+            local log_txt = State.clip_count .. (State.clip_count == 1 and " CLIP" or " CLIPS")
             local log_tw, log_th = reaper.ImGui_CalcTextSize(ctx, log_txt)
             local log_w = log_tw + 20
             local log_x = header_space_used - log_w - 15
@@ -1218,7 +1238,11 @@ local function loop()
             if #State.clip_log == 0 then
                 reaper.ImGui_Text(ctx, "No clips detected.")
             else
-                reaper.ImGui_Text(ctx, "Click timestamp to jump to location:")
+                if State.clip_count > #State.clip_log then
+                    reaper.ImGui_Text(ctx, string.format("Last %d of %d clips. Click timestamp to jump to location:", #State.clip_log, State.clip_count))
+                else
+                    reaper.ImGui_Text(ctx, "Click timestamp to jump to location:")
+                end
                 reaper.ImGui_Separator(ctx)
                 for i, clip in ipairs(State.clip_log) do
                     local time_str = reaper.format_timestr_pos(clip.time, "", -1)
@@ -1232,6 +1256,7 @@ local function loop()
                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0x000000FF)
                 if reaper.ImGui_Button(ctx, "Clear Log", -1, 30) then
                     State.clip_log = {}
+                    State.clip_count = 0
                     State.last_clip_time = -100
                 end
                 reaper.ImGui_PopStyleColor(ctx, 2)
@@ -1250,34 +1275,33 @@ local function loop()
     if State.show_settings then
 
         local num_style_colors = 0
-        local function SafePushColor(enum_func, fallback_int, hex_color)
-            local col_id = fallback_int
-            if type(enum_func) == "function" then col_id = enum_func()
-            elseif type(enum_func) == "number" then col_id = enum_func end
+        local function PushColor(col_id, hex_color)
             reaper.ImGui_PushStyleColor(ctx, col_id, hex_color)
             num_style_colors = num_style_colors + 1
         end
 
-        SafePushColor(reaper.ImGui_Col_TitleBg, 10, VisualSettings.Color_TitleBg)
-        SafePushColor(reaper.ImGui_Col_TitleBgActive, 11, VisualSettings.Color_TitleActive)
-        SafePushColor(reaper.ImGui_Col_TitleBgCollapsed, 12, VisualSettings.Color_TitleBg)
+        PushColor(reaper.ImGui_Col_TitleBg(), VisualSettings.Color_TitleBg)
+        PushColor(reaper.ImGui_Col_TitleBgActive(), VisualSettings.Color_TitleActive)
+        PushColor(reaper.ImGui_Col_TitleBgCollapsed(), VisualSettings.Color_TitleBg)
 
-        SafePushColor(reaper.ImGui_Col_WindowBg, 2, VisualSettings.Color_Background)
-        SafePushColor(reaper.ImGui_Col_FrameBg, 7, VisualSettings.Color_SettingsFrame)
-        SafePushColor(reaper.ImGui_Col_FrameBgHovered, 8, VisualSettings.Color_SettingsHover)
-        SafePushColor(reaper.ImGui_Col_SliderGrab, 19, VisualSettings.Color_SettingsAccent)
-        SafePushColor(reaper.ImGui_Col_SliderGrabActive, 20, VisualSettings.Color_SettingsAccent)
-        SafePushColor(reaper.ImGui_Col_CheckMark, 18, VisualSettings.Color_SettingsAccent)
+        PushColor(reaper.ImGui_Col_WindowBg(), VisualSettings.Color_Background)
+        PushColor(reaper.ImGui_Col_FrameBg(), VisualSettings.Color_SettingsFrame)
+        PushColor(reaper.ImGui_Col_FrameBgHovered(), VisualSettings.Color_SettingsHover)
+        PushColor(reaper.ImGui_Col_SliderGrab(), VisualSettings.Color_SettingsAccent)
+        PushColor(reaper.ImGui_Col_SliderGrabActive(), VisualSettings.Color_SettingsAccent)
+        PushColor(reaper.ImGui_Col_CheckMark(), VisualSettings.Color_SettingsAccent)
 
-        SafePushColor(reaper.ImGui_Col_Tab, 33, VisualSettings.Tab_Inactive)
-        SafePushColor(reaper.ImGui_Col_TabHovered, 34, VisualSettings.Tab_Hovered)
-        SafePushColor(reaper.ImGui_Col_TabActive, 35, VisualSettings.Tab_Active)
-        SafePushColor(reaper.ImGui_Col_TabUnfocused, 36, VisualSettings.Tab_Inactive)
-        SafePushColor(reaper.ImGui_Col_TabUnfocusedActive, 37, VisualSettings.Tab_Active)
+        -- Tab colour names as of ReaImGui 0.10 (TabSelected / TabDimmed; "Dimmed" is the unfocused window)
+        PushColor(reaper.ImGui_Col_Tab(), VisualSettings.Tab_Inactive)
+        PushColor(reaper.ImGui_Col_TabHovered(), VisualSettings.Tab_Hovered)
+        PushColor(reaper.ImGui_Col_TabSelected(), VisualSettings.Tab_Active)
+        PushColor(reaper.ImGui_Col_TabSelectedOverline(), VisualSettings.Tab_Active)
+        PushColor(reaper.ImGui_Col_TabDimmed(), VisualSettings.Tab_Inactive)
+        PushColor(reaper.ImGui_Col_TabDimmedSelected(), VisualSettings.Tab_Active)
 
-        SafePushColor(reaper.ImGui_Col_Header, 24, VisualSettings.Color_SettingsFrame)
-        SafePushColor(reaper.ImGui_Col_HeaderHovered, 25, VisualSettings.Color_SettingsHover)
-        SafePushColor(reaper.ImGui_Col_HeaderActive, 26, VisualSettings.Color_SettingsAccent)
+        PushColor(reaper.ImGui_Col_Header(), VisualSettings.Color_SettingsFrame)
+        PushColor(reaper.ImGui_Col_HeaderHovered(), VisualSettings.Color_SettingsHover)
+        PushColor(reaper.ImGui_Col_HeaderActive(), VisualSettings.Color_SettingsAccent)
 
         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), 8, 8)
         reaper.ImGui_PushFont(ctx, settings_font, VisualSettings.Settings_Font_Size)
@@ -1532,6 +1556,11 @@ end
 
 local function main()
   reaper.defer(loop)
+end
+
+-- Test switch (unset for users: nothing here runs). FANCY_METER_TEST: docs/superpowers/tests/track_meter_spec.lua
+if FANCY_METER_TEST then   -- luacheck: ignore 113
+  return { State = State, VisualSettings = VisualSettings, loop = loop }
 end
 
 main()
