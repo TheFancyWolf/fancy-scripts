@@ -1446,7 +1446,10 @@ local function draw_main_contents(track, track_is_master, active, docked)
     local draw_list = reaper.ImGui_GetWindowDrawList(ctx)
     local win_pos_x, win_pos_y = reaper.ImGui_GetCursorScreenPos(ctx)
     local win_width = reaper.ImGui_GetWindowWidth(ctx)
-    local win_height = reaper.ImGui_GetWindowHeight(ctx)
+    -- The height below the cursor: a floating window's title bar is above it, so it does not count
+    -- (counting it pushed the scale dropdown out of the window and brought up a scrollbar)
+    local _, window_top = reaper.ImGui_GetWindowPos(ctx)
+    local win_height = reaper.ImGui_GetWindowHeight(ctx) - (win_pos_y - window_top)
     local open = true
 
     -- ⌨️ KEYBOARD SHORTCUTS (plain keys, no repeat), Space, and Esc while floating. Taken before anything is
