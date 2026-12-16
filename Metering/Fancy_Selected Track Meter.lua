@@ -166,6 +166,7 @@ local State = {
     damping       = 0.15,
 
     points        = {},    -- [id] = a record from new_point(), one for every id in POINTS
+    was_shown     = {},    -- [id] = true while the point was on last frame (it is reset once when it turns off)
     watched       = nil,   -- the point the clip log and balance follow (Logic.watched_point)
     status        = { text = "", until_time = 0 },
 
@@ -326,10 +327,11 @@ local function NativeToImGuiColor(native_col, dim)
     return (r_val * 16777216) + (g_val * 65536) + (b_val * 256) + 255
 end
 
+-- Plain functions on plain tables (filled in section 6b)
+local Logic = {}
+
 local function GetReadoutStr(val)
-    if not val or val <= -140 then return "-inf" end
-    if val > 0.0 then return string.format("+%.1f", val) end
-    return string.format("%.1f", val)
+    return Logic.fmt_db(val)
 end
 
 local function DrawTooltip(tip_ctx, text)
@@ -792,7 +794,6 @@ end
 -------------------------------------------------------------------------------
 -- 6b. SHOWN POINTS (plain functions on plain tables)
 -------------------------------------------------------------------------------
-local Logic = {}
 
 -- The ids of the points that are on, in signal order
 function Logic.shown_points(state)
@@ -814,6 +815,96 @@ function Logic.toggle_point(state, id)
     if state[key] and #Logic.shown_points(state) <= 1 then return false end
     state[key] = not state[key]
     return true
+end
+
+-- The standing note under the meters, or nil. First match wins.
+--   info = { is_master, shown = { id, ... }, has_instrument, armed_unmonitored }
+function Logic.standing_note(info)
+    local has_in, has_pre, has_post = false, false, false
+    for _, id in ipairs(info.shown or {}) do
+        if id == "in" then has_in = true elseif id == "pre" then has_pre = true elseif id == "post" then has_post = true end
+    end
+    if info.is_master and not has_post then return "Master track: turn on Post-fader to meter it." end
+    if info.is_master and (has_in or has_pre) then return "Master track: only Post-fader is available." end
+    if info.has_instrument and has_in then return "Instrument track: Input meters audio only, MIDI is not shown." end
+    if info.armed_unmonitored and has_in then return "Turn on record monitoring to meter live input." end
+    return nil
+end
+
+-- What the status line says: a short message for its three seconds, then the standing note, else ""
+function Logic.status_text(state, info, now)
+    local status = state.status
+    if status and status.text ~= "" and now < status.until_time then return status.text end
+    return Logic.standing_note(info) or ""
+end
+
+-- Only Post-fader exists on the master track
+function Logic.point_available(id, is_master)
+    return not is_master or id == "post"
+end
+
+-- A level the REAPER way: "-inf" at or below -140, a plus sign above 0
+function Logic.fmt_db(v, decimals)
+    if not v or v <= -140 then return "-inf" end
+    local fmt = decimals == 0 and "%.0f" or "%.1f"
+    if v > 0 then return "+" .. string.format(fmt, v) end
+    return string.format(fmt, v)
+end
+
+-- How far the rolling level is from the target, signed with one decimal; a dash when there is no target
+function Logic.to_target(roll_db, target_db, target_on)
+    if not target_on or not roll_db or roll_db <= -140 then return "–" end
+    local d = tonumber(string.format("%.1f", roll_db - target_db))
+    if d == 0 then return "0.0" end
+    if d > 0 then return string.format("+%.1f", d) end
+    return string.format("%.1f", d)
+end
+
+-- Where the bar turns to caution and to over; an edge at or above 0 is nil (red takes over at 0)
+function Logic.zone_edges(target_db, target_on, warn_db)
+    local caution_from, over_from
+    if target_on then caution_from, over_from = target_db + 1, target_db + 3 else caution_from = warn_db end
+    if caution_from and caution_from >= 0 then caution_from = nil end
+    if over_from and over_from >= 0 then over_from = nil end
+    return caution_from, over_from
+end
+
+-- The target in steps of 0.5 dB (0.1 when fine), kept inside the range
+function Logic.snap_target(db, fine, db_min, db_max)
+    local step = fine and 0.1 or 0.5
+    local snapped = math.floor(db / step + 0.5) * step
+    return math.max(db_min, math.min(db_max, snapped))
+end
+
+-- The first readout size whose measured "-88.8" fits the column; below the smallest, no decimals
+function Logic.readout_size(col_w, w_large, w_default, w_small)
+    if w_large <= col_w then return "large", 1 end
+    if w_default <= col_w then return "default", 1 end
+    if w_small <= col_w then return "small", 1 end
+    return "small", 0
+end
+
+-- How the Show row is written: with its label, the full chips, or the short chips
+function Logic.show_row_form(avail_w, w_label_full, w_full)
+    if avail_w >= w_label_full then return "label" end
+    if avail_w >= w_full then return "full" end
+    return "short"
+end
+
+-- The meters stack, or fall back to a strip when the window is too short
+function Logic.layout_mode(avail_h, needed_h)
+    if avail_h < needed_h then return "strip" end
+    return "stack"
+end
+
+function Logic.clip_label(n, short)
+    if short then return tostring(n) end
+    return n == 1 and "1 clip" or string.format("%d clips", n)
+end
+
+function Logic.balance_text(db)
+    if math.abs(db) <= 0.05 then return "Centred" end
+    return string.format("%s by %.1f dB", db < 0 and "Left" or "Right", math.abs(db))
 end
 
 -- What to change so the hidden tracks and sends match what is wanted.
@@ -1257,6 +1348,8 @@ local function loop()
             clear_clips()
             set_status("Clip count cleared: now watching " .. POINT_INFO[watched].label .. ".", now)
         end
+        State.balance_val  = 0.0
+        State.balance_val_fast = 0.0
         State.watched = watched
     end
 
@@ -1282,8 +1375,10 @@ local function loop()
     for _, id in ipairs(POINTS) do
         local p = State.points[id]
         if not is_shown[id] then
-            reset_point(p)
+            if State.was_shown[id] then reset_point(p) end   -- once, on the frame it turns off
+            State.was_shown[id] = false
         else
+            State.was_shown[id] = true
             local src = point_source(id, track, track_is_master)
             local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
             if src then

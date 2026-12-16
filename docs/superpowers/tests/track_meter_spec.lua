@@ -179,6 +179,8 @@ end)
 
 -- The left RMS bar half a second after the level steps from -40 to -10 dB, drawn at fps frames a second
 -- (fps even, so that half a second is a whole number of frames)
+-- The 0.2 s warm-up below depends on the engine's RETARGET_DELAY (0.1 s): the sends move once the
+-- selection has settled that long. Change the delay and this warm-up has to change with it.
 local function rms_after_step(fps)
   local M, env = load_meter()
   env.selected = { name = "Vox" }
@@ -560,6 +562,96 @@ test("a point that is switched off forgets its holds", function()
   M.Logic.toggle_point(M.State, "in")
   frame(M, env)
   near(M.State.points["in"].max_peak, -150, 0.01)
+end)
+
+test("the first frame posts no status note", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  frame(M, env)
+  eq(M.State.status.text, "", "nothing is announced on start")
+end)
+
+test("a point that is switched off is reset once, not every frame", function()
+  local M, env = load_meter()
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  M.Logic.toggle_point(M.State, "in")
+  frame(M, env)
+  near(M.State.points["in"].max_peak, -150, 0.01, "reset on the frame it turned off")
+  M.State.points["in"].max_peak = -5   -- a mark that only a second reset would wipe
+  frame(M, env)
+  near(M.State.points["in"].max_peak, -5, 0.01, "not reset again")
+end)
+
+test("the balance starts from the centre when the watched point changes", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  M.State.balance_val, M.State.balance_val_fast = 5, 5
+  M.Logic.toggle_point(M.State, "in"); M.Logic.toggle_point(M.State, "post")
+  frame(M, env)
+  eq(M.State.watched, "in")
+  near(M.State.balance_val, 0, 1e-9, "slow balance")
+  near(M.State.balance_val_fast, 0, 1e-9, "fast balance")
+end)
+
+test("status notes use the design's words, first match first", function()
+  local L = load_meter().Logic
+  eq(L.standing_note({ is_master = true, shown = { "in" } }), "Master track: turn on Post-fader to meter it.")
+  eq(L.standing_note({ is_master = true, shown = { "in", "post" } }), "Master track: only Post-fader is available.")
+  eq(L.standing_note({ is_master = true, shown = { "post" } }), nil)
+  eq(L.standing_note({ shown = { "in", "post" }, has_instrument = true }),
+     "Instrument track: Input meters audio only, MIDI is not shown.")
+  eq(L.standing_note({ shown = { "post" }, has_instrument = true }), nil)
+  eq(L.standing_note({ shown = { "in" }, armed_unmonitored = true }), "Turn on record monitoring to meter live input.")
+end)
+
+test("a short message shows for three seconds, then the standing note returns", function()
+  local M = load_meter()
+  local info = { is_master = true, shown = { "in", "post" } }
+  M.State.status = { text = "Holds reset.", until_time = 103 }
+  eq(M.Logic.status_text(M.State, info, 102.9), "Holds reset.")
+  eq(M.Logic.status_text(M.State, info, 103.1), "Master track: only Post-fader is available.")
+  eq(M.Logic.status_text(M.State, { shown = { "post" } }, 103.1), "")
+end)
+
+test("levels are written the REAPER way", function()
+  local L = load_meter().Logic
+  eq(L.fmt_db(-150), "-inf"); eq(L.fmt_db(-38.14), "-38.1"); eq(L.fmt_db(1.04), "+1.0"); eq(L.fmt_db(-38.14, 0), "-38")
+  eq(L.to_target(-15.4, -18, true), "+2.6"); eq(L.to_target(-19, -18, true), "-1.0")
+  eq(L.to_target(-19, -18, false), "–"); eq(L.to_target(-150, -18, true), "–")
+  eq(L.clip_label(0), "0 clips"); eq(L.clip_label(1), "1 clip"); eq(L.clip_label(12, true), "12")
+  eq(L.balance_text(0.02), "Centred"); eq(L.balance_text(-0.4), "Left by 0.4 dB"); eq(L.balance_text(0.4), "Right by 0.4 dB")
+end)
+
+test("bar colours follow the target, red only from 0 dB", function()
+  local L = load_meter().Logic
+  local c, o = L.zone_edges(-18, true, -6);  eq(c, -17); eq(o, -15)
+  c, o = L.zone_edges(-18, false, -6);       eq(c, -6);  eq(o, nil)
+  c, o = L.zone_edges(-2, true, -6);         eq(c, -1);  eq(o, nil)
+  c, o = L.zone_edges(-0.5, true, -6);       eq(c, nil); eq(o, nil)
+end)
+
+test("the target snaps and stays inside the range", function()
+  local L = load_meter().Logic
+  eq(L.snap_target(-17.8, false, -60, 0), -18.0)
+  near(L.snap_target(-17.84, true, -60, 0), -17.8, 1e-9)
+  eq(L.snap_target(4, false, -60, 0), 0); eq(L.snap_target(-90, false, -60, 0), -60)
+end)
+
+test("readouts and labels shrink with the width", function()
+  local L = load_meter().Logic
+  local size, dec = L.readout_size(60, 44, 36, 28); eq(size, "large"); eq(dec, 1)
+  size, dec = L.readout_size(40, 44, 36, 28);       eq(size, "default"); eq(dec, 1)
+  size, dec = L.readout_size(30, 44, 36, 28);       eq(size, "small"); eq(dec, 1)
+  size, dec = L.readout_size(24, 44, 36, 28);       eq(size, "small"); eq(dec, 0)
+  eq(L.show_row_form(330, 250, 210), "label"); eq(L.show_row_form(230, 250, 210), "full")
+  eq(L.show_row_form(200, 250, 210), "short")
+  eq(L.layout_mode(600, 400), "stack"); eq(L.layout_mode(120, 400), "strip")
+  eq(L.point_available("in", true), false); eq(L.point_available("post", true), true)
 end)
 
 test("a point reads silence until its send comes from the metered track", function()
