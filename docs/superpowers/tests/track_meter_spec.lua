@@ -16,6 +16,7 @@ local function amp(db) return 10 ^ (db / 20) end
 --   shortcuts, held             ImGui_Shortcut(ctx, chord, flags) answers true when shortcuts[chord] is set, or
 --                               when held[chord] is set and flags has the repeat bit (a held key repeating).
 --                               Keys (ImGui_Key_*) answer distinct integers, mods (ImGui_Mod_*) high bits.
+--   chords                      every chord passed to ImGui_Shortcut, in call order
 --   click                       ImGui_Button answers true when its label, up to ## or ###, equals click
 --   deferred                    set by reaper.defer; frame() clears it before the loop runs
 --   pushed                      every PushStyleColor as { id, colour }
@@ -37,7 +38,7 @@ local function amp(db) return 10 ^ (db / 20) end
 local function load_meter(opts)
   local env = { ext = {}, calls = {}, now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
                 master = { name = "" }, levels = {}, tap_levels = {}, visible = false, docked = false,
-                shortcuts = {}, held = {}, click = nil, deferred = false, pushed = {}, texts = {},
+                shortcuts = {}, held = {}, chords = {}, click = nil, deferred = false, pushed = {}, texts = {},
                 tracks = {}, change_count = 1, project = { name = "project" }, atexit = {} }
   for k, v in pairs(opts or {}) do env[k] = v end
   local function record(name, ...) env.calls[#env.calls + 1] = { name, ... } end
@@ -137,6 +138,7 @@ local function load_meter(opts)
     end,
     ImGui_InputFlags_Repeat = function() return REPEAT end,
     ImGui_Shortcut = function(_, chord, flags)
+      env.chords[#env.chords + 1] = chord
       if env.shortcuts[chord] then return true end
       return env.held[chord] ~= nil and ((flags or 0) & REPEAT) ~= 0
     end,
@@ -319,10 +321,16 @@ test("a letter shortcut with a modifier held does nothing", function()
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.visible = true
-  -- Cmd+L, Ctrl+L and the like belong to REAPER or the system
-  env.shortcuts[reaper.ImGui_Mod_Ctrl() | reaper.ImGui_Key_L()] = true
   frame(M, env)
-  eq(M.State.is_locked, false, "lock")
+  -- Cmd+L, Ctrl+L and the like belong to REAPER or the system: only the Space chords carry a modifier
+  local space = reaper.ImGui_Key_Space()
+  local allowed = { [reaper.ImGui_Mod_Shift() | space] = true, [reaper.ImGui_Mod_Ctrl() | space] = true,
+                    [reaper.ImGui_Mod_Alt() | space] = true }
+  local mod_bits = reaper.ImGui_Mod_Ctrl() | reaper.ImGui_Mod_Shift() | reaper.ImGui_Mod_Alt() | reaper.ImGui_Mod_Super()
+  assert(#env.chords > 0, "no shortcut was asked for")
+  for _, chord in ipairs(env.chords) do
+    assert(chord & mod_bits == 0 or allowed[chord], "a shortcut with a modifier: " .. tostring(chord))
+  end
 end)
 
 test("holding L toggles the lock once", function()

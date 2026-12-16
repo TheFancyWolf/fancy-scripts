@@ -1739,6 +1739,7 @@ local function draw_main_window(now, _dt, info)
     reaper.ImGui_SetNextWindowSize(ctx, L.win_meter.w, L.win_meter.h, reaper.ImGui_Cond_FirstUseEver())
     reaper.ImGui_SetNextWindowSizeConstraints(ctx, L.win_meter_min.w, L.win_meter_min.h, math.huge, math.huge)
     local flags = reaper.ImGui_WindowFlags_NoCollapse() | reaper.ImGui_WindowFlags_NoNavInputs()
+        | reaper.ImGui_WindowFlags_NoTitleBar()   -- Theme.header is the title (and the close button when floating)
 
     local pushed_font = Theme.push_font(ctx, fonts.default)
     Theme.push(ctx)
