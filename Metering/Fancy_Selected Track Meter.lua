@@ -1,17 +1,17 @@
 -- @description Fancy Selected Track Meter
 -- @author Fancy Scripts
--- @version 10.1.0
+-- @version 11.0.0
 -- @changelog
---   + Top bar in the track's colour: name, padlock (Lock), clip count, options and close
---   + MAX and rolling readout boxes per pair; click MAX to reset it, the rolling box to restart it
---   + dB scale numbers across each pair instead of a scale at the left
---   + Target box on the target line: how far MAX and the rolling level are from the target (+ is under)
---   + Text size in the options menu: Normal, Large, Extra large
---   - The "TRACK METER" title and the "Show" label
+--   + The original look is back: track-colour header with the name pill and padlock, clip badge, menu button, stereo balance, PEAK and RMS pairs with the infinite and rolling boxes, scale numbers and the target marker
+--   + Your own meter colours, colour pickers, column gap, dim opacity, separate RMS range and target marker size, indent and opacity are back
+--   + IN / PRE / POST switch under the header (keys 1, 2 and 3): the meter shows one level at a time, Post-fader by default
+--   + Meter Text Size in Settings: Normal, Large or Extra large for the track name, the readout values and the target marker values
+--   + Kept from 10.x: real RMS, Input / Pre-fader / Post-fader through hidden metering tracks, Esc closes a floating window, Space plays and stops
+--   - The Show row, status line, options menu and side-by-side levels of 10.x
 -- @about
---   Real-time visual metering display for selected tracks.
---   Features peak hold and docking support.
---   Input and output levels are read through hidden, clearly named metering tracks ("Fancy Meter: ...") that stay in the project.
+--   Real-time visual metering display for the selected track, with customizable colors, peak hold and docking support.
+--   Shows one level at a time: Input (before the track's FX), Pre-fader (after the FX) or Post-fader.
+--   Levels are read through hidden, clearly named metering tracks ("Fancy Meter: ...") that stay in the project.
 --   Requirements: ReaImGui extension (install via ReaPack)
 -- @donation https://github.com/sponsors/TheFancyWolf
 -- @link Website https://github.com/TheFancyWolf/fancy-scripts
@@ -45,19 +45,31 @@ local Utils = require("utils")
 -------------------------------------------------------------------------------
 -- 3. VISUAL SETTINGS
 -------------------------------------------------------------------------------
--- The Meter Settings and Recent Clips windows' own look (the main window takes everything from the theme)
+-- The meter's own look, by the owner's decision (not the shared theme)
 local VisualSettings = {
-    -- Fixed colours of the two secondary windows
+    Window_Padding   = 15,
+
+    -- Meter Theming (Edit these HEX values to customize)
     Color_Background = 0x202020FF,
+    Color_MeterBG    = 0x1A1A1AFF,
+    Color_Safe       = 0x0088CCFF,
+    Color_Warn       = 0xE0B000FF,
     Color_Clip       = 0xDD0000FF,
+    Color_Text       = 0xAAAAAAFF,
     Color_TextDim    = 0x777777FF,
+    Color_GridLine   = 0x444444FF,
+    Color_TextShadow = 0x000000AA,
+    Color_TrackName  = 0xFFFFFFFF,
+    Color_DefaultTrk = 0x666666FF,
+    Color_TargetLine = 0x00FFCCFF,
+    Color_TargetDim  = 0x444444FF,
 
     -- Settings Controls Theming
     Color_SettingsFrame  = 0x333333FF,
     Color_SettingsHover  = 0x4A4A4AFF,
     Color_SettingsAccent = 0x0088CCFF,
 
-    -- Tab Navigation Theming
+    -- Tab Navigation Theming (also the IN / PRE / POST switch)
     Tab_Inactive         = 0x2A2A2AFF,
     Tab_Hovered          = 0x4A4A4AFF,
     Tab_Active           = 0x0088CCFF,
@@ -66,101 +78,52 @@ local VisualSettings = {
     Color_TitleBg        = 0x1A1A1AFF,
     Color_TitleActive    = 0x333333FF,
 
+    Color_DimFactor  = 0.85,
+    Dim_Opacity_Pct  = 0.75,
+
+    Meter_Spacing    = 2,
+    Meter_Kerning    = 2,
+    Header_Height    = 50,
+
+    -- Level switch under the header
+    Switch_Height    = 20,
+    Switch_Gap       = 8,
+    Switch_Dim       = 0.5,   -- opacity of a level the track does not have (master: IN, PRE)
+
     -- Typography Controls
     Global_Font_Family     = 'Verdana',
     Tooltip_Font_Size      = 16,
     Settings_Font_Size     = 16,
+    Target_Large_Font_Size = 16,
     Tooltip_Padding        = 12,
 }
 
 -------------------------------------------------------------------------------
 -- 4. FUNCTIONAL STATE & DEFAULTS
 -------------------------------------------------------------------------------
-local POINTS = { "in", "pre", "post" }   -- signal order
+local POINTS = { "in", "pre", "post" }   -- signal order; keys 1, 2, 3
 
 local POINT_INFO = {
-    ["in"]  = { label = "Input",      short = "In",   caption = "INPUT",
+    ["in"]  = { label = "Input",      switch = "IN",   tip = "Level before the track's FX. (1)",
                 send_mode = 1, track_name = "Fancy Meter: Input (metering only)" },
-    pre     = { label = "Pre-fader",  short = "Pre",  caption = "PRE-FADER",
+    pre     = { label = "Pre-fader",  switch = "PRE",  tip = "Level after the FX, before the fader. (2)",
                 send_mode = 3, track_name = "Fancy Meter: Pre-fader (metering only)" },
-    post    = { label = "Post-fader", short = "Post", caption = "POST-FADER",
+    post    = { label = "Post-fader", switch = "POST", tip = "Level after the fader and pan, as it leaves the track. (3)",
                 send_mode = 0, track_name = "Fancy Meter: Post-fader (metering only)" },
 }
 
+local TIP_MASTER_ONLY_POST = "The master track has only a post-fader level."
+local TIP_INSTRUMENT_INPUT = "Input meters audio only, MIDI is not shown."
+
 local DEFAULTS = {
-    show_in = false, show_pre = false, show_post = true,
-    tgt_peak_db = -10.0, tgt_rms_db = -18.0, warn_db = -6.0,
+    point     = "post",
     text_size = 1,
 }
 
--- Text size 1 Normal, 2 Large, 3 Extra large: the factor on the track name, the readout box values and the
--- target box values
+-- Text size 1 Normal, 2 Large, 3 Extra large: the factor on the track name, the readout values and the
+-- target marker values
 local TEXT_SCALE = { 1, 1.5, 2 }
-local TARGET_BOX_ALPHA = 0.75   -- the target box lets the bar behind it show through, as the old meter did
-
--- The main window's words (the design's copy deck)
-local UI = {
-    master_name      = "MASTER",
-    empty            = "Select a track to meter it.",
-    tip_point        = {
-        ["in"] = "Level before the track's FX. (1)",
-        pre    = "Level after the FX, before the fader. (2)",
-        post   = "Level after the fader and pan, as it leaves the track. (3)",
-    },
-    tip_lock_off     = "Keep metering this track when the selection changes. (L)",
-    tip_lock_on      = "Follow the selected track again. (L)",
-    tip_clips        = "Clips at %s since the last clear. Click for the list.",
-    tip_gear         = "Meter options",
-    tip_close        = "Close (Esc). The hidden Fancy Meter tracks stay in the project.",
-    menu_linear      = "Linear scale",
-    menu_curve       = "Mixer's Curve",
-    menu_peak_target = "Peak target",
-    menu_rms_target  = "RMS target",
-    menu_balance     = "Stereo balance",
-    menu_text_size   = "Text size",
-    text_sizes       = { "Normal", "Large", "Extra large" },   -- by State.text_size
-    menu_reset       = "Reset holds",
-    menu_clear       = "Clear clips and holds",
-    menu_settings    = "Settings…",
-    status_one_on       = "At least one level stays on.",
-    status_holds_reset  = "Holds reset.",
-    status_cleared      = "Clips and holds cleared.",
-    status_lock_removed = "Locked track was removed.",
-    status_lock_none    = "Select a track to lock it.",
-    status_master_only  = "Master track: only Post-fader is available.",
-    unnamed_track    = "Track %d",
-
-    -- Meter area
-    head             = { peak = "PEAK", rms = "RMS" },
-    head_short       = { peak = "PK", rms = "RMS" },
-    box_max          = "MAX",
-    box_roll         = "%g S",       -- the rolling window in seconds: "3 S"
-    scale_number     = "-%d-",       -- a dB tick across a pair: "-6-"
-    scale_number_bare = "%d",        -- the same where the pair is too narrow for the dashes: "6"
-    left             = "L",
-    right            = "R",
-    balance          = "STEREO BALANCE · %s",
-    balance_short    = "BALANCE · %s",
-    master_no_point  = {
-        ["in"] = "The master track has no input level.",
-        pre    = "The master track has no pre-fader level.",
-    },
-    tip_max          = "Highest level since the last reset. Click to reset.",
-    tip_roll         = "Highest level in the last %g seconds. Click to restart.",
-    tip_tgt          = "How far Max and the last %g seconds are from the target. + is under, - is over.",
-    tip_pair         = "Drag to set the target. %s-drag for fine steps, double-click to reset.",
-
-    -- Sizes of the meter face, from the theme's spacing scale
-    pair_gap         = Theme.layout.xs,          -- between the L and R bar of a pair
-    kind_gap         = Theme.layout.md,          -- between the PEAK and RMS pair
-    group_gap        = Theme.layout.lg,          -- between two groups
-    region_gap       = Theme.layout.md,          -- between two regions
-    min_meter_h      = Theme.layout.xxxl * 4,    -- the shortest bar the stacked layout allows
-}
-
--- The fine-adjust modifier as the user's keyboard names it (Cmd on macOS, reported as Mod_Ctrl)
-local os_name = reaper.GetOS() or ""
-local MOD_NAME = (os_name:match("OSX") or os_name:match("macOS")) and "Cmd" or "Ctrl"
+local TEXT_SIZE_NAMES = "Normal\0Large\0Extra large\0"
 
 -- One measuring record per point; levels in dB, silence -150
 local function new_point()
@@ -178,7 +141,7 @@ local function reset_point(p)
     for k, v in pairs(new_point()) do p[k] = v end
 end
 
--- Clears the holds of a point (play start, track change, R and C); the bars keep moving
+-- Clears the holds of a point (play start, track change); the bars keep moving
 local function clear_holds(p)
     p.max_peak, p.max_rms = -150, -150
     p.history = {}
@@ -186,9 +149,8 @@ local function clear_holds(p)
 end
 
 local State = {
-    show_in             = DEFAULTS.show_in,
-    show_pre            = DEFAULTS.show_pre,
-    show_post           = DEFAULTS.show_post,
+    point               = DEFAULTS.point,   -- the chosen level: "in", "pre" or "post"
+    active              = nil,              -- the level metered now (Post-fader on the master)
     show_settings       = false,
     show_balance_meter  = true,
 
@@ -200,27 +162,36 @@ local State = {
     last_active_track   = nil,
 
     -- Balance Drift Parameters
+    balance_meter_height   = 80,
     balance_db_scale       = 12.0,
     balance_window_sec     = 2.0,
     balance_window_sec_fast= 0.15,
     balance_val            = 0.0,
     balance_val_fast       = 0.0,
 
+    column_gap    = 12,
+    peak_warn_db  = -6.0,
+
     peak_db_min   = -60.0,
     peak_db_max   = 0.0,
+    rms_db_min    = -60.0,
+    rms_db_max    = 0.0,
 
+    meter_width   = 50,
     falloff_db_sec= 20.0,
     damping       = 0.15,
 
     points        = {},    -- [id] = a record from new_point(), one for every id in POINTS
-    was_shown     = {},    -- [id] = true while the point was on last frame (it is reset once when it turns off)
-    watched       = nil,   -- the point the clip log and balance follow (Logic.watched_point)
-    status        = { text = "", until_time = 0 },
 
     tgt_peak_active = false,
-    tgt_peak_db     = DEFAULTS.tgt_peak_db,
+    tgt_peak_db     = -10.0,
     tgt_rms_active  = false,
-    tgt_rms_db      = DEFAULTS.tgt_rms_db,
+    tgt_rms_db      = -18.0,
+
+    -- Target Marker Appearance
+    tgt_marker_size     = 1,    -- 0: Small, 1: Large (Defaulted to Large)
+    tgt_marker_indent   = 8.0,  -- px
+    tgt_marker_bg_alpha = 0.75, -- Glassy Opacity
 
     rolling_window_sec = 3.0,
 
@@ -240,16 +211,19 @@ local State = {
 for _, id in ipairs(POINTS) do State.points[id] = new_point() end
 
 local PersistStateKeys = {
-    "show_in", "show_pre", "show_post",
+    "point",
     "show_balance_meter", "meter_scale_mode",
-    "balance_db_scale", "balance_window_sec", "balance_window_sec_fast",
-    "peak_db_min", "peak_db_max",
+    "balance_meter_height", "balance_db_scale", "balance_window_sec", "balance_window_sec_fast",
+    "column_gap", "peak_db_min", "peak_db_max", "rms_db_min", "rms_db_max",
     "falloff_db_sec", "damping",
     "tgt_peak_active", "tgt_peak_db", "tgt_rms_active", "tgt_rms_db",
+    "tgt_marker_size", "tgt_marker_indent", "tgt_marker_bg_alpha",
     "rolling_window_sec", "text_size"
 }
 
 local PersistVisualKeys = {
+    "Color_Safe", "Color_Warn", "Color_Clip", "Color_TargetLine",
+    "Color_MeterBG", "Color_Background", "Dim_Opacity_Pct",
     "Tooltip_Font_Size", "Settings_Font_Size",
     "Tab_Inactive", "Tab_Hovered", "Tab_Active"
 }
@@ -299,22 +273,20 @@ end
 LoadSettings()
 persist_changes()   -- the baseline: a change on the very first frame is written
 
--- A saved state with every point off is read as the default
-if not (State.show_in or State.show_pre or State.show_post) then
-    State.show_in, State.show_pre, State.show_post = DEFAULTS.show_in, DEFAULTS.show_pre, DEFAULTS.show_post
-end
+-- A saved level that is not one of the three reads as the default
+if not POINT_INFO[State.point] then State.point = DEFAULTS.point end
 
 -- A saved text size that is not one of the three reads as the default
 if not TEXT_SCALE[State.text_size] then State.text_size = DEFAULTS.text_size end
 
--- The main window's fonts come from the theme
-local fonts = Theme.create_fonts(ctx)
-Theme.attach_fonts(ctx, fonts)
-
--- The Recent Clips and Meter Settings windows keep their own fonts, at the user's preferred sizes
+-- Attach the dynamic font objects using the user's preferred sizes
+local base_font = reaper.ImGui_CreateFont(VisualSettings.Global_Font_Family, 16)
+local bold_font = reaper.ImGui_CreateFont(VisualSettings.Global_Font_Family .. ' Bold', 13)
 local tooltip_font = reaper.ImGui_CreateFont(VisualSettings.Global_Font_Family, VisualSettings.Tooltip_Font_Size)
 local settings_font = reaper.ImGui_CreateFont(VisualSettings.Global_Font_Family, VisualSettings.Settings_Font_Size)
 
+reaper.ImGui_Attach(ctx, base_font)
+reaper.ImGui_Attach(ctx, bold_font)
 reaper.ImGui_Attach(ctx, tooltip_font)
 reaper.ImGui_Attach(ctx, settings_font)
 
@@ -362,194 +334,85 @@ local function GetDbForY(y, h, mode, min_db, max_db)
     end
 end
 
--- Plain functions on plain tables (filled in section 6b)
+local function NativeToImGuiColor(native_col, dim)
+    if native_col == 0 then return VisualSettings.Color_DefaultTrk end
+    local r_val, g_val, b_val = reaper.ColorFromNative(native_col)
+    r_val = math.floor(r_val * dim)
+    g_val = math.floor(g_val * dim)
+    b_val = math.floor(b_val * dim)
+    return (r_val * 16777216) + (g_val * 65536) + (b_val * 256) + 255
+end
+
+-- The colour with its alpha multiplied by factor (colours are 0xRRGGBBAA)
+local function WithAlpha(col, factor)
+    col = math.floor(col)
+    return (col & ~0xFF) | math.floor((col & 0xFF) * factor)
+end
+
+-------------------------------------------------------------------------------
+-- 6b. LEVEL CHOICE AND ROUTING (plain functions on plain tables)
+-------------------------------------------------------------------------------
 local Logic = {}
-
--- The main window's tooltips: the theme's, after ImGui's tooltip delay
-local function item_tooltip(text)
-    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_ForTooltip()) then Theme.tooltip(ctx, text) end
-end
-
-local function DrawTooltip(tip_ctx, text)
-    if not Theme.get_show_tooltips() then return end
-    if reaper.ImGui_IsItemHovered(tip_ctx) then
-        reaper.ImGui_PushStyleVar(tip_ctx, reaper.ImGui_StyleVar_WindowPadding(), VisualSettings.Tooltip_Padding, VisualSettings.Tooltip_Padding)
-        reaper.ImGui_PushFont(tip_ctx, tooltip_font, VisualSettings.Tooltip_Font_Size)
-        if reaper.ImGui_BeginTooltip(tip_ctx) then
-            reaper.ImGui_Text(tip_ctx, text)
-            reaper.ImGui_EndTooltip(tip_ctx)
-        end
-        reaper.ImGui_PopFont(tip_ctx)
-        reaper.ImGui_PopStyleVar(tip_ctx, 1)
-    end
-end
-
--------------------------------------------------------------------------------
--- 6b. SHOWN POINTS (plain functions on plain tables)
--------------------------------------------------------------------------------
-
--- The ids of the points that are on, in signal order
-function Logic.shown_points(state)
-    local shown = {}
-    for _, id in ipairs(POINTS) do
-        if state["show_"..id] then shown[#shown + 1] = id end
-    end
-    return shown
-end
-
--- The point the header, hold readouts and clip log follow: the last one shown
-function Logic.watched_point(shown)
-    return shown[#shown]
-end
-
--- Flips a point; the only point that is on stays on (returns false, no change)
-function Logic.toggle_point(state, id)
-    local key = "show_"..id
-    if state[key] and #Logic.shown_points(state) <= 1 then return false end
-    state[key] = not state[key]
-    return true
-end
-
--- The standing note under the meters, or nil. First match wins.
---   info = { is_master, shown = { id, ... }, has_instrument, armed_unmonitored }
-function Logic.standing_note(info)
-    local has_in, has_pre, has_post = false, false, false
-    for _, id in ipairs(info.shown or {}) do
-        if id == "in" then has_in = true elseif id == "pre" then has_pre = true elseif id == "post" then has_post = true end
-    end
-    if info.is_master and not has_post then return "Master track: turn on Post-fader to meter it." end
-    if info.is_master and (has_in or has_pre) then return UI.status_master_only end
-    if info.has_instrument and has_in then return "Instrument track: Input meters audio only, MIDI is not shown." end
-    if info.armed_unmonitored and has_in then return "Turn on record monitoring to meter live input." end
-    return nil
-end
-
--- What the status line says: a short message for its three seconds, then the standing note, else ""
-function Logic.status_text(state, info, now)
-    local status = state.status
-    if status and status.text ~= "" and now < status.until_time then return status.text end
-    return Logic.standing_note(info) or ""
-end
 
 -- Only Post-fader exists on the master track
 function Logic.point_available(id, is_master)
     return not is_master or id == "post"
 end
 
+-- The level that is metered: the chosen one, or Post-fader on the master (the choice itself is kept)
+function Logic.active_point(point, is_master)
+    if Logic.point_available(point, is_master) then return point end
+    return "post"
+end
+
+-- The levels the engine keeps a send for: the active one only
+function Logic.wanted_points(point, is_master)
+    return { Logic.active_point(point, is_master) }
+end
+
+-- Chooses a level (switch, keys 1 2 3, Settings). Returns true when the choice changed; a level the track
+-- does not have, an unknown one or the same one again change nothing.
+function Logic.set_point(state, id, is_master)
+    if not POINT_INFO[id] or not Logic.point_available(id, is_master) or state.point == id then return false end
+    state.point = id
+    return true
+end
+
 -- A level the REAPER way: "-inf" at or below -140, a plus sign above 0; a level that rounds to zero has no sign
-function Logic.fmt_db(v, decimals)
+function Logic.fmt_db(v)
     if not v or v <= -140 then return "-inf" end
-    local fmt = decimals == 0 and "%.0f" or "%.1f"
-    local text = string.format(fmt, v)
-    if tonumber(text) == 0 then return string.format(fmt, 0) end
+    local text = string.format("%.1f", v)
+    if tonumber(text) == 0 then return "0.0" end
     if v > 0 then return "+" .. text end
     return text
 end
 
 -- The target minus a hold, signed with one decimal: "+3.2" is 3.2 dB under the target (add 3.2), "-1.6" is
--- 1.6 dB over. A dash for silence or when there is no target.
+-- 1.6 dB over. "---" for silence or when there is no target.
 function Logic.to_target(hold_db, target_db, target_on)
-    if not target_on or not hold_db or hold_db <= -140 then return "–" end
+    if not target_on or not hold_db or hold_db <= -140 then return "---" end
     local d = tonumber(string.format("%.1f", target_db - hold_db))
     if d == 0 then return "0.0" end
     if d > 0 then return string.format("+%.1f", d) end
     return string.format("%.1f", d)
 end
 
--- Where the bar turns to caution and to over; an edge at or above 0 is nil (red takes over at 0)
+-- Where the bar turns to the warning and to the clip colour: 1 and 3 dB over the target while it is on,
+-- else the warning level and 0 dB
 function Logic.zone_edges(target_db, target_on, warn_db)
-    local caution_from, over_from
-    if target_on then caution_from, over_from = target_db + 1, target_db + 3 else caution_from = warn_db end
-    if caution_from and caution_from >= 0 then caution_from = nil end
-    if over_from and over_from >= 0 then over_from = nil end
-    return caution_from, over_from
+    if target_on then return target_db + 1.0, target_db + 3.0 end
+    return warn_db, 0.0
 end
 
--- The target in steps of 0.5 dB (0.1 when fine), kept inside the range
-function Logic.snap_target(db, fine, db_min, db_max)
-    local step = fine and 0.1 or 0.5
-    local snapped = math.floor(db / step + 0.5) * step
-    return math.max(db_min, math.min(db_max, snapped))
-end
-
--- The sizes a value steps down through until it fits its box: the size asked for (the base times the
--- text-size factor), the base, the default and the small size; each one smaller than the one before
-function Logic.size_steps(scaled, base, default, small)
-    local steps = {}
-    for _, size in ipairs({ scaled, base, default, small }) do
-        if #steps == 0 or size < steps[#steps] then steps[#steps + 1] = size end
-    end
-    return steps
-end
-
--- How a pair's two readout boxes are drawn. side_w / stack_w: the room for a value in a box when the two sit
--- side by side / one over the other (side_w nil: side by side is not offered, as in the strip). w1: the
--- width of "-88.8" at each size step, largest first; w0: the width of "-88" at the smallest step.
--- Returns "side" or "stack", the size step, and the decimals (0: whole dB). Side by side is kept as long as
--- anything fits there; when nothing fits anywhere: stacked, smallest, whole dB.
-function Logic.readout_form(side_w, stack_w, w1, w0)
-    local n = #w1
-    if side_w then
-        for i = 1, n do
-            if w1[i] <= side_w then return "side", i, 1 end
-        end
-        if w0 <= side_w then return "side", n, 0 end
-    end
-    for i = 1, n do
-        if w1[i] <= stack_w then return "stack", i, 1 end
-    end
-    return "stack", n, 0
-end
-
--- How the target box is drawn. half_w: the room for text in one half; avail_h: the height it may take;
--- steps: { w, h } of a value at each size step, largest first; label_w, label_h: the small label over a
--- value; pad_h: the box's own height around the text; max_h (optional): the size of the readout values
--- above, which a target value never exceeds.
--- Returns the size step and true (labels over the values), the smallest step and false (values only), or
--- nil (nothing fits: the line only).
-function Logic.target_box_form(half_w, avail_h, steps, label_w, label_h, pad_h, max_h)
-    local n = #steps
-    if label_w <= half_w then
-        for i = 1, n do
-            local s = steps[i]
-            if (i == n or not max_h or s.h <= max_h) and s.w <= half_w and s.h + label_h + pad_h <= avail_h then
-                return i, true
-            end
-        end
-    end
-    if steps[n].w <= half_w and steps[n].h + pad_h <= avail_h then return n, false end
-    return nil
-end
-
--- The scale numbers drawn across one pair, top down.
---   marks = { { db, y = its tick line, w = its width as "-12-", w_bare = its width as "12" (optional) }, ... }
---           from the highest dB down
---   a = { pair_w, text_h, top, bottom (of the bars), db_min, db_max, box_top, box_bottom (target box, or nil) }
--- A number sits centred on its line, moved inside the bars at their ends. Wider than the pair with its
--- dashes, it is drawn bare; wider than the pair even bare, it is skipped. It is also skipped outside the
--- range, when it touches the target box, or when it would overlap the number above.
--- Returns { { db, y = top of its text, bare = true when drawn without dashes }, ... }.
-function Logic.scale_numbers(marks, a)
-    local out = {}
-    local last_bottom = -math.huge
-    for _, m in ipairs(marks) do
-        local full = m.w <= a.pair_w
-        local bare = not full and m.w_bare ~= nil and m.w_bare <= a.pair_w
-        if m.db >= a.db_min and m.db <= a.db_max and (full or bare) and a.bottom - a.top >= a.text_h then
-            local y = math.floor(m.y - a.text_h / 2)
-            y = math.max(a.top, math.min(y, a.bottom - a.text_h))
-            local on_box = a.box_top ~= nil and y <= a.box_bottom and y + a.text_h >= a.box_top
-            if not on_box and y >= last_bottom then
-                out[#out + 1] = { db = m.db, y = y, bare = bare }
-                last_bottom = y + a.text_h
-            end
-        end
-    end
-    return out
+-- The text size a value is drawn at: the scaled size when its width there (scaled_w) fits the room,
+-- else the unscaled base size
+function Logic.fit_size(scaled, base, scaled_w, room)
+    if scaled_w <= room then return scaled end
+    return base
 end
 
 -- A click on a readout box of one column (kind "peak" or "rms") of one point: "max" resets that column's
--- Max hold only; "roll" restarts that column's rolling window only (from now on)
+-- infinite hold only; "roll" restarts that column's rolling window only (from now on)
 function Logic.reset_box(p, kind, box)
     if box == "max" then
         p["max_" .. kind] = -150
@@ -559,44 +422,10 @@ function Logic.reset_box(p, kind, box)
     end
 end
 
--- How the Show row is written: the full chips, or the short chips
-function Logic.show_row_form(avail_w, w_full)
-    if avail_w >= w_full then return "full" end
-    return "short"
-end
-
--- The meters stack, or fall back to a strip when the window is too short
-function Logic.layout_mode(avail_h, needed_h)
-    if avail_h < needed_h then return "strip" end
-    return "stack"
-end
-
--- The clip count is written as the number alone in a narrow window, and whenever the track name (name_w)
--- would not fit the room it has beside the long label (name_room): the label shortens before the name is cut
-function Logic.clip_short(narrow, name_w, name_room)
-    return narrow or name_w > name_room
-end
-
--- The width of the strip layout's left column: what the top bar wants (the full name and its controls), at
--- most a third of the window, never under the bar's least width
-function Logic.strip_col_w(want_w, min_w, avail_w)
-    return math.max(min_w, math.min(want_w, math.floor(avail_w / 3)))
-end
-
-function Logic.clip_label(n, short)
-    if short then return tostring(n) end
-    return n == 1 and "1 clip" or string.format("%d clips", n)
-end
-
-function Logic.balance_text(db)
-    if math.abs(db) <= 0.05 then return "Centred" end
-    return string.format("%s by %.1f dB", db < 0 and "Left" or "Right", math.abs(db))
-end
-
 -- What to change so the hidden tracks and sends match what is wanted.
 --   want = { track = handle|nil, is_master = bool, points = { id, ... } }
---   have = { [id] = { src = handle|nil } }, one entry per hidden track that exists, shown or not
--- Ops in order: unsend (a send that is not wanted any more), add_tap (a shown point with no hidden
+--   have = { [id] = { src = handle|nil } }, one entry per hidden track that exists, wanted or not
+-- Ops in order: unsend (a send that is not wanted any more), add_tap (a wanted point with no hidden
 -- track), send (a wanted send that is missing). The master and "no track" get no sends. No op ever
 -- removes a hidden track.
 function Logic.routing_ops(want, have)
@@ -638,12 +467,6 @@ function Logic.adopt(tagged)
         end
     end
     return owned, duplicates
-end
-
--- A short message in the status line for three seconds
-local function set_status(text, now)
-    State.status.text = text
-    State.status.until_time = now + 3
 end
 
 -------------------------------------------------------------------------------
@@ -786,7 +609,7 @@ local function scan_taps()
     for _, id in ipairs(POINTS) do
         local tr, tap = owned[id], Engine.taps[id]
         if not tr then
-            Engine.taps[id] = nil   -- made again below if its point is shown
+            Engine.taps[id] = nil   -- made again below if its point is the active one
         else
             if not (tap and tap.track == tr) then
                 remove_receives(tr)
@@ -881,11 +704,10 @@ function Engine.update(now)
             State.locked_track = found
         else
             Engine.set_lock(false)
-            set_status(UI.status_lock_removed, now)
         end
     end
 
-    -- 5. Sends move once the metered track has settled; point toggles apply at once
+    -- 5. Sends move once the metered track has settled; a level switch applies at once
     local track, master = Engine.metered_track()
     if track ~= eng.pending then eng.pending, eng.pending_since = track, now end
     if now - eng.pending_since >= RETARGET_DELAY then eng.target, eng.target_master = track, master end
@@ -894,7 +716,7 @@ function Engine.update(now)
     local have = {}
     for id, tap in pairs(Engine.taps) do have[id] = { src = tap.src } end
     local ops = Logic.routing_ops({ track = eng.target, is_master = eng.target_master,
-                                    points = Logic.shown_points(State) }, have)
+                                    points = Logic.wanted_points(State.point, eng.target_master) }, have)
     for _, o in ipairs(ops) do
         if o.op == "unsend" then
             remove_receives(Engine.taps[o.id].track)
@@ -920,7 +742,7 @@ reaper.atexit(Engine.shutdown)
 -------------------------------------------------------------------------------
 -- 6d. MEASURING (one record per point)
 -------------------------------------------------------------------------------
--- The track a shown point is read from, or nil (the point reads silence). A hidden track counts only
+-- The track the active point is read from, or nil (the point reads silence). A hidden track counts only
 -- while its send comes from the metered track and SETTLE has passed since the send moved, so the old
 -- track's level never reaches the new track's holds or clip log.
 -- The master feeds no send: Post-fader reads its own meter, Input and Pre-fader are not measured.
@@ -988,7 +810,7 @@ local function measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playin
     return cur_peak_l, cur_peak_r, max_incoming_rms
 end
 
--- Clears the clip log and count (track change, watched point change, C)
+-- Clears the clip log and count (track change, level change, C)
 local function clear_clips()
     State.clip_log       = {}
     State.clip_count     = 0
@@ -1005,7 +827,7 @@ local function clear_rolling()
     end
 end
 
--- Resets the infinite and rolling holds of every point (R, the menu)
+-- Resets the infinite and rolling holds of every point (R, C)
 local function reset_holds()
     for _, id in ipairs(POINTS) do
         State.points[id].max_peak, State.points[id].max_rms = -150, -150
@@ -1013,135 +835,10 @@ local function reset_holds()
     clear_rolling()
 end
 
+
 -------------------------------------------------------------------------------
--- 6e. MAIN WINDOW
+-- 6e. KEYS
 -------------------------------------------------------------------------------
--- Regions top to bottom: top bar, Show row, status line, meter area. Colours from the palette,
--- sizes from Theme.layout, fonts from Theme.create_fonts.
-
--- What the window shows of the metered track. Name, number, colour, instrument and arm state are read again
--- only when the metered track or the project change count changes.
-local track_cache = { track = nil, change_count = nil }
-
-local function track_info(track, track_is_master, shown, watched)
-    local c = track_cache
-    local change_count = reaper.GetProjectStateChangeCount(0)
-    if track ~= c.track or change_count ~= c.change_count then
-        c.track, c.change_count = track, change_count
-        c.name, c.number, c.color, c.has_instrument, c.armed_unmonitored = "", 0, nil, false, false
-        if track then
-            local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
-            c.name = name or ""
-            c.number = math.floor(reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") or 0)
-            local native = reaper.GetTrackColor(track) or 0
-            if native ~= 0 then c.color = Theme.bgr_to_rgba(native) end   -- 0: the track has no colour of its own
-            if not track_is_master then
-                c.has_instrument = (reaper.TrackFX_GetInstrument(track) or -1) >= 0
-                c.armed_unmonitored = reaper.GetMediaTrackInfo_Value(track, "I_RECARM") == 1
-                    and reaper.GetMediaTrackInfo_Value(track, "I_RECMON") == 0
-            end
-        end
-    end
-    return { track = track, is_master = track_is_master, name = c.name, number = c.number, color = c.color,
-             shown = shown, watched = watched, has_instrument = c.has_instrument,
-             armed_unmonitored = c.armed_unmonitored }
-end
-
-local function track_label(info)
-    if info.is_master then return UI.master_name end
-    local name = info.name ~= "" and info.name or UI.unnamed_track:format(info.number)
-    return string.format("%d · %s", info.number, name)
-end
-
--- The text cut to max_w with "…" (whole UTF-8 characters) in the font that is pushed (size: its size, for the
--- memo); the second value is true when it was cut. nil when not even one character and "…" fit.
-local fit_memo = {}
-local function fit_text(text, max_w, size)
-    if fit_memo.text == text and fit_memo.max_w == max_w and fit_memo.size == size then
-        return fit_memo.out, fit_memo.cut
-    end
-    local out, cut = text, false
-    if reaper.ImGui_CalcTextSize(ctx, text) > max_w then
-        cut, out = true, nil
-        local utf = utf8.len(text) ~= nil
-        local n = utf and utf8.len(text) or #text
-        for k = n - 1, 1, -1 do
-            local head = utf and text:sub(1, utf8.offset(text, k + 1) - 1) or text:sub(1, k)
-            if reaper.ImGui_CalcTextSize(ctx, head .. "…") <= max_w then out = head .. "…"; break end
-        end
-    end
-    fit_memo.text, fit_memo.max_w, fit_memo.size, fit_memo.out, fit_memo.cut = text, max_w, size, out, cut
-    return out, cut
-end
-
--- Width of a button with this label at the theme's frame padding
-local function button_w(label)
-    return reaper.ImGui_CalcTextSize(ctx, label) + Theme.layout.md * 2
-end
-
--- Shows or hides a point (Show row, keys 1 2 3); the last lit point stays on
-local function toggle_shown(id, info, now)
-    if not Logic.point_available(id, info.is_master) then
-        set_status(UI.status_master_only, now)
-        return
-    end
-    if not Logic.toggle_point(State, id) then set_status(UI.status_one_on, now) end
-end
-
-local function toggle_lock(info, now)
-    if not State.is_locked and info.track == nil then
-        set_status(UI.status_lock_none, now)
-        return
-    end
-    Engine.set_lock(not State.is_locked, info.track)
-end
-
-local function clear_clips_and_holds(now)
-    reset_holds()
-    clear_clips()
-    set_status(UI.status_cleared, now)
-end
-
-local function open_options_menu()
-    reaper.ImGui_OpenPopup(ctx, "options")
-end
-
--- The options menu, shared by the gear and a right-click on the meter area
-local function draw_options_menu(now)
-    if not reaper.ImGui_BeginPopup(ctx, "options") then return end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then reaper.ImGui_CloseCurrentPopup(ctx) end
-    if reaper.ImGui_MenuItem(ctx, UI.menu_linear, nil, State.meter_scale_mode == 1) then
-        State.meter_scale_mode = 1
-    end
-    if reaper.ImGui_MenuItem(ctx, UI.menu_curve, "M", State.meter_scale_mode == 2) then
-        State.meter_scale_mode = 2
-    end
-    reaper.ImGui_Separator(ctx)
-    if reaper.ImGui_MenuItem(ctx, UI.menu_peak_target, Logic.fmt_db(State.tgt_peak_db) .. " dB", State.tgt_peak_active) then
-        State.tgt_peak_active = not State.tgt_peak_active
-    end
-    if reaper.ImGui_MenuItem(ctx, UI.menu_rms_target, Logic.fmt_db(State.tgt_rms_db) .. " dB", State.tgt_rms_active) then
-        State.tgt_rms_active = not State.tgt_rms_active
-    end
-    if reaper.ImGui_MenuItem(ctx, UI.menu_balance, "B", State.show_balance_meter) then
-        State.show_balance_meter = not State.show_balance_meter
-    end
-    reaper.ImGui_TextColored(ctx, Theme.get_palette().text_dim, UI.menu_text_size)
-    for i, label in ipairs(UI.text_sizes) do
-        if reaper.ImGui_MenuItem(ctx, label, nil, State.text_size == i) then State.text_size = i end
-    end
-    reaper.ImGui_Separator(ctx)
-    if reaper.ImGui_MenuItem(ctx, UI.menu_reset, "R") then
-        reset_holds()
-        set_status(UI.status_holds_reset, now)
-    end
-    if reaper.ImGui_MenuItem(ctx, UI.menu_clear, "C") then clear_clips_and_holds(now) end
-    reaper.ImGui_Separator(ctx)
-    Theme.settings_widget(ctx)
-    if reaper.ImGui_MenuItem(ctx, UI.menu_settings) then State.show_settings = true end
-    reaper.ImGui_EndPopup(ctx)
-end
-
 -- Space forwarding (HC6). While the window is focused it has the keyboard, so Space (and its Shift,
 -- Ctrl/Cmd and Alt chords) is forwarded to the command the user bound to it in REAPER's Main section.
 -- The bindings are read once, at startup, from reaper-kb.ini (`KEY <mods> 32 <command> <section>`;
@@ -1197,837 +894,791 @@ local function forward_space()
     end
 end
 
--- Plain keys, no modifier, no repeat (EP6): 1 2 3 L B M R C
-local function handle_keys(info, now)
+-- Locks the meter to the track, or lets go (L, the padlock)
+local function toggle_lock(track)
+    if State.is_locked then
+        Engine.set_lock(false)
+    elseif track then
+        Engine.set_lock(true, track)
+    end
+end
+
+-- Clears every hold and the clip log (C)
+local function clear_clips_and_holds()
+    reset_holds()
+    clear_clips()
+end
+
+-- Plain keys, no modifier, no repeat: 1 2 3 L B M R C
+local function handle_keys(track, track_is_master)
     local point_keys = { reaper.ImGui_Key_1(), reaper.ImGui_Key_2(), reaper.ImGui_Key_3() }
     for i, id in ipairs(POINTS) do
-        if reaper.ImGui_Shortcut(ctx, point_keys[i]) then toggle_shown(id, info, now) end
+        if reaper.ImGui_Shortcut(ctx, point_keys[i]) then Logic.set_point(State, id, track_is_master) end
     end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_L()) then toggle_lock(info, now) end
+    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_L()) then toggle_lock(track) end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_B()) then State.show_balance_meter = not State.show_balance_meter end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_M()) then
         State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
     end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_R()) then
-        reset_holds()
-        set_status(UI.status_holds_reset, now)
-    end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_C()) then clear_clips_and_holds(now) end
-end
-
--- The width of the Show row with its full chips
-local function show_row_full_w()
-    local full = 0
-    for i, id in ipairs(POINTS) do
-        full = full + button_w(POINT_INFO[id].label) + (i > 1 and Theme.layout.sm or 0)
-    end
-    return full
-end
-
--- How the Show row is written in avail_w: "full" or "short"
-local function show_row_form(avail_w)
-    return Logic.show_row_form(avail_w, show_row_full_w())
-end
-
--- The height a line of text takes at a font and size (taller than the size itself: it includes the room
--- above and below the letters), so text can be centred and padded by what is really drawn
-local line_h_memo = {}
-local function line_h(font, size)
-    local key = tostring(font) .. ":" .. size
-    local h = line_h_memo[key]
-    if not h then
-        local pushed = Theme.push_font(ctx, font, size)
-        local _, th = reaper.ImGui_CalcTextSize(ctx, "0")
-        Theme.pop_font(ctx, pushed)
-        h = math.ceil(th or size)
-        line_h_memo[key] = h
-    end
-    return h
-end
-
--- The track name's size: the header size times the text-size factor
-local function name_size()
-    return math.floor(Theme.font_sizes.header * TEXT_SCALE[State.text_size] + 0.5)
-end
-
--- The side of the Lock plate and of the gear and close plates
-local function plate_size()
-    local target = Theme.layout.icon_target
-    return target.size + target.pad * 2
-end
-
--- The height of the name pill: the name, or the Lock plate, with room around it
-local function pill_height()
-    local L = Theme.layout
-    return math.max(line_h(fonts.large_bold, name_size()) + L.sm * 2, plate_size() + L.xs * 2)
-end
-
--- The least width the top bar needs when it is not full-bleed: the Lock plate in its pill, the clip count as a
--- number, the gear and (floating) the close button
-local function top_bar_min_w(docked)
-    local L = Theme.layout
-    local plates = plate_size() + (docked and 0 or L.sm + plate_size())
-    return L.sm * 2 + pill_height() + L.sm + button_w(Logic.clip_label(State.clip_count, true)) + L.sm + plates
-end
-
--- The width of the track's "<number> · <name>" at the name size (0 with no track); measured when it changes
-local name_memo = {}
-local function name_width(info)
-    if not info.track then return 0 end
-    local text, size = track_label(info), name_size()
-    if name_memo.text ~= text or name_memo.size ~= size then
-        local pushed = Theme.push_font(ctx, fonts.large_bold, size)
-        name_memo.text, name_memo.size, name_memo.w = text, size, (reaper.ImGui_CalcTextSize(ctx, text))
-        Theme.pop_font(ctx, pushed)
-    end
-    return name_memo.w
-end
-
--- What the top bar's row holds beside the name itself: the pill's ends and the Lock plate in it, then the
--- clip count with this label, the gear and (floating) the close button
-local function top_bar_chrome_w(clip_label, docked)
-    local L = Theme.layout
-    local plate = plate_size()
-    local inset = math.floor((pill_height() - plate) / 2)
-    local plates = plate + (docked and 0 or L.sm + plate)
-    return L.lg + L.sm + plate + inset + L.sm + button_w(clip_label) + L.sm + plates
-end
-
--- The width at which the strip layout's left column shows the whole name with the long clip count
-local function top_bar_want_w(info, docked)
-    return Theme.layout.sm * 2 + name_width(info) + top_bar_chrome_w(Logic.clip_label(State.clip_count, false), docked)
-end
-
--- A padlock in an icon box of half size hs: closed, or open (the shackle lifted, its right leg out of the body)
-local function draw_padlock(dl, cx, cy, hs, col, is_open)
-    local thickness = math.max(1.5, hs * 0.22)
-    local body_hw = hs * 0.7
-    local body_top, body_bottom = cy - hs * 0.05, cy + hs * 0.8
-    local radius = hs * 0.42
-    local lift = is_open and hs * 0.3 or 0
-    local arc_y = body_top - hs * 0.3 - lift
-    reaper.ImGui_DrawList_PathClear(dl)
-    reaper.ImGui_DrawList_PathLineTo(dl, cx - radius, body_top)
-    reaper.ImGui_DrawList_PathArcTo(dl, cx, arc_y, radius, math.pi, math.pi * 2)
-    reaper.ImGui_DrawList_PathLineTo(dl, cx + radius, body_top - lift)
-    reaper.ImGui_DrawList_PathStroke(dl, col, 0, thickness)
-    reaper.ImGui_DrawList_AddRectFilled(dl, cx - body_hw, body_top, cx + body_hw, body_bottom, col, Theme.layout.rounding)
-end
-
--- The top bar: a strip in the track's colour (the card colour with no track or no track colour) with the name
--- pill, the Lock padlock inside the pill's right end, the clip count, the options gear and, when the window is
--- floating, the close button. Only the pill, the plates and the clip button are drawn on the track colour.
--- The name truncates; Lock, the clip count and the gear never do. Empty parts of the bar hold no item, so
--- they drag a floating window.
--- bleed: the strip runs to the window's top and side edges (stacked layout); otherwise it is w wide, rounded
--- (the strip layout's left column). narrow: the clip count is the number alone; it also shortens whenever
--- the name would otherwise be cut. Returns false when the close button was clicked.
-local function draw_top_bar(info, narrow, w, bleed, docked, now)
-    local P, L = Theme.get_palette(), Theme.layout
-    local dl = reaper.ImGui_GetWindowDrawList(ctx)
-    local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-    local pill_h, plate = pill_height(), plate_size()
-    local fill = info.color or P.card
-    local open = true
-
-    -- The strip, and the row (rx, ry, rw) the pill and the plates sit in
-    local rx, ry, rw = x, y, w
-    local bar_h
-    if bleed then
-        local win_x, win_y = reaper.ImGui_GetWindowPos(ctx)
-        local win_w, win_h = reaper.ImGui_GetWindowSize(ctx)
-        local pad_x, pad_y = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding())
-        local border = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowBorderSize()) or 0
-        local win_round = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_WindowRounding()) or 0
-        pad_x, pad_y = pad_x or L.md, pad_y or L.md
-        local top = win_y + border
-        local x1 = win_x + border
-        local x2 = math.min(win_x + win_w - border, x + w + pad_x)   -- a scrollbar stays uncovered
-        local y1 = math.max(top, y - pad_y)
-        local y2 = y + pill_h + math.max(0, y - y1)                  -- as much colour under the row as over it
-        bar_h = y2 - y
-        reaper.ImGui_DrawList_PushClipRect(dl, win_x, win_y, win_x + win_w, win_y + win_h, false)
-        if win_round > 0 and y1 <= top then
-            reaper.ImGui_DrawList_AddRectFilled(dl, x1, y1, x2, y2, fill, L.rounding, reaper.ImGui_DrawFlags_RoundCornersTop())
-        else
-            reaper.ImGui_DrawList_AddRectFilled(dl, x1, y1, x2, y2, fill)
-        end
-        reaper.ImGui_DrawList_PopClipRect(dl)
-    else
-        bar_h = pill_h + L.sm * 2
-        reaper.ImGui_DrawList_AddRectFilled(dl, x, y, x + w, y + bar_h, fill, L.rounding)
-        rx, ry, rw = x + L.sm, y + L.sm, w - L.sm * 2
-    end
-    reaper.ImGui_Dummy(ctx, w, bar_h)
-    local after_x, after_y = reaper.ImGui_GetCursorScreenPos(ctx)
-
-    -- From the right: close (floating only), gear, clip count. Each icon sits on a well plate.
-    local right = rx + rw
-    local function plate_btn(id, icon, tip)
-        right = right - plate
-        local py = ry + math.floor((pill_h - plate) / 2)
-        reaper.ImGui_DrawList_AddRectFilled(dl, right, py, right + plate, py + plate, P.well, L.rounding)
-        reaper.ImGui_SetCursorScreenPos(ctx, right, py)
-        local clicked = Theme.icon_btn(ctx, id, icon, { preset = L.icon_target, tooltip = tip })
-        right = right - L.sm
-        return clicked
-    end
-    if not docked and plate_btn("close", Theme.icons.close, UI.tip_close) then open = false end
-    if plate_btn("options", Theme.icons.gear, UI.tip_gear) then open_options_menu() end
-
-    local n = State.clip_count
-    local long_label = Logic.clip_label(n, false)
-    local short = Logic.clip_short(narrow, name_width(info), rw - top_bar_chrome_w(long_label, docked))
-    local clip_label = Logic.clip_label(n, short)
-    local frame_h = reaper.ImGui_GetFrameHeight(ctx)
-    right = right - button_w(clip_label)
-    reaper.ImGui_SetCursorScreenPos(ctx, right, ry + math.floor((pill_h - frame_h) / 2))
-    if Theme.toggle_button(ctx, "clips", clip_label, n > 0,
-                           { active_bg = P.red, tooltip = UI.tip_clips:format(POINT_INFO[info.watched or "post"].label) }) then
-        State.show_clip_log = not State.show_clip_log
-    end
-    right = right - L.sm
-
-    -- The pill takes what is left; never narrower than its own height (the Lock plate's room)
-    local pill_x2 = math.max(right, rx + pill_h)
-    reaper.ImGui_DrawList_AddRectFilled(dl, rx, ry, pill_x2, ry + pill_h, P.well, pill_h / 2)
-    if info.track then
-        local inset = math.floor((pill_h - plate) / 2)
-        local lock_x, lock_y = pill_x2 - inset - plate, ry + inset
-        reaper.ImGui_SetCursorScreenPos(ctx, lock_x, lock_y)
-        if Theme.toggle_button(ctx, "lock", "", State.is_locked,
-                               { w = plate, h = plate, rounding = plate / 2,
-                                 tooltip = State.is_locked and UI.tip_lock_on or UI.tip_lock_off }) then
-            toggle_lock(info, now)
-        end
-        draw_padlock(dl, lock_x + plate / 2, lock_y + plate / 2, L.icon_target.size / 2,
-                     State.is_locked and Theme.label_on(P.btn_on) or P.text, not State.is_locked)
-
-        local full = track_label(info)
-        local size = name_size()
-        local name_x = rx + L.lg
-        local pushed = Theme.push_font(ctx, fonts.large_bold, size)
-        local text, cut = fit_text(full, lock_x - L.sm - name_x, size)
-        if text then   -- skipped when not even one letter fits: Lock, the clip count and the gear keep their place
-            reaper.ImGui_SetCursorScreenPos(ctx, name_x, ry + math.floor((pill_h - line_h(fonts.large_bold, size)) / 2))
-            reaper.ImGui_Text(ctx, text)
-        end
-        Theme.pop_font(ctx, pushed)
-        if text and cut then item_tooltip(full) end
-    end
-
-    reaper.ImGui_SetCursorScreenPos(ctx, after_x, after_y)
-    return open
-end
-
--- Input / Pre-fader / Post-fader; a point the track does not have is disabled (the reason is in the status line)
-local function draw_show_row(info, form, now)
-    local L = Theme.layout
-    for i, id in ipairs(POINTS) do
-        if i > 1 then reaper.ImGui_SameLine(ctx, 0, L.sm) end
-        local label = form == "short" and POINT_INFO[id].short or POINT_INFO[id].label
-        reaper.ImGui_BeginDisabled(ctx, not Logic.point_available(id, info.is_master))
-        if Theme.toggle_button(ctx, "show_" .. id, label, State["show_" .. id], { tooltip = UI.tip_point[id] }) then
-            toggle_shown(id, info, now)
-        end
-        reaper.ImGui_EndDisabled(ctx)
-    end
-end
-
--- One line, always: a short message, a standing note, or nothing (the height stays). In the strip layout
--- it wraps at the left column's width (wrap_w).
-local function draw_status_line(info, now, wrap_w)
-    local pushed = Theme.push_font(ctx, fonts.small)
-    if wrap_w then reaper.ImGui_PushTextWrapPos(ctx, reaper.ImGui_GetCursorPosX(ctx) + wrap_w) end
-    reaper.ImGui_TextColored(ctx, Theme.get_palette().text_dim, Logic.status_text(State, info, now))
-    if wrap_w then reaper.ImGui_PopTextWrapPos(ctx) end
-    Theme.pop_font(ctx, pushed)
-end
-
--- Space between two regions: ItemSpacing above and below the dummy make it Theme.layout.md in all
-local function region_gap()
-    local L = Theme.layout
-    reaper.ImGui_Dummy(ctx, 0, math.max(0, L.md - L.sm * 2))
-end
-
--- A dim line centred in what is left of the window (wrapped when it does not fit)
-local function centred_note(text)
-    local avail_w, avail_h = reaper.ImGui_GetContentRegionAvail(ctx)
-    local text_w, text_h = reaper.ImGui_CalcTextSize(ctx, text)
-    if avail_h > text_h then
-        reaper.ImGui_SetCursorPosY(ctx, reaper.ImGui_GetCursorPosY(ctx) + math.floor((avail_h - text_h) / 2))
-    end
-    local dim = Theme.get_palette().text_dim
-    if text_w <= avail_w then
-        Theme.hcenter(ctx, text_w)
-        reaper.ImGui_TextColored(ctx, dim, text)
-    else
-        reaper.ImGui_PushTextWrapPos(ctx, 0)
-        reaper.ImGui_TextColored(ctx, dim, text)
-        reaper.ImGui_PopTextWrapPos(ctx)
-    end
+    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_R()) then reset_holds() end
+    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_C()) then clear_clips_and_holds() end
 end
 
 -------------------------------------------------------------------------------
--- 6f. METER AREA (one group per shown point: caption, then a PEAK and an RMS pair, each with its head, its
---     MAX and rolling readout boxes, its bars with the scale numbers across them, and the target box)
+-- 6f. DRAWING HELPERS
 -------------------------------------------------------------------------------
-local KINDS        = { "peak", "rms" }
-local STACK_TICKS  = { 0, -6, -12, -18, -24, -36, -48, -60 }
-local STRIP_TICKS  = { 0, -12, -24, -48 }
-local READOUT_PROBE       = "-88.8"   -- the widest readout with one decimal
-local READOUT_PROBE_WHOLE = "-88"     -- and in whole dB
-local TARGET_PROBE        = "+88.8"   -- the widest distance in the target box
+local function DrawTooltip(tip_ctx, text)
+    if not Theme.get_show_tooltips() then return end
+    if reaper.ImGui_IsItemHovered(tip_ctx) then
+        reaper.ImGui_PushStyleVar(tip_ctx, reaper.ImGui_StyleVar_WindowPadding(), VisualSettings.Tooltip_Padding, VisualSettings.Tooltip_Padding)
+        reaper.ImGui_PushFont(tip_ctx, tooltip_font, VisualSettings.Tooltip_Font_Size)
+        if reaper.ImGui_BeginTooltip(tip_ctx) then
+            reaper.ImGui_Text(tip_ctx, text)
+            reaper.ImGui_EndTooltip(tip_ctx)
+        end
+        reaper.ImGui_PopFont(tip_ctx)
+        reaper.ImGui_PopStyleVar(tip_ctx, 1)
+    end
+end
 
-local function text_w(font, text, size)
-    local pushed = Theme.push_font(ctx, font, size)
+local function DrawThickText(draw_list, font, size, x, y, color, text, shadow_color, kerning)
+    kerning = kerning or 0
+    if kerning <= 0 then
+        if shadow_color then
+            reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, x + 1, y + 1, shadow_color, text)
+            reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, x + 2, y + 1, shadow_color, text)
+        end
+        reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, x, y, color, text)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, x + 1, y, color, text)
+    else
+        local cx = x
+        reaper.ImGui_PushFont(ctx, font, size)
+        for i = 1, #text do
+            local char = text:sub(i, i)
+            if shadow_color then
+                reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, cx + 1, y + 1, shadow_color, char)
+                reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, cx + 2, y + 1, shadow_color, char)
+            end
+            reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, cx, y, color, char)
+            reaper.ImGui_DrawList_AddTextEx(draw_list, font, size, cx + 1, y, color, char)
+
+            local cw = reaper.ImGui_CalcTextSize(ctx, char)
+            cx = cx + cw + kerning
+        end
+        reaper.ImGui_PopFont(ctx)
+    end
+end
+
+-- Text sizes that follow the Meter Text Size setting
+local NAME_BASE_SIZE    = 16   -- the track name in the header
+local READOUT_BASE_SIZE = 14   -- the values in the infinite and rolling boxes
+
+local function scaled_size(base)
+    return math.floor(base * TEXT_SCALE[State.text_size] + 0.5)
+end
+
+-- The infinite and rolling boxes grow with the readout value size
+local function readout_box_h()
+    return 36 + scaled_size(READOUT_BASE_SIZE) - READOUT_BASE_SIZE
+end
+
+local function text_width(font, size, text)
+    reaper.ImGui_PushFont(ctx, font, size)
     local w = reaper.ImGui_CalcTextSize(ctx, text)
-    Theme.pop_font(ctx, pushed)
+    reaper.ImGui_PopFont(ctx)
     return w
 end
 
--- Small dim label text (captions, pair heads, L / R)
-local function label_text(dl, x, y, text)
-    reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, Theme.font_sizes.small, x, y, Theme.get_palette().text_dim, text)
-end
-
-local function label_centred(dl, x, w, y, text)
-    label_text(dl, x + math.floor((w - text_w(fonts.small, text)) / 2), y, text)
-end
-
--- The bold font a value of this size is drawn in
-local function value_font(size)
-    return size > Theme.font_sizes.default and fonts.large_bold or fonts.default_bold
-end
-
--- The sizes a value steps down through (Logic.size_steps from base and the text size) and the width of its
--- probe at each. Fonts never change, so each is measured once per text size.
-local step_memo = {}
-local function value_steps(base, probe)
-    local key = probe .. State.text_size
-    local m = step_memo[key]
-    if not m then
-        local F = Theme.font_sizes
-        local scaled = math.floor(base * TEXT_SCALE[State.text_size] + 0.5)
-        m = { sizes = Logic.size_steps(scaled, base, F.default, F.small), widths = {} }
-        for i, size in ipairs(m.sizes) do m.widths[i] = text_w(value_font(size), probe, size) end
-        step_memo[key] = m
+-- Whether the metered track has an instrument; read again only when the track or the project changes
+local instrument_cache = { track = nil, change_count = nil, value = false }
+local function has_instrument(track, track_is_master)
+    if not track or track_is_master then return false end
+    local c = instrument_cache
+    local change_count = reaper.GetProjectStateChangeCount(0)
+    if track ~= c.track or change_count ~= c.change_count then
+        c.track, c.change_count = track, change_count
+        c.value = (reaper.TrackFX_GetInstrument(track) or -1) >= 0
     end
-    return m
+    return c.value
 end
 
--- Widths that never change, measured once: the whole-dB readout at the small size, and each scale number
-local whole_w = nil
-local function whole_width()
-    if not whole_w then
-        whole_w = text_w(value_font(Theme.font_sizes.small), READOUT_PROBE_WHOLE, Theme.font_sizes.small)
-    end
-    return whole_w
-end
+local function DrawBalanceMeter(draw_list, width, x_pos, y_pos, balance_val, balance_val_fast, current_height)
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, x_pos, y_pos, x_pos + width, y_pos + current_height + 10, VisualSettings.Color_MeterBG, 6.0)
 
-local number_w = {}
-local function number_text(db, bare)
-    return (bare and UI.scale_number_bare or UI.scale_number):format(math.abs(db))
-end
-local function number_width(db, bare)
-    local text = number_text(db, bare)
-    if not number_w[text] then number_w[text] = text_w(fonts.default_bold, text) end
-    return number_w[text]
-end
+    local center_x = x_pos + (width / 2)
+    local center_y = y_pos + (current_height / 2 + 2)
 
-local function db_y(db, top, h)
-    return top + GetYForDb(db, h, State.meter_scale_mode, State.peak_db_min, State.peak_db_max)
-end
+    local track_w = width - 60
+    local track_x1 = center_x - (track_w / 2)
+    local track_x2 = center_x + (track_w / 2)
 
-local function ctrl_held()
-    return (reaper.ImGui_GetKeyMods(ctx) & reaper.ImGui_Mod_Ctrl()) ~= 0
-end
+    reaper.ImGui_DrawList_AddLine(draw_list, track_x1, center_y, track_x2, center_y, VisualSettings.Color_GridLine, 2.0)
+    reaper.ImGui_DrawList_AddLine(draw_list, center_x, center_y - 8, center_x, center_y + 8, VisualSettings.Color_TextDim, 2.0)
 
--- Where everything of the meter area goes. mode "stack": balance, captions, heads, readout boxes and bars
--- one under the other; "strip": groups side by side, the readout boxes beside the bars. needed_h is the
--- height the stacked layout needs at the shortest bar.
-local function meter_layout(x, y, w, h, info, mode, narrow)
-    local L, F = Theme.layout, Theme.font_sizes
-    local small = F.small
-    local shown = info.shown
-    local n = math.max(1, #shown)
-    local S = { mode = mode, x = x, y = y, w = w, h = h, small = small, narrow = narrow,
-                roll_label = UI.box_roll:format(State.rolling_window_sec),
-                captions = #shown > 1,   -- one group needs no caption
-                ticks = mode == "stack" and STACK_TICKS or STRIP_TICKS }
+    local max_db = State.balance_db_scale or 12.0
+    local half_db = max_db / 2.0
+    local ticks = {-max_db, -half_db, half_db, max_db}
 
-    local group_w = math.floor((w - (n - 1) * UI.group_gap) / n)
-    S.groups = {}
-    for i = 1, n do
-        S.groups[i] = { x = x + (i - 1) * (group_w + UI.group_gap), w = group_w }
+    for _, db in ipairs(ticks) do
+        local px = center_x + (db / max_db) * (track_w / 2)
+        reaper.ImGui_DrawList_AddLine(draw_list, px, center_y - 4, px, center_y + 4, VisualSettings.Color_GridLine, 1.5)
+
+        local txt
+        if math.floor(db) == db then txt = tostring(math.abs(db))
+        else txt = string.format("%.1f", math.abs(db)) end
+
+        reaper.ImGui_PushFont(ctx, bold_font, 11)
+        local tw = reaper.ImGui_CalcTextSize(ctx, txt)
+        reaper.ImGui_PopFont(ctx)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, bold_font, 11, px - (tw/2), center_y + 10, VisualSettings.Color_TextDim, txt)
     end
 
-    -- Readout boxes: side by side over the pair, or one over the other when two do not fit (and in the strip,
-    -- where they stand in a column beside the bars)
-    local side_w = nil
-    if mode == "stack" then
-        S.pair_w = math.floor((group_w - UI.kind_gap) / 2)
-        S.col_w = S.pair_w
-        side_w = math.floor((S.pair_w - UI.pair_gap) / 2) - L.sm * 2
-    else
-        S.pair_w = L.lg * 2 + UI.pair_gap
-        S.bars_w = S.pair_w * 2 + UI.kind_gap
-        S.col_w = math.floor((group_w - S.bars_w - L.md - L.sm) / 2)
-    end
-    local steps = value_steps(F.large, READOUT_PROBE)
-    local form, step, dec = Logic.readout_form(side_w, S.col_w - L.sm * 2, steps.widths, whole_width())
-    S.side, S.fsize, S.dec = form == "side", steps.sizes[step], dec
-    S.font = value_font(S.fsize)
-    S.box_w = S.side and math.floor((S.pair_w - UI.pair_gap) / 2) or S.col_w
-    local box_label_w = math.max(text_w(fonts.small, UI.box_max), text_w(fonts.small, S.roll_label))
-    S.small_h = line_h(fonts.small, small)
-    S.val_h = line_h(S.font, S.fsize)
-    S.box_labels = box_label_w + L.xs * 2 <= S.box_w   -- a box too narrow for its label shows the value alone
-    S.box_h = L.sm * 2 + (S.box_labels and S.small_h or 0) + S.val_h   -- L.sm clear of the text on every side
-    local boxes_h = S.side and S.box_h or (S.box_h * 2 + UI.pair_gap)
-    S.head = S.col_w < text_w(fonts.small, UI.head.peak) and UI.head_short or UI.head
+    local title_tw = reaper.ImGui_CalcTextSize(ctx, "STEREO BALANCE DRIFT")
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, center_x - (title_tw/2), y_pos + 10, VisualSettings.Color_Text, "STEREO BALANCE DRIFT")
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, track_x1, y_pos + 10, VisualSettings.Color_TextDim, "L")
 
-    local cy = y
-    if mode == "stack" then
-        if State.show_balance_meter then
-            S.balance = { x = x, y = cy, w = w, h = small * 2 + L.lg + L.xs * 2 }
-            cy = cy + S.balance.h + UI.region_gap
+    local r_tw = reaper.ImGui_CalcTextSize(ctx, "R")
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, track_x2 - r_tw, y_pos + 10, VisualSettings.Color_TextDim, "R")
+
+    local safe_slow = balance_val or 0.0
+    local safe_fast = balance_val_fast or 0.0
+    local clamped_val_slow = math.max(-max_db, math.min(safe_slow, max_db))
+    local clamped_val_fast = math.max(-max_db, math.min(safe_fast, max_db))
+
+    local bubble_x_slow = center_x + (clamped_val_slow / max_db) * (track_w / 2)
+    local bubble_x_fast = center_x + (clamped_val_fast / max_db) * (track_w / 2)
+
+    reaper.ImGui_DrawList_AddCircle(draw_list, bubble_x_fast, center_y, 9, 0xFFFFFF44, 12, 1.5)
+    reaper.ImGui_DrawList_AddCircleFilled(draw_list, bubble_x_slow, center_y, 6, VisualSettings.Color_Safe)
+    reaper.ImGui_DrawList_AddCircleFilled(draw_list, bubble_x_slow, center_y, 2, VisualSettings.Color_Background)
+
+    local diff_str
+    if math.abs(safe_slow) < 0.1 then diff_str = "Perfectly Centered"
+    elseif safe_slow < 0 then diff_str = string.format("Left leaning by %.1f dB", math.abs(safe_slow))
+    else diff_str = string.format("Right leaning by %.1f dB", math.abs(safe_slow)) end
+
+    local diff_tw = reaper.ImGui_CalcTextSize(ctx, diff_str)
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, center_x - (diff_tw/2), y_pos + current_height - 10, VisualSettings.Color_TextDim, diff_str)
+
+    reaper.ImGui_SetCursorScreenPos(ctx, x_pos, y_pos)
+    reaper.ImGui_InvisibleButton(ctx, "balance_tt", width, current_height)
+    DrawTooltip(ctx, "Stereo Balance Drift\n\nShows the spatial center of mass for the mix.\nCalculated by taking the difference between Left and Right RMS,\nthen passing it through dual RC integration filters\n(Slow for gravity, Fast for transients).\n\nShortcut: B")
+end
+
+-- IN / PRE / POST across the window under the header, one segment each, in the tab colours. On the master
+-- IN and PRE are dimmed and do nothing; there the active segment is POST.
+local function DrawLevelSwitch(draw_list, x_pos, y_pos, width, height, active, track_is_master, instrument)
+    local s = VisualSettings.Meter_Spacing
+    local seg_w = math.max(1, (width - s * 2) / 3)
+    for i, id in ipairs(POINTS) do
+        local info = POINT_INFO[id]
+        local seg_x = x_pos + (i - 1) * (seg_w + s)
+        local available = Logic.point_available(id, track_is_master)
+
+        reaper.ImGui_SetCursorScreenPos(ctx, seg_x, y_pos)
+        local clicked = reaper.ImGui_InvisibleButton(ctx, "level_" .. id, seg_w, height)
+        local hovered = reaper.ImGui_IsItemHovered(ctx)
+
+        local bg_col = VisualSettings.Tab_Inactive
+        if id == active then bg_col = VisualSettings.Tab_Active
+        elseif hovered and available then bg_col = VisualSettings.Tab_Hovered end
+        local txt_col = VisualSettings.Color_Text
+        if not available then
+            bg_col = WithAlpha(bg_col, VisualSettings.Switch_Dim)
+            txt_col = WithAlpha(txt_col, VisualSettings.Switch_Dim)
         end
-        if S.captions then S.caption_y = cy; cy = cy + small + L.xs end
-        S.head_y = cy;     cy = cy + small + L.xs
-        S.box_y = cy;      cy = cy + boxes_h
-        S.bar_top = cy + L.sm
-        local lr_h = narrow and 0 or (L.xs + small)
-        S.bar_h = math.max(0, y + h - lr_h - S.bar_top)
-        if not narrow then S.lr_y = S.bar_top + S.bar_h + L.xs end
-        S.needed_h = (S.bar_top - y) + UI.min_meter_h + lr_h
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, seg_x, y_pos, seg_x + seg_w, y_pos + height, bg_col, 2.0)
 
-        -- Target box: as wide as the pair less L.xs each side, two halves; nil when only the line is drawn
-        local tsteps = value_steps(F.medium, TARGET_PROBE)
-        local dims = {}
-        for i, size in ipairs(tsteps.sizes) do dims[i] = { w = tsteps.widths[i], h = line_h(value_font(size), size) } end
-        local box_w = S.pair_w - L.xs * 2
-        local half_w = math.floor((box_w - L.border) / 2)
-        local tstep, labels = Logic.target_box_form(half_w - L.sm * 2, S.bar_h, dims, box_label_w, S.small_h, L.sm * 2, S.val_h)
-        if tstep then
-            local size = tsteps.sizes[tstep]
-            S.tbox = { w = box_w, half_w = half_w, size = size, font = value_font(size), labels = labels,
-                       h = L.sm * 2 + (labels and S.small_h or 0) + dims[tstep].h }
-        end
-    else
-        S.caption_y, S.head_y = y, y
-        S.box_y = y + small + L.xs
-        S.bar_top = S.box_y
-        S.bar_h = math.max(0, y + h - S.bar_top)
+        local tw, th = reaper.ImGui_CalcTextSize(ctx, info.switch)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 13, seg_x + (seg_w / 2) - (tw / 2), y_pos + (height / 2) - (th / 2),
+                                        txt_col, info.switch)
+
+        local tip = info.tip
+        if not available then tip = TIP_MASTER_ONLY_POST
+        elseif id == "in" and instrument then tip = tip .. "\n" .. TIP_INSTRUMENT_INPUT end
+        DrawTooltip(ctx, tip)
+
+        if clicked then Logic.set_point(State, id, track_is_master) end
     end
-    return S
 end
 
--- One readout box: a small label over a bold value, on a well; red with a "+" value at 0 dB and above.
--- Its own click target; returns true when it was clicked.
-local function draw_box(dl, bid, bx, by, label, v, tip, S)
-    local P, L = Theme.get_palette(), Theme.layout
-    local w, h = S.box_w, S.box_h
-    reaper.ImGui_SetCursorScreenPos(ctx, bx, by)
-    local clicked = reaper.ImGui_InvisibleButton(ctx, bid, math.max(1, w), math.max(1, h))
-    local hovered, active = reaper.ImGui_IsItemHovered(ctx), reaper.ImGui_IsItemActive(ctx)
-    if hovered then reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_Hand()) end
-    item_tooltip(tip)
+-- One infinite or rolling readout box; returns true when it was clicked. The value is drawn at the Meter
+-- Text Size, or unscaled when it does not fit the box.
+local function DrawReadoutBox(draw_list, bx, box_y, box_w, box_h, icon, icon_size, icon_dy, val, btn_id, tip)
+    local is_clipping = val >= 0.0
+    local bg_col  = is_clipping and VisualSettings.Color_Clip or VisualSettings.Color_MeterBG
+    local txt_col = is_clipping and 0x000000FF or VisualSettings.Color_Text
+    local icn_col = is_clipping and 0x000000FF or VisualSettings.Color_TextDim
 
-    local clip = v >= 0
-    local label_col, value_col = P.text_dim, P.text
-    if clip then
-        label_col = Theme.label_on(P.red)
-        value_col = label_col
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, bx, box_y, bx + box_w, box_y + box_h + 4, bg_col, 2.0)
+
+    local icon_tw = reaper.ImGui_CalcTextSize(ctx, icon)
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, icon_size, bx + (box_w/2) - (icon_tw/2), box_y + icon_dy, icn_col, icon)
+
+    local str = Logic.fmt_db(val)
+    local want = scaled_size(READOUT_BASE_SIZE)
+    local size = want
+    local sw = text_width(bold_font, size, str)
+    if size ~= READOUT_BASE_SIZE then
+        size = Logic.fit_size(want, READOUT_BASE_SIZE, sw, box_w - 4)
+        if size ~= want then sw = text_width(bold_font, size, str) end
     end
-    reaper.ImGui_DrawList_AddRectFilled(dl, bx, by, bx + w, by + h, clip and P.red or P.well, L.rounding)
-    if not clip and (hovered or active) then   -- a clipped box keeps its red, so its label keeps its contrast
-        reaper.ImGui_DrawList_AddRectFilled(dl, bx, by, bx + w, by + h, active and P.select or P.hover, L.rounding)
-    end
-    local ty = by + L.sm
-    if S.box_labels then
-        reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, bx + math.floor((w - text_w(fonts.small, label)) / 2),
-                                        ty, label_col, label)
-        ty = ty + S.small_h
-    end
-    local text = Logic.fmt_db(v, S.dec)
-    reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, bx + math.floor((w - text_w(S.font, text, S.fsize)) / 2),
-                                    ty, value_col, text)
+    local val_y = box_y + 18 + math.floor((want - size) / 2)
+    reaper.ImGui_DrawList_AddTextEx(draw_list, bold_font, size, bx + (box_w/2) - (sw/2) - 2, val_y, txt_col, str)
+
+    reaper.ImGui_SetCursorScreenPos(ctx, bx, box_y)
+    local clicked = reaper.ImGui_InvisibleButton(ctx, btn_id, box_w, box_h)
+    DrawTooltip(ctx, tip)
     return clicked
 end
 
--- The scale numbers across one pair ("-6-" centred on its tick line): text colour over the well, well colour
--- where a bar's level is behind the number. fill_top[side] is the y each bar's level reaches.
-local function draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
-    local P = Theme.get_palette()
-    local L = Theme.layout
-    local num_size = Theme.font_sizes.default
-    local num_h = line_h(fonts.default_bold, num_size)
-    local marks = {}
-    for _, db in ipairs(S.ticks) do
-        marks[#marks + 1] = { db = db, y = db_y(db, r.y, r.h), w = number_width(db), w_bare = number_width(db, true) }
-    end
-    local numbers = Logic.scale_numbers(marks, {
-        pair_w = r.w - L.xs * 2, text_h = num_h, top = r.y + L.xs, bottom = r.y + r.h - L.xs,
-        db_min = State.peak_db_min, db_max = State.peak_db_max,
-        box_top = box and box.y or nil, box_bottom = box and (box.y + box.h) or nil })
-    for _, number in ipairs(numbers) do
-        local text = number_text(number.db, number.bare)
-        local nx = r.x + math.floor((r.w - number_width(number.db, number.bare)) / 2)
-        local y1, y2 = number.y, number.y + num_h
-        local function part(x1, top, x2, bottom, col)
-            if bottom <= top then return end
-            reaper.ImGui_DrawList_PushClipRect(dl, x1, top, x2, bottom, true)
-            reaper.ImGui_DrawList_AddTextEx(dl, fonts.default_bold, num_size, nx, y1, col, text)
-            reaper.ImGui_DrawList_PopClipRect(dl)
-        end
-        if fill_top[1] >= y2 and fill_top[2] >= y2 then
-            part(r.x, y1, r.x + r.w, y2, P.text)   -- clipped to the pair like the parts below: never over a neighbour
-        else
-            -- Each bar: text colour above its level, well colour over it; the gap between the bars stays text colour
-            for side = 1, 2 do
-                local bx = r.x + (side - 1) * (bar_w + UI.pair_gap)
-                local level = math.max(y1, math.min(fill_top[side], y2))
-                part(bx, y1, bx + bar_w, level, P.text)
-                part(bx, level, bx + bar_w, y2, P.well)
-            end
-            part(r.x + bar_w, y1, r.x + bar_w + UI.pair_gap, y2, P.text)
-        end
-    end
-end
+-- The target marker's two halves: infinite and rolling hold, each as the target minus the hold. Large
+-- (stacked) or small (inline); the values follow the Meter Text Size and step down to the unscaled size
+-- when the marker would be wider than the pair less its indent.
+local function DrawTargetMarker(draw_list, x_pos, total_w, ty, tgt_db, inf_val, roll_val)
+    local l_val = Logic.to_target(inf_val, tgt_db, true)
+    local r_val = Logic.to_target(roll_val, tgt_db, true)
 
--- The target box on the target line: MAX and the rolling hold, each as the target minus the hold
-local function draw_target_box(dl, box, kind, p, S)
-    local P, L = Theme.get_palette(), Theme.layout
-    local T = S.tbox
-    local target_db = State["tgt_" .. kind .. "_db"]
-    reaper.ImGui_DrawList_AddRectFilled(dl, box.x, box.y, box.x + box.w, box.y + box.h, Theme.with_alpha(P.panel, TARGET_BOX_ALPHA), L.rounding)
-    reaper.ImGui_DrawList_AddRect(dl, box.x, box.y, box.x + box.w, box.y + box.h, P.accent, L.rounding)
-    local mid_x = box.x + T.half_w
-    reaper.ImGui_DrawList_AddLine(dl, mid_x, box.y, mid_x, box.y + box.h, P.accent)
-    local halves = { { UI.box_max, p["max_" .. kind], box.x }, { S.roll_label, p["roll_" .. kind], mid_x + L.border } }
-    for _, half in ipairs(halves) do
-        local hx, ty = half[3], box.y + L.sm
-        if T.labels then
-            reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small,
-                                            hx + math.floor((T.half_w - text_w(fonts.small, half[1])) / 2), ty, P.text, half[1])
-            ty = ty + S.small_h
-        end
-        local text = Logic.to_target(half[2], target_db, true)
-        reaper.ImGui_DrawList_AddTextEx(dl, T.font, T.size, hx + math.floor((T.half_w - text_w(T.font, text, T.size)) / 2),
-                                        ty, P.text, text)
-    end
-end
+    -- Target Marker Background Opacity Logic
+    local rgb_int = math.floor(VisualSettings.Color_Background / 256)
+    local alpha_int = math.floor(255 * State.tgt_marker_bg_alpha)
+    local bg_col = (rgb_int * 256) + alpha_int
 
--- The target drag in progress ({ id, ctrl, dragged, was_on }) and the typed entry ({ kind, value })
-local target_drag, typed_entry = nil, nil
+    -- Icon Decoupling and Sizing
+    local l_icon = "∞"
+    local r_icon = "↻"
+    local icon_scale_inf = 1.45
+    local icon_scale_roll = 0.9
+    local room = total_w - (State.tgt_marker_indent * 2)
+    local line_col = VisualSettings.Color_TargetLine
 
--- One stereo pair: wells, ticks, fill by zone, rolling-hold line, scale numbers, and the target control over
--- it with the target line and box. kind "peak" or "rms".
-local function draw_pair(dl, r, id, kind, p, S)
-    local P, L = Theme.get_palette(), Theme.layout
-    local db_key, on_key = "tgt_" .. kind .. "_db", "tgt_" .. kind .. "_active"
-    local caution, over = Logic.zone_edges(State[db_key], State[on_key], DEFAULTS.warn_db)
-    local zones = { { from = -math.huge, col = P.green } }
-    if caution then zones[#zones + 1] = { from = caution, col = P.yellow } end
-    if over then zones[#zones + 1] = { from = over, col = P.orange } end
-    zones[#zones + 1] = { from = 0, col = P.red }
+    if State.tgt_marker_size == 1 then
+        -- LARGE (Stacked Layout via Math Scaling)
+        local base_sz = 18
+        reaper.ImGui_PushFont(ctx, base_font, base_sz)
 
-    local bottom = r.y + r.h
-    local bar_w = math.floor((r.w - UI.pair_gap) / 2)
-    local fill_top = {}
-    for side, v in ipairs({ p[kind .. "_l"], p[kind .. "_r"] }) do
-        local bx = r.x + (side - 1) * (bar_w + UI.pair_gap)
-        fill_top[side] = db_y(v, r.y, r.h)
-        reaper.ImGui_DrawList_AddRectFilled(dl, bx, r.y, bx + bar_w, bottom, P.well, L.rounding)
-        for _, db in ipairs(S.ticks) do
-            if db > State.peak_db_min and db < State.peak_db_max then
-                local ty = db_y(db, r.y, r.h)
-                reaper.ImGui_DrawList_AddLine(dl, bx, ty, bx + bar_w, ty, P.sep)
-            end
-        end
-        for i, z in ipairs(zones) do
-            local hi = zones[i + 1] and zones[i + 1].from or math.huge
-            if v > z.from then
-                local y1 = db_y(math.min(v, hi), r.y, r.h)
-                local y2 = z.from == -math.huge and bottom or db_y(z.from, r.y, r.h)
-                if y2 > y1 then reaper.ImGui_DrawList_AddRectFilled(dl, bx, y1, bx + bar_w, y2, z.col) end
-            end
-        end
-        local hold = p["disp_roll_" .. kind]
-        if hold > State.peak_db_min then
-            local hy = db_y(hold, r.y, r.h)
-            reaper.ImGui_DrawList_AddLine(dl, bx, hy, bx + bar_w, hy, P.text)
-        end
-    end
+        local inf_sz = base_sz * icon_scale_inf
+        local roll_sz = base_sz * icon_scale_roll
 
-    -- Target (HC2 / HC3): drag sets it (Ctrl/Cmd: fine steps); a click on a pair whose target is off turns it
-    -- on there; double-click resets; Ctrl/Cmd-click released without dragging opens text entry
-    local bid = "pair_" .. id .. "_" .. kind
-    reaper.ImGui_SetCursorScreenPos(ctx, r.x, r.y)
-    reaper.ImGui_InvisibleButton(ctx, bid, math.max(1, r.w), math.max(1, r.h))
-    local hovered, active = reaper.ImGui_IsItemHovered(ctx), reaper.ImGui_IsItemActive(ctx)
-    if hovered or active then reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeNS()) end
-    if reaper.ImGui_IsItemActivated(ctx) then
-        target_drag = { id = bid, ctrl = ctrl_held(), dragged = false, was_on = State[on_key] }
-    end
-    local drag = target_drag and target_drag.id == bid and target_drag or nil
-    if active and drag then
-        if reaper.ImGui_IsMouseDragging(ctx, reaper.ImGui_MouseButton_Left()) then drag.dragged = true end
-        if drag.dragged or not (drag.ctrl or drag.was_on) then
-            local _, my = reaper.ImGui_GetMousePos(ctx)
-            local db = GetDbForY(my - r.y, r.h, State.meter_scale_mode, State.peak_db_min, State.peak_db_max)
-            State[db_key] = Logic.snap_target(db, ctrl_held(), State.peak_db_min, State.peak_db_max)
-            State[on_key] = true
-        end
-    end
-    if drag and reaper.ImGui_IsItemDeactivated(ctx) then
-        if drag.ctrl and not drag.dragged then
-            typed_entry = { kind = kind, value = State[db_key] }
-            reaper.ImGui_OpenPopup(ctx, "type_target")
-        end
-        target_drag = nil
-    end
-    if hovered and reaper.ImGui_IsMouseDoubleClicked(ctx, reaper.ImGui_MouseButton_Left()) then
-        State[db_key] = DEFAULTS[db_key]
-    end
+        local li_tw, li_th = reaper.ImGui_CalcTextSize(ctx, l_icon)
+        li_tw, li_th = li_tw * (inf_sz/16.0), li_th * (inf_sz/16.0)
 
-    -- Where the target line and its box are this frame (the box is kept inside the bars)
-    local line_y, box = nil, nil
-    if State[on_key] then
-        line_y = db_y(State[db_key], r.y, r.h)
-        if S.tbox then
-            local by = math.max(r.y, math.min(math.floor(line_y - S.tbox.h / 2), bottom - S.tbox.h))
-            box = { x = r.x + L.xs, y = by, w = S.tbox.w, h = S.tbox.h }
+        local ri_tw, ri_th = reaper.ImGui_CalcTextSize(ctx, r_icon)
+        ri_tw, ri_th = ri_tw * (roll_sz/16.0), ri_th * (roll_sz/16.0)
+
+        local lv_w0, lv_h0 = reaper.ImGui_CalcTextSize(ctx, l_val)
+        local rv_w0, rv_h0 = reaper.ImGui_CalcTextSize(ctx, r_val)
+
+        local function min_width(val_sz)
+            return math.max(li_tw, lv_w0 * (val_sz/16.0)) + math.max(ri_tw, rv_w0 * (val_sz/16.0)) + 24
         end
-    end
-    -- The pointer is on the target: on its box, or (line only) within reach of the line
-    local on_target = false
-    if line_y and hovered then
-        if box then
-            on_target = reaper.ImGui_IsMouseHoveringRect(ctx, box.x, box.y, box.x + box.w, box.y + box.h)
-        else
-            local _, my = reaper.ImGui_GetMousePos(ctx)
-            on_target = math.abs(my - line_y) <= L.sm
-        end
-    end
-    if on_target and box then
-        item_tooltip(UI.tip_tgt:format(State.rolling_window_sec))
+        local val_sz = base_sz
+        local want_sz = scaled_size(base_sz)
+        if want_sz ~= base_sz then val_sz = Logic.fit_size(want_sz, base_sz, min_width(want_sz), room) end
+
+        local lv_tw, lv_th = lv_w0 * (val_sz/16.0), lv_h0 * (val_sz/16.0)
+        local rv_tw, rv_th = rv_w0 * (val_sz/16.0), rv_h0 * (val_sz/16.0)
+
+        local pad_y = 4
+        local icon_h = math.max(li_th, ri_th)
+        local val_h = math.max(lv_th, rv_th)
+
+        -- Box Shrinking Logic
+        local handle_w = math.max(min_width(val_sz), room)
+        local handle_x = x_pos + (total_w / 2) - (handle_w / 2)
+
+        local handle_h = icon_h + val_h + (pad_y * 3)
+        local handle_y = ty - (handle_h / 2)
+
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, handle_x, handle_y, handle_x + handle_w, handle_y + handle_h, bg_col, 4.0)
+        reaper.ImGui_DrawList_AddRect(draw_list, handle_x, handle_y, handle_x + handle_w, handle_y + handle_h, line_col, 4.0, 0, 1.5)
+
+        local div_x = handle_x + (handle_w / 2)
+        reaper.ImGui_DrawList_AddLine(draw_list, div_x, handle_y, div_x, handle_y + handle_h, line_col, 1.0)
+
+        local q1_x = handle_x + (handle_w / 4)
+        local q3_x = div_x + (handle_w / 4)
+
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, inf_sz, q1_x - (li_tw/2) + 4, handle_y + pad_y + (icon_h/2 - li_th/2) + 2, line_col, l_icon)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, val_sz, q1_x - (lv_tw/2) + 2, handle_y + pad_y*2 + icon_h + (val_h/2 - lv_th/2), line_col, l_val)
+
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, roll_sz, q3_x - (ri_tw/2)+ 2, handle_y + pad_y + (icon_h/2 - ri_th/2), line_col, r_icon)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, val_sz, q3_x - (rv_tw/2) + 2, handle_y + pad_y*2 + icon_h + (val_h/2 - rv_th/2), line_col, r_val)
+
+        reaper.ImGui_PopFont(ctx)
     else
-        item_tooltip(UI.tip_pair:format(MOD_NAME))
-    end
+        -- SMALL (Inline Layout)
+        local base_sz = 13
+        reaper.ImGui_PushFont(ctx, base_font, base_sz)
 
-    draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
+        local inf_sz = base_sz * icon_scale_inf
+        local roll_sz = base_sz * icon_scale_roll
 
-    if line_y then
-        reaper.ImGui_DrawList_AddLine(dl, r.x, line_y, r.x + r.w, line_y, P.accent, L.xs)
-        if box then
-            draw_target_box(dl, box, kind, p, S)
-        else
-            Theme.icons.tri_right(dl, r.x, line_y, L.md, P.accent)
+        local li_tw, li_th = reaper.ImGui_CalcTextSize(ctx, l_icon)
+        li_tw, li_th = li_tw * (inf_sz/16.0), li_th * (inf_sz/16.0)
+
+        local ri_tw, ri_th = reaper.ImGui_CalcTextSize(ctx, r_icon)
+        ri_tw, ri_th = ri_tw * (roll_sz/16.0), ri_th * (roll_sz/16.0)
+
+        local lv_w0, lv_h0 = reaper.ImGui_CalcTextSize(ctx, l_val)
+        local rv_w0, rv_h0 = reaper.ImGui_CalcTextSize(ctx, r_val)
+
+        reaper.ImGui_PopFont(ctx)
+
+        local icon_val_gap = 4
+        local function min_width(val_sz)
+            return (li_tw + icon_val_gap + lv_w0 * (val_sz/16.0)) + (ri_tw + icon_val_gap + rv_w0 * (val_sz/16.0)) + 24
         end
-        -- The target's own level, at the pair's edge, while the target is hovered or dragged
-        if on_target or (active and drag) then
-            local text = Logic.fmt_db(State[db_key])
-            local pw, ph = text_w(fonts.small, text) + L.xs * 2, S.small + L.xs * 2
-            local above, below = box and box.y or line_y, box and (box.y + box.h) or line_y
-            local py = above - ph - L.xs
-            if py < r.y then py = below + L.xs end
-            reaper.ImGui_DrawList_AddRectFilled(dl, r.x, py, r.x + pw, py + ph, P.panel, L.rounding)
-            reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, r.x + L.xs, py + L.xs, P.text, text)
-        end
+        local val_sz = base_sz
+        local want_sz = scaled_size(base_sz)
+        if want_sz ~= base_sz then val_sz = Logic.fit_size(want_sz, base_sz, min_width(want_sz), room) end
+
+        local lv_tw, lv_th = lv_w0 * (val_sz/16.0), lv_h0 * (val_sz/16.0)
+        local rv_tw, rv_th = rv_w0 * (val_sz/16.0), rv_h0 * (val_sz/16.0)
+
+        local l_total_w = li_tw + icon_val_gap + lv_tw
+        local r_total_w = ri_tw + icon_val_gap + rv_tw
+
+        local pad_y = 2
+
+        local handle_w = math.max(min_width(val_sz), room)
+        local handle_x = x_pos + (total_w / 2) - (handle_w / 2)
+
+        local handle_h = math.max(li_th, ri_th, lv_th, rv_th) + (pad_y * 2)
+        local handle_y = ty - (handle_h / 2)
+
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, handle_x, handle_y, handle_x + handle_w, handle_y + handle_h, bg_col, 4.0)
+        reaper.ImGui_DrawList_AddRect(draw_list, handle_x, handle_y, handle_x + handle_w, handle_y + handle_h, line_col, 4.0, 0, 1.5)
+
+        local div_x = handle_x + (handle_w / 2)
+        reaper.ImGui_DrawList_AddLine(draw_list, div_x, handle_y, div_x, handle_y + handle_h, line_col, 1.0)
+
+        local left_text_x = handle_x + (handle_w / 4) - (l_total_w / 2)
+        local right_text_x = div_x + (handle_w / 4) - (r_total_w / 2)
+
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, inf_sz, left_text_x, handle_y + pad_y + (handle_h - pad_y*2 - li_th)/2, line_col, l_icon)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, val_sz, left_text_x + li_tw + icon_val_gap, handle_y + pad_y + (handle_h - pad_y*2 - lv_th)/2, line_col, l_val)
+
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, roll_sz, right_text_x, handle_y + pad_y + (handle_h - pad_y*2 - ri_th)/2, line_col, r_icon)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, base_font, val_sz, right_text_x + ri_tw + icon_val_gap, handle_y + pad_y + (handle_h - pad_y*2 - rv_th)/2, line_col, r_val)
     end
 end
 
--- One point's group. A point the track does not have (master: Input, Pre-fader) draws its frame and why.
-local function draw_group(dl, g, id, p, S, info)
-    local P, L = Theme.get_palette(), Theme.layout
-    if S.captions then
-        local caption = S.narrow and POINT_INFO[id].short:upper() or POINT_INFO[id].caption
-        if S.mode == "stack" then label_centred(dl, g.x, g.w, S.caption_y, caption)
-        else label_text(dl, g.x, S.caption_y, caption) end
+-- One stereo pair: label with its target toggle, the infinite and rolling boxes, the bars, the scale numbers
+-- and the target marker. Returns the box clicks and the target's new state.
+local function DrawStereoMeterPair(draw_list, x_pos, start_y, val_l, val_r, label, db_min, db_max, w, h, inf_val, roll_val, tgt_active, tgt_db, scale_mode)
+    local s = VisualSettings.Meter_Spacing
+    local total_w = (w * 2) + s
+    local clicked_inf_reset = false
+    local clicked_roll_reset = false
+    local new_tgt_active = tgt_active
+    local new_tgt_db = tgt_db or -6.0
+
+    local label_y = start_y
+    local box_y = label_y + 25
+    local box_h = readout_box_h()
+    local meter_y = box_y + box_h + 15
+    local box_w = math.floor((total_w - s) / 2)
+
+    local lw, lh = reaper.ImGui_CalcTextSize(ctx, label)
+    local btn_size = 14
+    local btn_spacing = 6
+    local group_w = lw + btn_spacing + btn_size
+    local start_x = x_pos + (total_w / 2) - (group_w / 2)
+
+    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 14, start_x, label_y, VisualSettings.Color_Text, label)
+
+    reaper.ImGui_SetCursorScreenPos(ctx, start_x, label_y)
+    reaper.ImGui_InvisibleButton(ctx, label.."_lbl_tt", lw, lh)
+    local tt_text = nil
+    if label == "PEAK" then
+        tt_text = "Peak Amplitude\n\nShows the absolute highest instantaneous digital volume.\nCalculated by querying REAPER's raw audio-rate peak telemetry."
+    elseif label == "RMS" then
+        tt_text = "RMS (Root Mean Square)\n\nShows the sustained average energy, representing perceived loudness.\nMeasured by REAPER's audio engine and\nsmoothed by the script's Smoothing setting."
+    end
+    if tt_text then DrawTooltip(ctx, tt_text) end
+
+    local btn_x = start_x + lw + btn_spacing
+    local btn_y = label_y
+    reaper.ImGui_SetCursorScreenPos(ctx, btn_x, btn_y)
+    if reaper.ImGui_InvisibleButton(ctx, label.."_tgt_toggle", btn_size, btn_size) then
+        new_tgt_active = not new_tgt_active
+    end
+    DrawTooltip(ctx, "Gain Stage Target Marker\n\nA visual reference line for gain staging.\nClick anywhere on the meter track to set the level.\nUse this to match your signal to a specific dB target.\nClick this icon to toggle visibility.")
+
+    local icon_col = new_tgt_active and VisualSettings.Color_TargetLine or VisualSettings.Color_TargetDim
+    local center_px = btn_x + (btn_size / 2)
+    local center_py = btn_y + (btn_size / 2)
+    reaper.ImGui_DrawList_AddCircle(draw_list, center_px + 2, center_py + 2, (btn_size/2) - 1, icon_col, 12, 1.5)
+    reaper.ImGui_DrawList_AddCircleFilled(draw_list, center_px + 2, center_py + 2, 2, icon_col)
+
+    -- 🔴 ALERT BLOCK STYLING: INFINITY HOLD
+    if DrawReadoutBox(draw_list, x_pos, box_y, box_w, box_h, "∞", 15, 1, inf_val, label.."_inf_btn",
+                      "Infinite Hold.\nLogs the absolute highest value.\nClick or press 'R' to reset.\nPress 'C' to clear clips and reset.") then
+        clicked_inf_reset = true
     end
 
-    if not Logic.point_available(id, info.is_master) then
-        local top = S.mode == "stack" and S.head_y or S.box_y
-        local bottom = S.bar_top + S.bar_h
-        reaper.ImGui_DrawList_AddRect(dl, g.x, top, g.x + g.w, bottom, P.outline, L.rounding)
-        local note, wrap_w = UI.master_no_point[id], math.max(1, g.w - L.sm * 2)
-        local nx = g.x + L.sm + math.max(0, math.floor((wrap_w - text_w(fonts.small, note)) / 2))
-        reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, nx, top + L.sm, P.text_dim, note, wrap_w)
-        return
+    -- 🔴 ALERT BLOCK STYLING: ROLLING HOLD
+    if DrawReadoutBox(draw_list, x_pos + box_w + s, box_y, box_w, box_h, "↻", 14, 2, roll_val, label.."_roll_btn",
+                      string.format("Rolling Window.\nHighest value recorded in the last %.1f seconds.\nClick or press 'R' to reset.\nPress 'C' to clear clips and reset.", State.rolling_window_sec)) then
+        clicked_roll_reset = true
     end
 
-    for k, kind in ipairs(KINDS) do
-        local r = { x = g.x + (k - 1) * (S.pair_w + UI.kind_gap), y = S.bar_top, w = S.pair_w, h = S.bar_h }
-        -- Head and boxes above the pair (stack), or in a column right of the bars (strip)
-        local col_x = S.mode == "stack" and r.x or g.x + S.bars_w + L.md + (k - 1) * (S.col_w + L.sm)
-        label_centred(dl, col_x, S.col_w, S.head_y, S.head[kind])
-        local roll_x, roll_y = col_x, S.box_y + S.box_h + UI.pair_gap
-        if S.side then roll_x, roll_y = col_x + S.box_w + UI.pair_gap, S.box_y end
-        if draw_box(dl, "max_" .. id .. "_" .. kind, col_x, S.box_y, UI.box_max, p["max_" .. kind], UI.tip_max, S) then
-            Logic.reset_box(p, kind, "max")
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, x_pos, meter_y, x_pos + w, meter_y + h, VisualSettings.Color_MeterBG)
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, x_pos + w + s, meter_y, x_pos + total_w, meter_y + h, VisualSettings.Color_MeterBG)
+
+    -- 🧲 METER HITBOX (Click anywhere to activate and set Target)
+    reaper.ImGui_SetCursorScreenPos(ctx, x_pos, meter_y)
+    reaper.ImGui_InvisibleButton(ctx, label.."_meter_hitbox", total_w, h)
+
+    local is_meter_hovered = false
+    local hover_mx, hover_my = 0, 0
+
+    if reaper.ImGui_IsItemActive(ctx) then
+        new_tgt_active = true
+        local _, my = reaper.ImGui_GetMousePos(ctx)
+        local local_y = my - meter_y
+        new_tgt_db = GetDbForY(local_y, h, scale_mode, db_min, db_max)
+        if new_tgt_db > db_max then new_tgt_db = db_max end
+        if new_tgt_db < db_min then new_tgt_db = db_min end
+    end
+    if reaper.ImGui_IsItemHovered(ctx) then
+        is_meter_hovered = true
+        hover_mx, hover_my = reaper.ImGui_GetMousePos(ctx)
+    end
+
+    -- 🎨 Threshold Logic
+    local current_warn_db, current_clip_db = Logic.zone_edges(new_tgt_db, new_tgt_active, State.peak_warn_db)
+
+    local y_warn = GetYForDb(current_warn_db, h, scale_mode, db_min, db_max)
+    local y_clip = GetYForDb(current_clip_db, h, scale_mode, db_min, db_max)
+
+    -- 📏 Segmented Fill: Left and Right Meter
+    for side, val in ipairs({ val_l, val_r }) do
+        local x1 = side == 1 and x_pos or (x_pos + w + s)
+        local x2 = side == 1 and (x_pos + w) or (x_pos + total_w)
+        local y_val = GetYForDb(val, h, scale_mode, db_min, db_max)
+        if y_val < h then
+            local safe_top = math.max(y_val, y_warn)
+            if safe_top < h then
+                reaper.ImGui_DrawList_AddRectFilled(draw_list, x1, meter_y + safe_top, x2, meter_y + h, VisualSettings.Color_Safe)
+            end
+            if val > current_warn_db then
+                local warn_top = math.max(y_val, y_clip)
+                if warn_top < y_warn then
+                    reaper.ImGui_DrawList_AddRectFilled(draw_list, x1, meter_y + warn_top, x2, meter_y + y_warn, VisualSettings.Color_Warn)
+                end
+            end
+            if val > current_clip_db then
+                if y_val < y_clip then
+                    reaper.ImGui_DrawList_AddRectFilled(draw_list, x1, meter_y + y_val, x2, meter_y + y_clip, VisualSettings.Color_Clip)
+                end
+            end
         end
-        if draw_box(dl, "roll_" .. id .. "_" .. kind, roll_x, roll_y, S.roll_label, p["roll_" .. kind],
-                    UI.tip_roll:format(State.rolling_window_sec), S) then
-            Logic.reset_box(p, kind, "roll")
-        end
-        draw_pair(dl, r, id, kind, p, S)
-        if S.lr_y then
-            local bar_w = math.floor((r.w - UI.pair_gap) / 2)
-            label_centred(dl, r.x, bar_w, S.lr_y, UI.left)
-            label_centred(dl, r.x + bar_w + UI.pair_gap, bar_w, S.lr_y, UI.right)
-        end
     end
-end
 
--- The watched point's stereo balance: caption, a groove from L to R, the slow marker and the fast ring, the text
-local function draw_balance(dl, r, info, narrow)
-    local P, L = Theme.get_palette(), Theme.layout
-    local small = Theme.font_sizes.small
-    local w = POINT_INFO[info.watched or "post"]
-    local caption = narrow and UI.balance_short:format(w.short:upper()) or UI.balance:format(w.caption)
-    label_centred(dl, r.x, r.w, r.y, caption)
-
-    local ty = r.y + small + L.xs + math.floor(L.lg / 2)
-    local wl, wr = text_w(fonts.small, UI.left), text_w(fonts.small, UI.right)
-    label_text(dl, r.x, ty - math.floor(small / 2), UI.left)
-    label_text(dl, r.x + r.w - wr, ty - math.floor(small / 2), UI.right)
-    local x1, x2 = r.x + wl + L.md, r.x + r.w - wr - L.md
-    local cx, half_w = (x1 + x2) / 2, (x2 - x1) / 2
-    reaper.ImGui_DrawList_AddRectFilled(dl, x1, ty - L.xs, x2, ty + L.xs, P.well, L.rounding)
-
-    local max_db = State.balance_db_scale
-    for _, db in ipairs({ -max_db, -max_db / 2, max_db / 2, max_db }) do
-        local px = cx + (db / max_db) * half_w
-        reaper.ImGui_DrawList_AddLine(dl, px, ty - L.sm, px, ty + L.sm, P.sep)
-    end
-    reaper.ImGui_DrawList_AddLine(dl, cx, ty - L.sm - L.xs, cx, ty + L.sm + L.xs, P.text_dim)
-
-    local slow = math.max(-max_db, math.min(State.balance_val or 0, max_db))
-    local fast = math.max(-max_db, math.min(State.balance_val_fast or 0, max_db))
-    reaper.ImGui_DrawList_AddCircle(dl, cx + (fast / max_db) * half_w, ty, L.sm + L.xs, P.text_dim)
-    reaper.ImGui_DrawList_AddCircleFilled(dl, cx + (slow / max_db) * half_w, ty, L.sm, P.accent)
-
-    label_centred(dl, r.x, r.w, ty + math.floor(L.lg / 2) + L.xs, Logic.balance_text(State.balance_val or 0))
-end
-
--- The typed entry a Ctrl/Cmd-click on a pair opens; Enter commits, a click outside or Esc leaves it
-local function draw_target_entry()
-    if not reaper.ImGui_BeginPopup(ctx, "type_target") then return end
-    local e = typed_entry
-    if not e or reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then
-        reaper.ImGui_CloseCurrentPopup(ctx)
+    -- 📏 Dynamic Grid Ticks
+    local ticks = {}
+    if scale_mode == 2 then
+        ticks = {0, -3, -6, -9, -12, -15, -18, -21, -24, -36, -48, -60}
     else
-        if reaper.ImGui_IsWindowAppearing(ctx) then reaper.ImGui_SetKeyboardFocusHere(ctx) end
-        reaper.ImGui_SetNextItemWidth(ctx, text_w(fonts.default_bold, READOUT_PROBE) + Theme.layout.md * 2)
-        local _, typed = reaper.ImGui_InputDouble(ctx, "##typed", e.value, 0, 0, "%.1f")
-        e.value = typed
-        if reaper.ImGui_IsItemDeactivated(ctx)
-           and (reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter(), false)
-                or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadEnter(), false)) then
-            State["tgt_" .. e.kind .. "_db"] = math.max(State.peak_db_min, math.min(State.peak_db_max, typed))
-            State["tgt_" .. e.kind .. "_active"] = true
-            typed_entry = nil
-            reaper.ImGui_CloseCurrentPopup(ctx)
+        for d = 0, math.floor(db_min or -60), -6 do
+            table.insert(ticks, d)
         end
     end
-    reaper.ImGui_EndPopup(ctx)
-end
 
--- The meters in the rect (x, y, w, h), or the empty or error text. A right-click opens the options menu.
-local function draw_meter_area(dl, x, y, w, h, info, mode, narrow)
-    if Engine.error or not info.track then
-        reaper.ImGui_SetCursorScreenPos(ctx, x, y)
-        centred_note(Engine.error or UI.empty)
-    else
-        local S = meter_layout(x, y, w, h, info, mode, narrow)
-        if S.balance then draw_balance(dl, S.balance, info, narrow) end
-        for i, id in ipairs(info.shown) do
-            draw_group(dl, S.groups[i], id, State.points[id], S, info)
+    for _, db in ipairs(ticks) do
+        if db <= db_max and db >= db_min then
+            local y_offset = GetYForDb(db, h, scale_mode, db_min, db_max)
+            local line_y = meter_y + y_offset
+            reaper.ImGui_DrawList_AddLine(draw_list, x_pos, line_y, x_pos + total_w, line_y, VisualSettings.Color_GridLine, 1.0)
+
+            local db_str = db == 0 and "-0-" or "-" .. tostring(math.abs(db)) .. "-"
+            reaper.ImGui_PushFont(ctx, bold_font, 13)
+            local str_w, str_h = reaper.ImGui_CalcTextSize(ctx, db_str)
+            reaper.ImGui_PopFont(ctx)
+
+            local kerned_w = str_w + (#db_str - 1) * VisualSettings.Meter_Kerning
+            local str_x = x_pos + (total_w / 2) - (kerned_w / 2)
+            local str_y = line_y - (str_h / 2)
+
+            local is_covered = math.max(val_l, val_r) >= db
+            local txt_col = is_covered and VisualSettings.Color_Background or VisualSettings.Color_Text
+
+            if not is_covered then
+                DrawThickText(draw_list, bold_font, 13, str_x, str_y, txt_col, db_str, VisualSettings.Color_TextShadow, VisualSettings.Meter_Kerning)
+            else
+                DrawThickText(draw_list, bold_font, 13, str_x, str_y, txt_col, db_str, nil, VisualSettings.Meter_Kerning)
+            end
         end
     end
-    draw_target_entry()   -- also with no track, so an open entry is closed and never left blocking the keys
-    if reaper.ImGui_IsWindowHovered(ctx) and reaper.ImGui_IsMouseHoveringRect(ctx, x, y, x + w, y + h)
-       and reaper.ImGui_IsMouseClicked(ctx, reaper.ImGui_MouseButton_Right()) then
-        open_options_menu()
+
+    -- 🎯 Target Marker Rendering
+    if new_tgt_active then
+        local ty_offset = GetYForDb(new_tgt_db, h, scale_mode, db_min, db_max)
+        local ty = meter_y + ty_offset
+
+        -- Full width base line spanning the entire meter column
+        reaper.ImGui_DrawList_AddLine(draw_list, x_pos, ty, x_pos + total_w, ty, VisualSettings.Color_TargetLine, 2.0)
+        DrawTargetMarker(draw_list, x_pos, total_w, ty, new_tgt_db, inf_val, roll_val)
     end
+
+    -- 🖱️ Cursor Target Icon
+    if is_meter_hovered then
+        local icon_x = hover_mx + 10
+        local icon_y = hover_my - 10
+        reaper.ImGui_DrawList_AddCircleFilled(draw_list, icon_x, icon_y, 7, VisualSettings.Color_Background)
+        reaper.ImGui_DrawList_AddCircle(draw_list, icon_x, icon_y, 6, VisualSettings.Color_TargetLine, 12, 1.5)
+        reaper.ImGui_DrawList_AddCircleFilled(draw_list, icon_x, icon_y, 2, VisualSettings.Color_TargetLine)
+    end
+
+    return clicked_inf_reset, clicked_roll_reset, new_tgt_active, new_tgt_db
 end
 
 -------------------------------------------------------------------------------
--- 6g. MAIN WINDOW BODY AND WINDOW
+-- 6g. MAIN WINDOW
 -------------------------------------------------------------------------------
--- The window's content; returns false when the window should close (close button, or Esc while floating)
-local function draw_main_body(now, info, docked)
-    local L = Theme.layout
-    -- Taken before anything is drawn: a menu closed by Esc this frame must not also close the window (HC5)
-    local popup_open = reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
+-- The original window: header strip in the track colour with the name pill, padlock, clip badge and menu
+-- button; the IN / PRE / POST switch; the balance; the PEAK and RMS pairs of the active level; the scale
+-- dropdown. Returns false when Esc closed a floating window.
+local function draw_main_contents(track, track_is_master, active, docked)
+    local p = State.points[active]   -- a level switched this frame shows from the next frame on
+    local draw_list = reaper.ImGui_GetWindowDrawList(ctx)
+    local win_pos_x, win_pos_y = reaper.ImGui_GetCursorScreenPos(ctx)
+    local win_width = reaper.ImGui_GetWindowWidth(ctx)
+    local win_height = reaper.ImGui_GetWindowHeight(ctx)
     local open = true
 
-    -- Stack when the rows above and the meters at their shortest fit the height, else the strip
-    local avail_w, avail_h = reaper.ImGui_GetContentRegionAvail(ctx)
-    local form = show_row_form(avail_w)
-    local narrow = form == "short"
-    local top_h = pill_height() + L.md + reaper.ImGui_GetFrameHeight(ctx) + Theme.font_sizes.small + UI.region_gap * 3
-    local needed_h = meter_layout(0, 0, avail_w, avail_h, info, "stack", narrow).needed_h
-    local mode = Logic.layout_mode(avail_h - top_h, needed_h)
-    local dl = reaper.ImGui_GetWindowDrawList(ctx)
-
-    if mode == "stack" then
-        if not draw_top_bar(info, narrow, avail_w, true, docked, now) then open = false end
-        region_gap()
-        draw_show_row(info, form, now)
-        region_gap()
-        draw_status_line(info, now)
-        region_gap()
-        local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-        local w, h = reaper.ImGui_GetContentRegionAvail(ctx)
-        draw_meter_area(dl, x, y, w, h, info, mode, narrow)
-    else
-        -- Top bar, Show row and status line in a left column wide enough for the whole name, at most a third
-        -- of the window; the groups take the rest
-        local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-        local col_w = Logic.strip_col_w(math.max(top_bar_want_w(info, docked), show_row_full_w()),
-                                        top_bar_min_w(docked), avail_w)
-        local col_form = show_row_form(col_w)
-        reaper.ImGui_BeginGroup(ctx)
-        if not draw_top_bar(info, col_form == "short", col_w, false, docked, now) then open = false end
-        region_gap()
-        draw_show_row(info, col_form, now)
-        region_gap()
-        draw_status_line(info, now, col_w)
-        reaper.ImGui_EndGroup(ctx)
-        draw_meter_area(dl, x + col_w + UI.region_gap, y, avail_w - col_w - UI.region_gap, avail_h, info, mode, false)
-    end
-    draw_options_menu(now)
-
-    if not popup_open and not reaper.ImGui_IsAnyItemActive(ctx) then
-        handle_keys(info, now)
+    -- ⌨️ KEYBOARD SHORTCUTS (plain keys, no repeat), Space, and Esc while floating. Taken before anything is
+    -- drawn; not while a popup is open or an item (the target drag) is active.
+    if not reaper.ImGui_IsPopupOpen(ctx, "", reaper.ImGui_PopupFlags_AnyPopupId())
+       and not reaper.ImGui_IsAnyItemActive(ctx) then
+        handle_keys(track, track_is_master)
         forward_space()
         if not docked and reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_Escape()) then open = false end
     end
-    return open
-end
 
--- The main window; returns false when it should close
-local function draw_main_window(now, info)
-    local L = Theme.layout
-    reaper.ImGui_SetNextWindowSize(ctx, L.win_meter.w, L.win_meter.h, reaper.ImGui_Cond_FirstUseEver())
-    reaper.ImGui_SetNextWindowSizeConstraints(ctx, L.win_meter_min.w, L.win_meter_min.h, math.huge, math.huge)
-    local flags = reaper.ImGui_WindowFlags_NoCollapse() | reaper.ImGui_WindowFlags_NoNavInputs()
-        | reaper.ImGui_WindowFlags_NoTitleBar()   -- the top bar stands in for it (it drags and closes a floating window)
-
-    local pushed_font = Theme.push_font(ctx, fonts.default)
-    Theme.push(ctx)
-    local visible, open = reaper.ImGui_Begin(ctx, 'Track Meters', true, flags)
-    if visible then
-        local docked = reaper.ImGui_IsWindowDocked(ctx)   -- read right after Begin: it reports the current window
-        if not draw_main_body(now, info, docked) then open = false end
-        -- ReaImGui's Begin calls End itself when it returns false
-        reaper.ImGui_End(ctx)
+    local track_name = "No Track Selected"
+    local track_color_imgui = VisualSettings.Color_DefaultTrk
+    if track then
+        local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+        if name and name ~= "" then track_name = name
+        else
+            local tr_num = reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") or 0
+            if tr_num == -1 then track_name = "Master"
+            elseif tr_num > 0 then track_name = "Track " .. math.floor(tr_num) end
+        end
+        local native_color = reaper.GetTrackColor(track) or 0
+        track_color_imgui = NativeToImGuiColor(native_color, VisualSettings.Color_DimFactor)
     end
-    Theme.pop(ctx)
-    Theme.pop_font(ctx, pushed_font)
+
+    -- The header and its name pill grow with the Meter Text Size
+    local name_size = scaled_size(NAME_BASE_SIZE)
+    local header_h = VisualSettings.Header_Height + name_size - NAME_BASE_SIZE
+    reaper.ImGui_DrawList_AddRectFilled(draw_list, win_pos_x, win_pos_y, win_pos_x + win_width, win_pos_y + header_h, track_color_imgui)
+
+    -- ⚙️ Settings Hamburger Icon
+    local hw = 16
+    local hh = 12
+    local btn_w = 30
+    local gear_x = win_pos_x + win_width - btn_w - 5
+    local gear_y = win_pos_y + (header_h / 2) - (hh / 2)
+
+    reaper.ImGui_SetCursorScreenPos(ctx, gear_x, gear_y - 5)
+    if reaper.ImGui_InvisibleButton(ctx, "settings_btn", btn_w, hh + 10) then State.show_settings = not State.show_settings end
+    local btn_col = reaper.ImGui_IsItemHovered(ctx) and 0x000000FF or 0x222222FF
+    reaper.ImGui_DrawList_AddLine(draw_list, gear_x, gear_y, gear_x + hw, gear_y, btn_col, 2.0)
+    reaper.ImGui_DrawList_AddLine(draw_list, gear_x, gear_y + (hh / 2), gear_x + hw, gear_y + (hh / 2), btn_col, 2.0)
+    reaper.ImGui_DrawList_AddLine(draw_list, gear_x, gear_y + hh, gear_x + hw, gear_y + hh, btn_col, 2.0)
+    DrawTooltip(ctx, "Open Settings")
+
+    local header_space_used = gear_x
+
+    -- 🚨 Clip Log Header Warning
+    if #State.clip_log > 0 then
+        reaper.ImGui_PushFont(ctx, settings_font, VisualSettings.Settings_Font_Size)
+        local log_txt = State.clip_count .. (State.clip_count == 1 and " CLIP" or " CLIPS")
+        local log_tw, log_th = reaper.ImGui_CalcTextSize(ctx, log_txt)
+        local log_w = log_tw + 20
+        local log_x = header_space_used - log_w - 15
+        local log_y = win_pos_y + (header_h/2) - (20/2)
+
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, log_x, log_y, log_x + log_w, log_y + 20, VisualSettings.Color_Clip, 10.0)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, nil, VisualSettings.Settings_Font_Size, log_x + 10, log_y + (20/2) - (log_th/2), 0x000000FF, log_txt)
+
+        reaper.ImGui_SetCursorScreenPos(ctx, log_x, log_y)
+        if reaper.ImGui_InvisibleButton(ctx, "clip_log_btn", log_w, 20) then State.show_clip_log = not State.show_clip_log end
+        DrawTooltip(ctx, "Clips Detected. Click to view log.")
+        reaper.ImGui_PopFont(ctx)
+
+        header_space_used = log_x
+    else
+        State.show_clip_log = false
+    end
+
+    -- Header Pill Background
+    local pill_padding_y = 6
+    local pill_x = win_pos_x + 10
+    local pill_w = (header_space_used - 10) - pill_x
+
+    if pill_w > 20 then
+        local pill_h = header_h - (pill_padding_y * 2)
+        local pill_y = win_pos_y + pill_padding_y
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, pill_x, pill_y, pill_x + pill_w, pill_y + pill_h, VisualSettings.Color_MeterBG, pill_h / 2)
+
+        local lock_x_offset = 0
+        if track then
+            local lock_size = 28
+            local lock_w = lock_size
+            local lock_h = lock_size
+            local lock_x = pill_x + pill_w - lock_w - 4
+            local lock_y = pill_y + (pill_h / 2) - (lock_h / 2)
+            lock_x_offset = lock_w + 12
+
+            local lock_bg_col = State.is_locked and VisualSettings.Color_Warn or 0x444444FF
+            local icon_col = State.is_locked and VisualSettings.Color_MeterBG or VisualSettings.Color_Text
+
+            local cx = lock_x + (lock_w / 2)
+            local cy = lock_y + (lock_h / 2)
+            reaper.ImGui_DrawList_AddCircleFilled(draw_list, cx, cy, lock_w / 2, lock_bg_col)
+
+            local body_w = 12
+            local body_h = 10
+            local body_y_offset = 0
+            local shackle_r = 4.25
+            local rot_open = math.pi / 1.25
+            local rot_closed = math.pi / 1
+
+            if State.is_locked then
+                reaper.ImGui_DrawList_PathClear(draw_list)
+                reaper.ImGui_DrawList_PathArcTo(draw_list, cx, cy - body_y_offset - 4, shackle_r, math.pi + rot_closed, 0 , 10)
+                reaper.ImGui_DrawList_PathStroke(draw_list, icon_col, 0, 2.0)
+            else
+                reaper.ImGui_DrawList_PathClear(draw_list)
+                reaper.ImGui_DrawList_PathArcTo(draw_list, cx, cy - body_y_offset - 4, shackle_r, math.pi + rot_open, 0 + rot_open, 10)
+                reaper.ImGui_DrawList_PathStroke(draw_list, icon_col, 0, 2.0)
+            end
+
+            reaper.ImGui_DrawList_AddRectFilled(draw_list, cx - (body_w/2), cy + body_y_offset - 2, cx + (body_w/2), cy + body_h + body_y_offset - 2, icon_col, 2.0)
+
+            reaper.ImGui_SetCursorScreenPos(ctx, lock_x, lock_y)
+            if reaper.ImGui_InvisibleButton(ctx, "lock_btn", lock_w, lock_h) then toggle_lock(track) end
+            DrawTooltip(ctx, State.is_locked and "Unlock to follow selected track\n\nShortcut: L" or "Lock meter to current track\n\nShortcut: L")
+        end
+
+        local _, th = reaper.ImGui_CalcTextSize(ctx, track_name)
+        th = th * name_size / NAME_BASE_SIZE
+        local tx = pill_x + 15
+        local clip_max_x = track and (pill_x + pill_w - lock_x_offset - 5) or (pill_x + pill_w - 10)
+
+        reaper.ImGui_PushClipRect(ctx, pill_x, pill_y, clip_max_x, pill_y + pill_h, true)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, nil, name_size, tx, pill_y + (pill_h / 2) - (th / 2) - 2, VisualSettings.Color_TrackName, track_name)
+        reaper.ImGui_PopClipRect(ctx)
+    end
+
+    local available_w = win_width - (VisualSettings.Window_Padding * 2)
+
+    -- 🎚️ LEVEL SWITCH: IN / PRE / POST
+    local switch_y = win_pos_y + header_h + VisualSettings.Switch_Gap
+    DrawLevelSwitch(draw_list, win_pos_x + VisualSettings.Window_Padding, switch_y, available_w,
+                    VisualSettings.Switch_Height, active, track_is_master, has_instrument(track, track_is_master))
+
+    local content_start_y = switch_y + VisualSettings.Switch_Height + 15
+    local v_meter_start_y = content_start_y
+
+    if State.show_balance_meter and available_w > 100 then
+        local bal_x = win_pos_x + VisualSettings.Window_Padding
+        DrawBalanceMeter(draw_list, available_w, bal_x, content_start_y, State.balance_val, State.balance_val_fast, State.balance_meter_height)
+        v_meter_start_y = content_start_y + State.balance_meter_height + 20
+    end
+
+    local shared_box_y = v_meter_start_y + 25
+    local shared_meter_y = shared_box_y + readout_box_h() + 15
+
+    local combo_height = 30
+    local bottom_padding = 15 + combo_height + 15
+    local dynamic_h = win_height - (shared_meter_y - win_pos_y) - bottom_padding
+    if dynamic_h < 150 then dynamic_h = 150 end
+
+    local spacing = VisualSettings.Meter_Spacing
+
+    local calc_meter_w = 10
+    if available_w > 50 then
+        local fixed_w = (2 * spacing) + State.column_gap
+        calc_meter_w = math.floor((available_w - fixed_w) / 4)
+    end
+    State.meter_width = math.max(10, calc_meter_w)
+
+    local pair_w = (State.meter_width * 2) + spacing
+
+    local total_block_w = pair_w + State.column_gap + pair_w
+
+    local start_x = win_pos_x + (win_width / 2) - (total_block_w / 2)
+    local peak_x = start_x
+    local rms_x = peak_x + pair_w + State.column_gap
+
+    -- 🔴 PEAK METER
+    local p_inf_reset, p_roll_reset, p_tgt_act, p_tgt_db = DrawStereoMeterPair(
+        draw_list, peak_x, v_meter_start_y, p.peak_l, p.peak_r, "PEAK",
+        State.peak_db_min, State.peak_db_max, State.meter_width, dynamic_h,
+        p.max_peak, p.disp_roll_peak, State.tgt_peak_active, State.tgt_peak_db, State.meter_scale_mode
+    )
+    if p_inf_reset then Logic.reset_box(p, "peak", "max") end
+    if p_roll_reset then Logic.reset_box(p, "peak", "roll") end
+    State.tgt_peak_active = p_tgt_act
+    State.tgt_peak_db = p_tgt_db
+
+    --  RMS METER
+    local r_inf_reset, r_roll_reset, r_tgt_act, r_tgt_db = DrawStereoMeterPair(
+        draw_list, rms_x, v_meter_start_y, p.rms_l, p.rms_r, "RMS",
+        State.rms_db_min, State.rms_db_max, State.meter_width, dynamic_h,
+        p.max_rms, p.disp_roll_rms, State.tgt_rms_active, State.tgt_rms_db, State.meter_scale_mode
+    )
+    if r_inf_reset then Logic.reset_box(p, "rms", "max") end
+    if r_roll_reset then Logic.reset_box(p, "rms", "roll") end
+    State.tgt_rms_active = r_tgt_act
+    State.tgt_rms_db = r_tgt_db or -18.0
+
+    -- 🎚️ METER SCALE DROPDOWN
+    reaper.ImGui_PushFont(ctx, settings_font, VisualSettings.Settings_Font_Size)
+    local combo_w = total_block_w
+    local combo_x = start_x
+    local combo_y = shared_meter_y + dynamic_h + 15
+    reaper.ImGui_SetCursorScreenPos(ctx, combo_x, combo_y)
+    reaper.ImGui_SetNextItemWidth(ctx, combo_w)
+
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), VisualSettings.Color_SettingsFrame)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(), VisualSettings.Color_SettingsHover)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(), VisualSettings.Color_SettingsAccent)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_Text)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), VisualSettings.Color_SettingsFrame)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), 2.0)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding(), 8, 6)
+
+    local scale_opts = "Linear\0Mixer's Curve\0"
+    local changed, new_mode_idx = reaper.ImGui_Combo(ctx, "##ScaleMode", State.meter_scale_mode - 1, scale_opts)
+    if changed then State.meter_scale_mode = new_mode_idx + 1 end
+
+    DrawTooltip(ctx, "Meter Scale Mode\n\nLinear: Evenly spaced decibel increments.\nMixer's Curve: Expands the top 24 dB for high-resolution critical mixing.\n\nShortcut: M")
+
+    reaper.ImGui_PopStyleVar(ctx, 2)
+    reaper.ImGui_PopStyleColor(ctx, 5)
+    reaper.ImGui_PopFont(ctx)
+
+    -- 🌑 DIM OVERLAY WHEN NO TRACK
+    if not track then
+        local dim_alpha = math.floor(VisualSettings.Dim_Opacity_Pct * 255)
+        local hex_alpha = dim_alpha
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, win_pos_x, win_pos_y + header_h, win_pos_x + win_width, win_pos_y + win_height, hex_alpha)
+    end
+
+    -- The engine could not add a hidden metering track: say so over the meters
+    if Engine.error then
+        local ew, eh = reaper.ImGui_CalcTextSize(ctx, Engine.error)
+        reaper.ImGui_DrawList_AddRectFilled(draw_list, win_pos_x, content_start_y, win_pos_x + win_width, content_start_y + eh + 20, VisualSettings.Color_Clip)
+        reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 13, win_pos_x + (win_width / 2) - (ew / 2), content_start_y + 10, 0x000000FF, Engine.error)
+    end
+
     return open
 end
 
@@ -2075,11 +1726,10 @@ local function loop()
 
     -- Measuring runs every frame, also while the window is not drawn (collapsed, or another tab of its
     -- docker is in front), so the holds and the clip log miss nothing.
-    -- The engine resolves the lock, keeps the hidden tracks and moves the sends
+    -- The engine resolves the lock, keeps the hidden tracks and moves the send
     Engine.update(now)
     local track, track_is_master = Engine.metered_track()
-    local shown = Logic.shown_points(State)
-    local watched = Logic.watched_point(shown)
+    local active = Logic.active_point(State.point, track_is_master)
 
     -- A new track starts from zero
     if track ~= State.last_active_track then
@@ -2090,70 +1740,70 @@ local function loop()
         State.last_active_track = track
     end
 
-    -- The clip log follows the watched point: it starts again when that point changes
-    if watched ~= State.watched then
-        if State.watched ~= nil and watched ~= nil then
+    -- A level switch starts the meter face from zero: holds, clip count and balance
+    if active ~= State.active then
+        if State.active ~= nil then
+            reset_point(State.points[active])
             clear_clips()
-            set_status("Clip count cleared: now watching " .. POINT_INFO[watched].label .. ".", now)
         end
         State.balance_val  = 0.0
         State.balance_val_fast = 0.0
-        State.watched = watched
+        State.active = active
     end
 
-    local is_shown = {}
-    for _, id in ipairs(shown) do is_shown[id] = true end
+    local p = State.points[active]
+    local src = not is_warming_up and point_source(active, track, track_is_master, now) or nil
+    local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
+    if src then
+        peak_l = reaper.Track_GetPeakInfo(src, 0) or 0
+        peak_r = reaper.Track_GetPeakInfo(src, 1) or 0
+        rms_l  = reaper.Track_GetPeakInfo(src, 1024) or 0
+        rms_r  = reaper.Track_GetPeakInfo(src, 1025) or 0
+    end
+    local cur_peak_l, cur_peak_r, max_incoming_rms =
+        measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
+    local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
 
-    for _, id in ipairs(POINTS) do
-        local p = State.points[id]
-        if not is_shown[id] then
-            if State.was_shown[id] then reset_point(p) end   -- once, on the frame it turns off
-            State.was_shown[id] = false
-        else
-            State.was_shown[id] = true
-            local src = not is_warming_up and point_source(id, track, track_is_master, now) or nil
-            local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
-            if src then
-                peak_l = reaper.Track_GetPeakInfo(src, 0) or 0
-                peak_r = reaper.Track_GetPeakInfo(src, 1) or 0
-                rms_l  = reaper.Track_GetPeakInfo(src, 1024) or 0
-                rms_r  = reaper.Track_GetPeakInfo(src, 1025) or 0
-            end
-            local cur_peak_l, cur_peak_r, max_incoming_rms =
-                measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
-
-            if id == watched then
-                local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
-
-                -- 📡 Actionable Clip Logging
-                if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
-                    local play_pos = reaper.GetPlayPosition()
-                    -- Half a second apart in either direction: a loop that jumps back logs its clips again
-                    if math.abs(play_pos - State.last_clip_time) > 0.5 then
-                        table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
-                        if #State.clip_log > 10 then table.remove(State.clip_log) end
-                        State.clip_count = State.clip_count + 1
-                        State.last_clip_time = play_pos
-                    end
-                end
-
-                -- Balance: silence (no track, or a point not measured) lets it drift back to the centre
-                local target_balance_slow = 0.0
-                local target_balance_fast = 0.0
-                if max_incoming_rms > -70.0 then target_balance_slow = p.rms_r - p.rms_l end
-                if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
-
-                local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-                State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
-
-                local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-                State.balance_val_fast = State.balance_val_fast
-                    + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
-            end
+    -- 📡 Actionable Clip Logging
+    if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
+        local play_pos = reaper.GetPlayPosition()
+        -- Half a second apart in either direction: a loop that jumps back logs its clips again
+        if math.abs(play_pos - State.last_clip_time) > 0.5 then
+            table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
+            if #State.clip_log > 10 then table.remove(State.clip_log) end
+            State.clip_count = State.clip_count + 1
+            State.last_clip_time = play_pos
         end
     end
 
-    local open = draw_main_window(now, track_info(track, track_is_master, shown, watched))
+    -- Balance: silence (no track, or a level not measured yet) lets it drift back to the centre
+    local target_balance_slow = 0.0
+    local target_balance_fast = 0.0
+    if max_incoming_rms > -70.0 then target_balance_slow = p.rms_r - p.rms_l end
+    if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
+
+    local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
+    State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
+
+    local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
+    State.balance_val_fast = State.balance_val_fast + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
+
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_WindowBg(), VisualSettings.Color_Background)
+    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), 0, 0)
+
+    local main_flags = reaper.ImGui_WindowFlags_NoCollapse()
+    local visible, open = reaper.ImGui_Begin(ctx, 'Track Meters', true, main_flags)
+
+    if visible then
+        local docked = reaper.ImGui_IsWindowDocked(ctx)   -- read right after Begin: it reports the current window
+        if not draw_main_contents(track, track_is_master, active, docked) then open = false end
+
+        -- ReaImGui's Begin calls End itself when it returns false
+        reaper.ImGui_End(ctx)
+    end
+
+    reaper.ImGui_PopStyleVar(ctx, 1)
+    reaper.ImGui_PopStyleColor(ctx, 1)
 
     -------------------------------------------------------------------------------
 -- 8. FLOATING CLIP LOG
@@ -2248,27 +1898,66 @@ local function loop()
 
                 -- TAB 1: Appearance
                 if reaper.ImGui_BeginTabItem(ctx, "Appearance") then
+                    reaper.ImGui_Text(ctx, "Meter Colors")
+                    reaper.ImGui_Separator(ctx)
                     local c_changed, c_new
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Safe Zone", VisualSettings.Color_Safe, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_Safe = c_new end
+                    DrawTooltip(ctx, "Color for normal operating levels.")
+
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Warning Zone", VisualSettings.Color_Warn, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_Warn = c_new end
+                    DrawTooltip(ctx, "Color when signal exceeds the warning threshold.")
+
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Clip Zone", VisualSettings.Color_Clip, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_Clip = c_new end
+                    DrawTooltip(ctx, "Color when signal hits or exceeds 0 dBFS.")
+
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Target Line", VisualSettings.Color_TargetLine, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_TargetLine = c_new end
+                    DrawTooltip(ctx, "Color of the draggable target markers.")
+
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Meter Background", VisualSettings.Color_MeterBG, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_MeterBG = c_new end
+                    DrawTooltip(ctx, "Background color of the meter tracks.")
+
+                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Window Background", VisualSettings.Color_Background, reaper.ImGui_ColorEditFlags_NoInputs())
+                    if c_changed then VisualSettings.Color_Background = c_new end
+                    DrawTooltip(ctx, "Main window background color.")
+
+                    reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Tab Navigation Colors")
                     reaper.ImGui_Separator(ctx)
 
                     c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Active Tab", VisualSettings.Tab_Active, reaper.ImGui_ColorEditFlags_NoInputs())
                     if c_changed then VisualSettings.Tab_Active = c_new end
+                    DrawTooltip(ctx, "Selected settings tab, and the active level in the IN / PRE / POST switch.")
 
                     c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Inactive Tab", VisualSettings.Tab_Inactive, reaper.ImGui_ColorEditFlags_NoInputs())
                     if c_changed then VisualSettings.Tab_Inactive = c_new end
+                    DrawTooltip(ctx, "Other settings tabs, and the other levels in the IN / PRE / POST switch.")
 
                     c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Hovered Tab", VisualSettings.Tab_Hovered, reaper.ImGui_ColorEditFlags_NoInputs())
                     if c_changed then VisualSettings.Tab_Hovered = c_new end
+                    DrawTooltip(ctx, "A tab or a level under the mouse pointer.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     if reaper.ImGui_Button(ctx, "Reset All Colors to Default") then
+                        VisualSettings.Color_Safe = 0x0088CCFF
+                        VisualSettings.Color_Warn = 0xE0B000FF
+                        VisualSettings.Color_Clip = 0xDD0000FF
+                        VisualSettings.Color_TargetLine = 0x00FFCCFF
+                        VisualSettings.Color_MeterBG = 0x1A1A1AFF
+                        VisualSettings.Color_Background = 0x202020FF
                         VisualSettings.Tab_Inactive = 0x2A2A2AFF
                         VisualSettings.Tab_Hovered = 0x4A4A4AFF
                         VisualSettings.Tab_Active = 0x0088CCFF
                     end
 
                     local _
+                    _, VisualSettings.Dim_Opacity_Pct = reaper.ImGui_SliderDouble(ctx, "Unselected Dim Opacity", VisualSettings.Dim_Opacity_Pct, 0.0, 1.0, "%.2f")
+                    DrawTooltip(ctx, "Darkness of the overlay when no track is selected.")
+
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Typography")
                     reaper.ImGui_Separator(ctx)
@@ -2277,6 +1966,16 @@ local function loop()
 
                     _, VisualSettings.Settings_Font_Size = reaper.ImGui_SliderInt(ctx, "Settings Font Size", VisualSettings.Settings_Font_Size, 10, 36)
                     DrawTooltip(ctx, "Size of the text in this menu.")
+
+                    local ts_changed, ts_idx = reaper.ImGui_Combo(ctx, "Meter Text Size", State.text_size - 1, TEXT_SIZE_NAMES)
+                    if ts_changed and TEXT_SCALE[ts_idx + 1] then State.text_size = ts_idx + 1 end
+                    DrawTooltip(ctx, "Size of the track name, the values in the readout boxes\nand the values in the target marker.\nA value that does not fit its box is drawn at Normal size.")
+
+                    reaper.ImGui_Dummy(ctx, 0, 10)
+                    reaper.ImGui_Text(ctx, "Layout")
+                    reaper.ImGui_Separator(ctx)
+                    _, State.column_gap = reaper.ImGui_SliderInt(ctx, "Column Gap (px)", State.column_gap, 0, 100)
+                    DrawTooltip(ctx, "Space between the PEAK and RMS meters.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2321,23 +2020,38 @@ local function loop()
 
                 -- TAB 3: Level Meters
                 if reaper.ImGui_BeginTabItem(ctx, "Level Meters") then
-                    reaper.ImGui_Text(ctx, "Meter Range")
+                    reaper.ImGui_Text(ctx, "Metering Point")
                     reaper.ImGui_Separator(ctx)
-                    local _
-                    _, State.peak_db_min = reaper.ImGui_SliderDouble(ctx, "Min dB", State.peak_db_min, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Lowest decibel value shown on the meters.")
-
-                    _, State.peak_db_max = reaper.ImGui_SliderDouble(ctx, "Max dB", State.peak_db_max, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Highest decibel value shown on the meters.")
+                    local point_idx = 2
+                    for i, id in ipairs(POINTS) do if id == State.point then point_idx = i - 1 end end
+                    local pt_changed, pt_idx = reaper.ImGui_Combo(ctx, "Level", point_idx, "Input\0Pre-fader\0Post-fader\0")
+                    if pt_changed and POINTS[pt_idx + 1] then Logic.set_point(State, POINTS[pt_idx + 1], false) end
+                    DrawTooltip(ctx, "Which level the meter shows, as the IN / PRE / POST switch (keys 1 / 2 / 3).\nInput: before the track's FX. Pre-fader: after the FX, before the fader.\nPost-fader: after the fader and pan. The master track has only Post-fader.")
+                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
+                    reaper.ImGui_Text(ctx, "Read through hidden \"Fancy Meter: ...\" tracks that stay in the project.")
+                    reaper.ImGui_PopStyleColor(ctx)
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "Smoothing")
+                    reaper.ImGui_Text(ctx, "Peak Settings")
                     reaper.ImGui_Separator(ctx)
+                    local _
+                    _, State.peak_db_min = reaper.ImGui_SliderDouble(ctx, "Min DB##Peak", State.peak_db_min, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Lowest decibel value shown on Peak meters.")
+
+                    _, State.peak_db_max = reaper.ImGui_SliderDouble(ctx, "Max DB##Peak", State.peak_db_max, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Highest decibel value shown on Peak meters.")
+
+                    reaper.ImGui_Dummy(ctx, 0, 10)
+                    reaper.ImGui_Text(ctx, "RMS Settings")
+                    reaper.ImGui_Separator(ctx)
+                    _, State.rms_db_min = reaper.ImGui_SliderDouble(ctx, "Min DB##RMS", State.rms_db_min, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Lowest decibel value shown on RMS meters.")
+
+                    _, State.rms_db_max = reaper.ImGui_SliderDouble(ctx, "Max DB##RMS", State.rms_db_max, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Highest decibel value shown on RMS meters.")
+
                     _, State.damping = reaper.ImGui_SliderDouble(ctx, "Smoothing", State.damping, 0.01, 1.0, "%.2f")
-                    DrawTooltip(ctx, "How fast the RMS bars follow the measured level. Lower is slower.")
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
-                    reaper.ImGui_Text(ctx, "RMS is measured by REAPER; its window follows REAPER's own meter setting.")
-                    reaper.ImGui_PopStyleColor(ctx)
+                    DrawTooltip(ctx, "How fast the RMS bars follow the measured level.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Global")
@@ -2349,6 +2063,7 @@ local function loop()
                     DrawTooltip(ctx, "Time in seconds before the rolling maximum resets.")
 
                     if State.peak_db_min >= State.peak_db_max then State.peak_db_min = State.peak_db_max - 1 end
+                    if State.rms_db_min >= State.rms_db_max then State.rms_db_min = State.rms_db_max - 1 end
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2364,23 +2079,34 @@ local function loop()
                     reaper.ImGui_Text(ctx, "Peaks")
                     reaper.ImGui_Separator(ctx)
                     local _
-                    local changed, value
-                    _, State.tgt_peak_active = reaper.ImGui_Checkbox(ctx, "Peak Target##Peak", State.tgt_peak_active)
-                    DrawTooltip(ctx, "Show the Peak target line on the meters.")
+                    _, State.tgt_peak_active = reaper.ImGui_Checkbox(ctx, "Enable Peak Target by Default##Peak", State.tgt_peak_active)
+                    DrawTooltip(ctx, "Turn on the Peak target line automatically.")
 
-                    changed, value = reaper.ImGui_SliderDouble(ctx, "Peak Target (dB)##Peak", State.tgt_peak_db, State.peak_db_min, State.peak_db_max, "%.1f")
-                    if changed then State.tgt_peak_db = math.max(State.peak_db_min, math.min(State.peak_db_max, value)) end
-                    DrawTooltip(ctx, "Level of the Peak target line, within the meter range.")
+                    _, State.tgt_peak_db = reaper.ImGui_SliderDouble(ctx, "Default Peak Target (dB)##Peak", State.tgt_peak_db, -60.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Default decibel level for the Peak target.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "RMS")
                     reaper.ImGui_Separator(ctx)
-                    _, State.tgt_rms_active = reaper.ImGui_Checkbox(ctx, "RMS Target##RMS", State.tgt_rms_active)
-                    DrawTooltip(ctx, "Show the RMS target line on the meters.")
+                    _, State.tgt_rms_active = reaper.ImGui_Checkbox(ctx, "Enable RMS Target by Default##RMS", State.tgt_rms_active)
+                    DrawTooltip(ctx, "Turn on the RMS target line automatically.")
 
-                    changed, value = reaper.ImGui_SliderDouble(ctx, "RMS Target (dB)##RMS", State.tgt_rms_db, State.peak_db_min, State.peak_db_max, "%.1f")
-                    if changed then State.tgt_rms_db = math.max(State.peak_db_min, math.min(State.peak_db_max, value)) end
-                    DrawTooltip(ctx, "Level of the RMS target line, within the meter range.")
+                    _, State.tgt_rms_db = reaper.ImGui_SliderDouble(ctx, "Default RMS Target (dB)##RMS", State.tgt_rms_db, -60.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Default decibel level for the RMS target.")
+
+                    reaper.ImGui_Dummy(ctx, 0, 10)
+                    reaper.ImGui_Text(ctx, "Appearance")
+                    reaper.ImGui_Separator(ctx)
+
+                    local size_opts = "Small (Inline)\0Large (Stacked)\0"
+                    _, State.tgt_marker_size = reaper.ImGui_Combo(ctx, "Marker Size", State.tgt_marker_size, size_opts)
+                    DrawTooltip(ctx, "Choose the size and layout of the target value handle.")
+
+                    _, State.tgt_marker_indent = reaper.ImGui_SliderDouble(ctx, "Box Indent (px)", State.tgt_marker_indent, 0.0, 50.0, "%.1f")
+                    DrawTooltip(ctx, "Shrinks the target box to expose the target line underneath.")
+
+                    _, State.tgt_marker_bg_alpha = reaper.ImGui_SliderDouble(ctx, "Box Opacity", State.tgt_marker_bg_alpha, 0.0, 1.0, "%.2f")
+                    DrawTooltip(ctx, "Transparency of the target handle background.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2396,25 +2122,23 @@ local function loop()
                     reaper.ImGui_Text(ctx, "Keyboard Shortcuts")
                     reaper.ImGui_Separator(ctx)
 
-                    reaper.ImGui_Text(ctx, "1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.")
-                    reaper.ImGui_Text(ctx, "R : Reset holds.")
-                    reaper.ImGui_Text(ctx, "C : Clear clips and holds.")
+                    reaper.ImGui_Text(ctx, "1 / 2 / 3 : Meter Input / Pre-fader / Post-fader.")
+                    reaper.ImGui_Text(ctx, "R : Reset infinite and rolling meters.")
+                    reaper.ImGui_Text(ctx, "C : Clear clip log and reset meters.")
                     reaper.ImGui_Text(ctx, "B : Toggle Stereo Balance visibility.")
                     reaper.ImGui_Text(ctx, "M : Switch Meter Scale Mode (Linear/Mixer).")
                     reaper.ImGui_Text(ctx, "L : Lock/Unlock current track.")
                     reaper.ImGui_Text(ctx, "Esc : Close the window when it is floating.")
+                    reaper.ImGui_Text(ctx, "Space : Your REAPER Space shortcut (Play/stop by default).")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Mouse Shortcuts")
                     reaper.ImGui_Separator(ctx)
-                    reaper.ImGui_Text(ctx, "Drag on a meter : Set the target. Cmd/Ctrl-drag for fine steps, double-click to reset, Cmd/Ctrl-click to type.")
-                    reaper.ImGui_Text(ctx, "Click MAX : Reset that column's Max.")
-                    reaper.ImGui_Text(ctx, "Click 3 S : Restart that column's rolling window.")
-                    reaper.ImGui_Text(ctx, "Right-click the meters, or the gear : Options.")
+                    reaper.ImGui_Text(ctx, "Click IN / PRE / POST : Choose the level the meter shows.")
+                    reaper.ImGui_Text(ctx, "Click Meter : Enable and set target marker.")
+                    reaper.ImGui_Text(ctx, "Click Infinite Box (∞) : Reset infinite peak/rms.")
+                    reaper.ImGui_Text(ctx, "Click Rolling Box (↻) : Reset rolling peak/rms.")
                     reaper.ImGui_Text(ctx, "Ctrl/Cmd + Click Slider : Type exact value manually.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "MAX = highest since reset. 3 S = highest in the rolling window. The target box shows how far each is from the target.")
 
                     reaper.ImGui_EndTabItem(ctx)
                 end
@@ -2448,7 +2172,7 @@ end
 
 -- Test switch (unset for users: nothing here runs). FANCY_METER_TEST: docs/superpowers/tests/track_meter_spec.lua
 if FANCY_METER_TEST then   -- luacheck: ignore 113
-  return { State = State, VisualSettings = VisualSettings, Theme = Theme, DEFAULTS = DEFAULTS, POINTS = POINTS,
+  return { State = State, VisualSettings = VisualSettings, DEFAULTS = DEFAULTS, POINTS = POINTS,
            POINT_INFO = POINT_INFO, TEXT_SCALE = TEXT_SCALE, Logic = Logic, Engine = Engine, loop = loop }
 end
 

@@ -215,6 +215,15 @@ The three Show buttons replace the two three-way switches sketched in the brains
 └──────────────────────────────┘
 ```
 
+## Amendment B (2026-12-16): back to the original look
+
+Decided by TheFancyWolf in chat on 2026-12-16 after using the redesign: "I think this is a step backwards. We should go for the visual look of the original. This is harder to read." **This section wins over everything above about the main window's look, including Amendment A.** The metering engine, the measuring, the key handling and the code fixes stay.
+
+- **Look:** the main window, Recent Clips and Meter Settings are the original ones (the script as it was at commit 2dbe90d): track-colour header with the name pill and padlock, clip badge, menu button, balance strip, one PEAK pair and one RMS pair with the ∞ and ↻ readout boxes, centred scale numbers, the large or small target marker, and the script's own colours, colour pickers and font. The shared theme is not used for this window, by the owner's decision.
+- **Level choice, one at a time:** a small IN / PRE / POST switch in the original style under the header; keys 1 / 2 / 3 switch too; Post-fader is the default. Only the chosen level's send exists. On the master only POST is available.
+- **Kept from the redesign:** a text size setting (Normal / Large / Extra large) for the track name, the readout values and the target marker values.
+- **Not kept:** several levels side by side, the Show row, the status line, the options popover, the theme mode selector in the meter.
+
 ## Amendment A (2026-12-16): old layout, new styling
 
 Approved by TheFancyWolf in chat on 2026-12-16 from a mock-up. The meter is read from across the room, so the old meter's layout comes back, drawn with the shared theme. **Where this section and an earlier section disagree, this section wins.** Engine, measuring, keys, options menu, Settings and Recent Clips are unchanged unless named here.

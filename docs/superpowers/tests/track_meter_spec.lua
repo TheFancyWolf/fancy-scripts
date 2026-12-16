@@ -25,7 +25,7 @@ local function amp(db) return 10 ^ (db / 20) end
 --   pushed                      every PushStyleColor as { id, colour }
 --   texts                       every text drawn with DrawList_AddTextEx, DrawList_AddText, Text, TextColored
 --                               and every Button label (up to ## or ###)
---   ext                         what GetExtState answers, keyed "S_show_in" and the like
+--   ext                         what GetExtState answers, keyed "S_point" and the like
 --   calls                       every recorded call as { name, args... } (SetExtState, InsertTrackAtIndex,
 --                               CreateTrackSend, RemoveTrackSend, SetTrackSendInfo_Value,
 --                               SetMediaTrackInfo_Value, GetSetMediaTrackInfo_String sets, DeleteTrack, Undo_BeginBlock,
@@ -130,7 +130,7 @@ local function load_meter(opts)
     ImGui_GetWindowHeight = function() return 900 end,
     ImGui_CalcTextSize = function() return 40, 13 end,
     ImGui_GetMousePos = function() return 0, 0 end,
-    ImGui_Combo = function(_, _, current) return false, current end,
+    ImGui_Combo = function(_, label, current) text(label_text(label)); return false, current end,
     -- Settings tabs: the bar and every tab draw; each widget records its label and answers "unchanged, current value"
     ImGui_BeginTabBar = function() return true end,
     ImGui_BeginTabItem = function() return true end,
@@ -339,9 +339,9 @@ test("every clip is counted, the log keeps the last ten", function()
   frame(M, env)
   local shown = false
   for _, text in ipairs(env.texts) do
-    if text == "12 clips" then shown = true end
+    if text == "12 CLIPS" then shown = true end
   end
-  eq(shown, true, "the track row shows 12 clips")
+  eq(shown, true, "the header's clip badge shows 12 CLIPS")
   env.selected = { name = "Bass" }   -- another track starts from zero
   frame(M, env)
   eq(M.State.clip_count, 0, "count after a track change")
@@ -394,56 +394,190 @@ test("the settings tabs get their own colours", function()
   eq(by_id.ImGui_Col_TabDimmedSelected, V.Tab_Active, "selected tab, window not focused")
 end)
 
-test("the meter opens on Post-fader only", function()
+-- Level choice: one level at a time
+
+test("the meter opens on Post-fader", function()
   local M = load_meter()
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "post")
+  eq(M.State.point, "post")
+  eq(M.DEFAULTS.point, "post")
 end)
 
-test("shown points come back in signal order", function()
+test("the level is restored from the saved settings; an unknown one reads as Post-fader", function()
+  eq(load_meter({ ext = { S_point = "in" } }).State.point, "in")
+  eq(load_meter({ ext = { S_point = "pre" } }).State.point, "pre")
+  eq(load_meter({ ext = { S_point = "both" } }).State.point, "post")
+end)
+
+test("choosing a level: one at a time, the master has only Post-fader", function()
   local M = load_meter()
-  M.State.show_in, M.State.show_pre, M.State.show_post = true, true, true
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in,pre,post")
-  eq(M.Logic.watched_point({ "in", "pre" }), "pre")
-  eq(M.Logic.watched_point({}), nil)
+  local S = { point = "post" }
+  eq(M.Logic.set_point(S, "in", false), true); eq(S.point, "in")
+  eq(M.Logic.set_point(S, "in", false), false, "the same level again changes nothing"); eq(S.point, "in")
+  eq(M.Logic.set_point(S, "pre", true), false, "Pre-fader on the master"); eq(S.point, "in")
+  eq(M.Logic.set_point(S, "post", true), true); eq(S.point, "post")
+  eq(M.Logic.set_point(S, "nope", false), false); eq(S.point, "post")
 end)
 
-test("the last lit point cannot be switched off", function()
-  local M = load_meter()
-  eq(M.Logic.toggle_point(M.State, "post"), false)
-  eq(M.State.show_post, true)
-  eq(M.Logic.toggle_point(M.State, "in"), true)
-  eq(M.Logic.toggle_point(M.State, "post"), true)
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+test("keys 1, 2 and 3 choose Input, Pre-fader and Post-fader", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.point, "in")
+  env.shortcuts = { [reaper.ImGui_Key_2()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.point, "pre")
+  env.shortcuts = { [reaper.ImGui_Key_3()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.point, "post")
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true, [reaper.ImGui_Key_2()] = true }
+  frame(M, env)
+  eq(M.State.point, "pre", "two keys in one frame: the later one wins, still one level")
 end)
 
-test("the shown points are restored from the saved settings", function()
-  local M = load_meter({ ext = { S_show_in = "true", S_show_post = "false" } })
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+test("a click on the switch chooses the level", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.click = "level_pre"
+  frame(M, env)
+  eq(M.State.point, "pre")
+  env.click = "level_in"
+  frame(M, env)
+  eq(M.State.point, "in")
 end)
 
-test("a setting is saved when it changes and not otherwise", function()
+test("the switch draws IN, PRE and POST", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  local t = "|" .. table.concat(env.texts, "|") .. "|"
+  assert(t:find("|IN|", 1, true) and t:find("|PRE|", 1, true) and t:find("|POST|", 1, true), t)
+end)
+
+test("on the master, keys 1 and 2 and the IN and PRE segments do nothing", function()
+  local M, env = load_meter({ visible = true, master_selected = true })
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.point, "post", "key 1")
+  env.shortcuts = { [reaper.ImGui_Key_2()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.point, "post", "key 2")
+  env.click = "level_in"
+  frame(M, env)
+  eq(M.State.point, "post", "a click on IN")
+end)
+
+test("the active level: the saved choice, or Post-fader on the master", function()
+  local L = load_meter().Logic
+  eq(L.active_point("in", false), "in"); eq(L.active_point("pre", false), "pre"); eq(L.active_point("post", false), "post")
+  eq(L.active_point("in", true), "post"); eq(L.active_point("pre", true), "post")
+end)
+
+test("the master is metered at Post-fader without changing the saved level", function()
+  local M, env = load_meter({ ext = { S_point = "in" } })
+  env.master_selected = true
+  env.levels = { [0] = amp(-3), [1] = amp(-3), [1024] = amp(-14), [1025] = amp(-14) }
+  for _ = 1, 8 do frame(M, env) end
+  near(M.State.points.post.max_peak, -3, 0.01, "Post-fader read from the master's own meter")
+  near(M.State.points["in"].max_peak, -150, 0.01, "Input is not measured")
+  eq(M.State.point, "in", "the saved choice stays")
+  for _, w in ipairs(ext_writes(env)) do assert(w[3] ~= "S_point", "the level was saved again") end
+  env.master_selected = false
+  env.selected = { name = "A" }
+  for _ = 1, WARM do frame(M, env) end
+  eq(M.Engine.taps["in"] ~= nil, true, "back on a normal track, Input is metered again")
+end)
+
+test("the engine wants exactly the active level", function()
+  local L = load_meter().Logic
+  eq(table.concat(L.wanted_points("pre", false), ","), "pre")
+  eq(table.concat(L.wanted_points("in", false), ","), "in")
+  eq(table.concat(L.wanted_points("in", true), ","), "post")
+end)
+
+test("only the active level's send exists; the other hidden tracks stay", function()
+  local M, env = load_meter({ ext = { S_point = "pre" } })
+  env.selected = { name = "A" }
+  for _ = 1, 6 do frame(M, env) end
+  local inserted, sends, mode = 0, 0, nil
+  for _, c in ipairs(env.calls) do
+    if c[1] == "InsertTrackAtIndex" then inserted = inserted + 1 end
+    if c[1] == "CreateTrackSend" then sends = sends + 1 end
+    if c[1] == "SetTrackSendInfo_Value" and c[5] == "I_SENDMODE" then mode = c[6] end
+  end
+  eq(inserted, 1, "one hidden track"); eq(sends, 1, "one send"); eq(mode, 3, "post-FX send for Pre-fader")
+  eq(M.Engine.taps.pre ~= nil, true); eq(M.Engine.taps.post, nil); eq(M.Engine.taps["in"], nil)
+  env.calls = {}
+  M.Logic.set_point(M.State, "in", false)
+  frame(M, env)
+  local removed, made, deleted = 0, 0, 0
+  for _, c in ipairs(env.calls) do
+    if c[1] == "RemoveTrackSend" and c[2] == M.Engine.taps.pre.track then removed = removed + 1 end
+    if c[1] == "CreateTrackSend" then made = made + 1 end
+    if c[1] == "DeleteTrack" then deleted = deleted + 1 end
+  end
+  eq(removed, 1, "Pre-fader's send removed"); eq(made, 1, "Input's send made"); eq(deleted, 0, "no hidden track deleted")
+  eq(M.Engine.taps.pre ~= nil, true, "Pre-fader's hidden track is kept")
+end)
+
+test("switching the level resets the holds and the clip count", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { post = OVER, ["in"] = QUIET }
+  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
+  assert(M.State.clip_count > 0, "clips at Post-fader")
+  M.State.points["in"].max_peak, M.State.points["in"].max_rms = -5, -5   -- left from an earlier time on Input
+  M.State.balance_val, M.State.balance_val_fast = 5, 5
+  M.Logic.set_point(M.State, "in", false)
+  frame(M, env)
+  eq(M.State.clip_count, 0, "clip count"); eq(#M.State.clip_log, 0, "clip log")
+  near(M.State.points["in"].max_peak, -150, 0.01, "Input's Max peak")
+  near(M.State.points["in"].max_rms, -150, 0.01, "Input's Max RMS")
+  near(M.State.balance_val, 0, 1e-9, "slow balance"); near(M.State.balance_val_fast, 0, 1e-9, "fast balance")
+end)
+
+test("the holds are reset once on a switch, not every frame", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  M.Logic.set_point(M.State, "in", false)
+  frame(M, env)
+  M.State.points["in"].max_peak = -5   -- a mark that only a second reset would wipe
+  frame(M, env)
+  near(M.State.points["in"].max_peak, -5, 0.01, "not reset again")
+end)
+
+test("clips are counted at the active level only", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { ["in"] = OVER, post = QUIET }
+  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
+  eq(M.State.clip_count, 0)
+end)
+
+test("a level is saved when it changes and not otherwise", function()
   local M, env = load_meter()
   frame(M, env); env.calls = {}
   frame(M, env)
   eq(#ext_writes(env), 0, "nothing changed, nothing written")
-  M.Logic.toggle_point(M.State, "in")
+  M.Logic.set_point(M.State, "in", false)
   frame(M, env)
   local writes = ext_writes(env)
-  eq(writes[1][3], "S_show_in"); eq(writes[1][4], "true"); eq(#writes, 1)
-end)
-
-test("a saved state with every point off comes back as Post-fader only", function()
-  local M = load_meter({ ext = { S_show_in = "false", S_show_pre = "false", S_show_post = "false" } })
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "post")
+  eq(writes[1][3], "S_point"); eq(writes[1][4], "in"); eq(#writes, 1)
 end)
 
 test("a change on the very first frame is saved", function()
   local M, env = load_meter()
-  M.Logic.toggle_point(M.State, "in")
+  M.Logic.set_point(M.State, "pre", false)
   frame(M, env)
   local writes = ext_writes(env)
-  eq(#writes, 1); eq(writes[1][3], "S_show_in"); eq(writes[1][4], "true")
+  eq(#writes, 1); eq(writes[1][3], "S_point"); eq(writes[1][4], "pre")
 end)
+
+-- Engine
 
 test("routing: Post-fader on a normal track needs one hidden track and one send", function()
   local M = load_meter()
@@ -560,9 +694,8 @@ test("a hidden track that vanished is rebuilt", function()
   eq(inserted, 1)
 end)
 
-test("closing removes the sends and keeps the hidden tracks", function()
+test("closing removes the send and keeps the hidden tracks", function()
   local M, env = load_meter()
-  M.State.show_in = true
   env.selected = { name = "A" }
   for _ = 1, 6 do frame(M, env) end
   env.calls = {}
@@ -572,7 +705,7 @@ test("closing removes the sends and keeps the hidden tracks", function()
     assert(c[1] ~= "DeleteTrack", "a hidden track was deleted on close")
     if c[1] == "RemoveTrackSend" then unsent = unsent + 1 end
   end
-  eq(unsent, 2)
+  eq(unsent, 1)
 end)
 
 test("a locked track is found again by its GUID", function()
@@ -591,21 +724,21 @@ test("a locked track is found again by its GUID", function()
   eq(M.Engine.metered_track(), again)
 end)
 
-test("each shown point reads its own hidden track", function()
-  local M, env = load_meter()
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  env.tap_levels = {
+test("each level reads its own hidden track", function()
+  local levels = {
     ["in"] = { [0] = amp(-6),    [1] = amp(-12),   [1024] = amp(-9.01),  [1025] = amp(-15.01) },
     pre    = { [0] = amp(-26.07), [1] = amp(-32.07), [1024] = amp(-29.08), [1025] = amp(-35.08) },
     post   = { [0] = amp(-38.07), [1] = amp(-44.07), [1024] = amp(-41.08), [1025] = amp(-47.08) },
   }
-  for _ = 1, WARM do frame(M, env) end
-  near(M.State.points["in"].max_peak, -6.0, 0.01)
-  near(M.State.points.pre.max_peak, -26.07, 0.01)
-  near(M.State.points.post.max_peak, -38.07, 0.01)
-  near(M.State.points["in"].rms_l, -9.01, 0.01)
-  near(M.State.points.post.rms_l, -41.08, 0.01)
+  local want = { ["in"] = { -6.0, -9.01 }, pre = { -26.07, -29.08 }, post = { -38.07, -41.08 } }
+  for id, w in pairs(want) do
+    local M, env = load_meter({ ext = { S_point = id } })
+    env.selected = { name = "A" }
+    env.tap_levels = levels
+    for _ = 1, WARM do frame(M, env) end
+    near(M.State.points[id].max_peak, w[1], 0.01, id .. " peak")
+    near(M.State.points[id].rms_l, w[2], 0.01, id .. " RMS")
+  end
 end)
 
 test("RMS is never derived from the peak", function()
@@ -617,133 +750,16 @@ test("RMS is never derived from the peak", function()
   near(M.State.points.post.rms_l, -150, 0.01)
 end)
 
-test("the master is read from its own meter, Post-fader only", function()
-  local M, env = load_meter()
-  M.State.show_in = true
-  env.master_selected = true
-  env.levels = { [0] = amp(-3), [1] = amp(-3), [1024] = amp(-14), [1025] = amp(-14) }
-  for _ = 1, 8 do frame(M, env) end
-  near(M.State.points.post.max_peak, -3, 0.01)
-  near(M.State.points["in"].max_peak, -150, 0.01)
-end)
-
-test("clips are counted at the watched point only", function()
-  local M, env = load_meter()
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.play_state = 1
-  env.tap_levels = { ["in"] = OVER, post = QUIET }
-  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
-  eq(M.State.watched, "post"); eq(M.State.clip_count, 0)
-end)
-
-test("the clip count clears when the watched point changes", function()
-  local M, env = load_meter()
-  env.selected = { name = "A" }
-  env.play_state = 1
-  env.tap_levels = { post = OVER, ["in"] = QUIET }
-  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
-  assert(M.State.clip_count > 0)
-  M.Logic.toggle_point(M.State, "in"); M.Logic.toggle_point(M.State, "post")
+test("a locked track that is removed unlocks the meter", function()
+  local M, env = load_meter({ visible = true })
+  local a = { name = "A" }
+  env.selected = a
+  env.shortcuts = { [reaper.ImGui_Key_L()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.is_locked, true)
+  a.dead = true; env.selected = nil; env.change_count = 2
   frame(M, env)
-  eq(M.State.watched, "in"); eq(M.State.clip_count, 0)
-  eq(M.State.status.text, "Clip count cleared: now watching Input.")
-end)
-
-test("a point that is switched off forgets its holds", function()
-  local M, env = load_meter()
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
-  M.Logic.toggle_point(M.State, "in")
-  frame(M, env)
-  near(M.State.points["in"].max_peak, -150, 0.01)
-end)
-
-test("the first frame posts no status note", function()
-  local M, env = load_meter()
-  env.selected = { name = "A" }
-  frame(M, env)
-  eq(M.State.status.text, "", "nothing is announced on start")
-end)
-
-test("a point that is switched off is reset once, not every frame", function()
-  local M, env = load_meter()
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
-  M.Logic.toggle_point(M.State, "in")
-  frame(M, env)
-  near(M.State.points["in"].max_peak, -150, 0.01, "reset on the frame it turned off")
-  M.State.points["in"].max_peak = -5   -- a mark that only a second reset would wipe
-  frame(M, env)
-  near(M.State.points["in"].max_peak, -5, 0.01, "not reset again")
-end)
-
-test("the balance starts from the centre when the watched point changes", function()
-  local M, env = load_meter()
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
-  M.State.balance_val, M.State.balance_val_fast = 5, 5
-  M.Logic.toggle_point(M.State, "in"); M.Logic.toggle_point(M.State, "post")
-  frame(M, env)
-  eq(M.State.watched, "in")
-  near(M.State.balance_val, 0, 1e-9, "slow balance")
-  near(M.State.balance_val_fast, 0, 1e-9, "fast balance")
-end)
-
-test("status notes use the design's words, first match first", function()
-  local L = load_meter().Logic
-  eq(L.standing_note({ is_master = true, shown = { "in" } }), "Master track: turn on Post-fader to meter it.")
-  eq(L.standing_note({ is_master = true, shown = { "in", "post" } }), "Master track: only Post-fader is available.")
-  eq(L.standing_note({ is_master = true, shown = { "post" } }), nil)
-  eq(L.standing_note({ shown = { "in", "post" }, has_instrument = true }),
-     "Instrument track: Input meters audio only, MIDI is not shown.")
-  eq(L.standing_note({ shown = { "post" }, has_instrument = true }), nil)
-  eq(L.standing_note({ shown = { "in" }, armed_unmonitored = true }), "Turn on record monitoring to meter live input.")
-end)
-
-test("a short message shows for three seconds, then the standing note returns", function()
-  local M = load_meter()
-  local info = { is_master = true, shown = { "in", "post" } }
-  M.State.status = { text = "Holds reset.", until_time = 103 }
-  eq(M.Logic.status_text(M.State, info, 102.9), "Holds reset.")
-  eq(M.Logic.status_text(M.State, info, 103.1), "Master track: only Post-fader is available.")
-  eq(M.Logic.status_text(M.State, { shown = { "post" } }, 103.1), "")
-end)
-
-test("levels are written the REAPER way", function()
-  local L = load_meter().Logic
-  eq(L.fmt_db(-150), "-inf"); eq(L.fmt_db(-38.14), "-38.1"); eq(L.fmt_db(1.04), "+1.0"); eq(L.fmt_db(-38.14, 0), "-38")
-  eq(L.to_target(-19, -18, false), "–"); eq(L.to_target(-150, -18, true), "–")
-  eq(L.clip_label(0), "0 clips"); eq(L.clip_label(1), "1 clip"); eq(L.clip_label(12, true), "12")
-  eq(L.balance_text(0.02), "Centred"); eq(L.balance_text(-0.4), "Left by 0.4 dB"); eq(L.balance_text(0.4), "Right by 0.4 dB")
-end)
-
-test("bar colours follow the target, red only from 0 dB", function()
-  local L = load_meter().Logic
-  local c, o = L.zone_edges(-18, true, -6);  eq(c, -17); eq(o, -15)
-  c, o = L.zone_edges(-18, false, -6);       eq(c, -6);  eq(o, nil)
-  c, o = L.zone_edges(-2, true, -6);         eq(c, -1);  eq(o, nil)
-  c, o = L.zone_edges(-0.5, true, -6);       eq(c, nil); eq(o, nil)
-end)
-
-test("the target snaps and stays inside the range", function()
-  local L = load_meter().Logic
-  eq(L.snap_target(-17.8, false, -60, 0), -18.0)
-  near(L.snap_target(-17.84, true, -60, 0), -17.8, 1e-9)
-  eq(L.snap_target(4, false, -60, 0), 0); eq(L.snap_target(-90, false, -60, 0), -60)
-end)
-
-test("readouts and labels shrink with the width", function()
-  local L = load_meter().Logic
-  eq(L.show_row_form(230, 210), "full"); eq(L.show_row_form(210, 210), "full")
-  eq(L.show_row_form(200, 210), "short")
-  eq(L.layout_mode(600, 400), "stack"); eq(L.layout_mode(120, 400), "strip")
-  eq(L.point_available("in", true), false); eq(L.point_available("post", true), true)
+  eq(M.State.is_locked, false)
 end)
 
 test("a point reads silence until its send comes from the metered track", function()
@@ -809,285 +825,6 @@ test("a hidden-track setting that reads wrong is put back after a project change
   env.now = env.now + 1
   frame(M, env)
   eq(vol_writes(), 1, "after the project change")
-end)
-
-test("the theme has the meter window sizes", function()
-  local L = load_meter().Theme.layout
-  eq(L.win_meter.w, 360); eq(L.win_meter.h, 720)
-  eq(L.win_meter_min.w, 240); eq(L.win_meter_min.h, 140)
-end)
-
-test("with no track the window says what to do", function()
-  local M, env = load_meter({ visible = true })
-  frame(M, env)
-  assert(table.concat(env.texts, "|"):find("Select a track to meter it.", 1, true))
-end)
-
-test("keys 1, 2 and 3 switch the points", function()
-  local M, env = load_meter({ visible = true })
-  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
-  frame(M, env); env.shortcuts = {}
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in,post")
-  env.shortcuts = { [reaper.ImGui_Key_3()] = true }
-  frame(M, env); env.shortcuts = {}
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
-  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
-  frame(M, env)
-  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
-  eq(M.State.status.text, "At least one level stays on.")
-end)
-
-test("Space goes to REAPER's transport", function()
-  local M, env = load_meter({ visible = true })
-  env.shortcuts = { [reaper.ImGui_Key_Space()] = true }
-  frame(M, env)
-  local sent
-  for _, c in ipairs(env.calls) do if c[1] == "Main_OnCommand" then sent = c[2] end end
-  eq(sent, 40044)
-end)
-
-test("Esc closes a floating window and leaves a docked one", function()
-  local M, env = load_meter({ visible = true, docked = true })
-  env.shortcuts = { [reaper.ImGui_Key_Escape()] = true }
-  frame(M, env)
-  eq(env.deferred, true, "docked: the loop goes on")
-  env.docked = false; env.deferred = false
-  frame(M, env)
-  eq(env.deferred, false, "floating: the loop ends")
-end)
-
-test("the main window pushes no colour of its own making", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  frame(M, env)
-  for _, p in ipairs(env.pushed) do
-    assert(p[2] ~= M.VisualSettings.Color_Background, "old window background still pushed")
-  end
-end)
-
-test("a locked track that is removed unlocks the meter and says so", function()
-  local M, env = load_meter({ visible = true })
-  local a = { name = "A" }
-  env.selected = a
-  env.shortcuts = { [reaper.ImGui_Key_L()] = true }
-  frame(M, env); env.shortcuts = {}
-  eq(M.State.is_locked, true)
-  a.dead = true; env.selected = nil; env.change_count = 2
-  frame(M, env)
-  eq(M.State.is_locked, false)
-  eq(M.State.status.text, "Locked track was removed.")
-end)
-
-test("the master note shows in the status line", function()
-  local M, env = load_meter({ visible = true, master_selected = true })
-  M.State.show_in = true
-  frame(M, env)
-  assert(table.concat(env.texts, "|"):find("Master track: only Post-fader is available.", 1, true))
-end)
-
-local function drawn(env) return "|" .. table.concat(env.texts, "|") .. "|" end
-
-test("each shown point draws its own captioned group", function()
-  local M, env = load_meter({ visible = true })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|INPUT|", 1, true) and t:find("|PRE-FADER|", 1, true) and t:find("|POST-FADER|", 1, true))
-  assert(t:find("STEREO BALANCE · POST-FADER", 1, true))
-end)
-
-test("readouts show the level of their own point", function()
-  local M, env = load_meter({ visible = true })
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.tap_levels = { ["in"] = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-9), [1025] = amp(-9) },
-                     post = { [0] = amp(-38.1), [1] = amp(-38.1), [1024] = amp(-41.1), [1025] = amp(-41.1) } }
-  for _ = 1, WARM do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|-6.0|", 1, true) and t:find("|-38.1|", 1, true))
-end)
-
-test("the target box appears only while a target is on", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  assert(not drawn(env):find("|–|", 1, true), "no target, no box")
-  M.State.tgt_rms_active = true
-  env.texts = {}; frame(M, env)
-  local dashes = 0
-  for _, t in ipairs(env.texts) do if t == "–" then dashes = dashes + 1 end end
-  eq(dashes, 2, "silence: a dash in the MAX half and in the rolling half of the RMS pair")
-end)
-
-test("the target box shows the target minus Max and the target minus the rolling hold", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  env.levels = QUIET   -- RMS -40: the rolling hold
-  M.State.tgt_rms_active, M.State.tgt_rms_db = true, -18
-  for _ = 1, WARM do frame(M, env) end
-  M.State.points.post.max_rms = -16.4   -- a louder moment earlier on: Max keeps it
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|-1.6|", 1, true), "Max is 1.6 dB over the target: " .. t)
-  assert(t:find("|+22.0|", 1, true), "the rolling hold is 22 dB under the target: " .. t)
-end)
-
-test("on the master, Input says why it is empty", function()
-  local M, env = load_meter({ visible = true, master_selected = true })
-  M.State.show_in = true
-  frame(M, env)
-  assert(drawn(env):find("The master track has no input level.", 1, true))
-end)
-
-test("a click on a MAX box resets that column's Max and nothing else", function()
-  local M, env = load_meter({ visible = true })
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, WARM do frame(M, env) end
-  env.click = "max_post_peak"
-  frame(M, env)
-  near(M.State.points.post.max_peak, -150, 0.01, "peak Max restarted (measuring runs before drawing)")
-  near(M.State.points.post.roll_peak, -30, 0.01, "the rolling window of the same column goes on")
-  assert(M.State.points.post.max_rms > -100, "the RMS column keeps its Max")
-  near(M.State.points["in"].max_peak, -30, 0.01, "Input keeps its Max")
-end)
-
-test("a click on a rolling box restarts that column's rolling window and nothing else", function()
-  local M, env = load_meter({ visible = true })
-  M.State.show_in = true
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, WARM do frame(M, env) end
-  env.click = "roll_post_peak"
-  frame(M, env)
-  near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
-  near(M.State.points.post.max_peak, -30, 0.01, "the Max of the same column stays")
-  near(M.State.points["in"].max_peak, -30, 0.01, "Input keeps its Max")
-  near(M.State.points["in"].roll_peak, -30, 0.01, "Input keeps its rolling hold")
-  near(M.State.points.post.roll_rms, -40, 0.01, "the RMS column keeps its rolling hold")
-end)
-
-test("a short, wide window uses the strip layout and still draws every group", function()
-  local M, env = load_meter({ visible = true, win_w = 1200, win_h = 150 })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|INPUT|", 1, true) and t:find("|POST-FADER|", 1, true))
-  assert(not t:find("BALANCE", 1, true))
-end)
-
-test("in strip layout every pair has its rolling box and the balance is left out", function()
-  local M, env = load_meter({ visible = true, win_w = 1200, win_h = 150 })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local rolls = 0
-  for _, t in ipairs(env.texts) do if t == "3 S" then rolls = rolls + 1 end end
-  eq(rolls, 6, "one rolling box per pair, two pairs per group")
-  assert(not drawn(env):find("BALANCE", 1, true), "balance is not drawn in the strip")
-end)
-
-test("the narrow Show row form shortens the group captions", function()
-  local M, env = load_meter({ visible = true, win_w = 110, win_h = 900 })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|IN|", 1, true) and t:find("|PRE|", 1, true) and t:find("|POST|", 1, true), t)
-  assert(not t:find("|INPUT|", 1, true) and not t:find("|PRE-FADER|", 1, true), t)
-end)
-
-test("a column narrower than PEAK is headed PK", function()
-  local M, env = load_meter({ visible = true, win_w = 200, win_h = 900 })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|PK|", 1, true) and not t:find("|PEAK|", 1, true), t)
-  local W, w_env = load_meter({ visible = true })
-  w_env.selected = { name = "A" }
-  for _ = 1, 8 do frame(W, w_env) end
-  w_env.texts = {}; frame(W, w_env)
-  assert(drawn(w_env):find("|PEAK|", 1, true), "a wide column keeps PEAK")
-end)
-
-test("a narrow window draws without an error at three points", function()
-  local M, env = load_meter({ visible = true, win_w = 260, win_h = 900 })
-  M.State.show_in, M.State.show_pre = true, true
-  env.selected = { name = "A long track name that will not fit" }
-  for _ = 1, 8 do frame(M, env) end
-end)
-
-test("a level just under zero is written without a minus sign", function()
-  local L = load_meter().Logic
-  eq(L.fmt_db(-0.04), "0.0"); eq(L.fmt_db(-0.4, 0), "0"); eq(L.fmt_db(0.04), "0.0"); eq(L.fmt_db(0), "0.0")
-end)
-
-test("keys 1 and 2 on the master say why nothing changes", function()
-  local M, env = load_meter({ visible = true, master_selected = true })
-  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
-  frame(M, env)
-  eq(M.State.show_in, false, "Input stays off")
-  eq(M.State.status.text, "Master track: only Post-fader is available.")
-end)
-
-test("a track with no name shows as Track and its number", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "" }
-  frame(M, env)
-  assert(drawn(env):find("|1 · Track 1|", 1, true), drawn(env))
-end)
-
-test("the track name is skipped when not even one letter fits", function()
-  local M, env = load_meter({ visible = true, win_w = 150 })
-  env.selected = { name = "Long" }
-  frame(M, env)
-  local t = drawn(env)
-  assert(not t:find("Long", 1, true) and not t:find("…", 1, true), t)
-  env.click = "###lock"
-  frame(M, env)
-  eq(M.State.is_locked, true, "Lock is still drawn and works")
-end)
-
-test("Settings lists only what still does something", function()
-  local M, env = load_meter({ visible = true })
-  M.State.show_settings = true
-  frame(M, env)
-  local t = "|" .. table.concat(env.texts, "|") .. "|"
-  for _, gone in ipairs({ "Safe Zone", "Warning Zone", "Clip Zone", "Target Line", "Meter Background",
-                          "Window Background", "Unselected Dim Opacity", "Column Gap (px)",
-                          "Marker Size", "Box Indent (px)", "Box Opacity" }) do
-    assert(not t:find("|" .. gone .. "|", 1, true), gone .. " is still in Settings")
-  end
-  assert(t:find("|Meter Range|", 1, true) and t:find("|Min dB|", 1, true) and t:find("|Max dB|", 1, true))
-  assert(t:find("1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.", 1, true))
-  assert(t:find("RMS is measured by REAPER; its window follows REAPER's own meter setting.", 1, true))
-  assert(t:find("|Active Tab|", 1, true), "the tab colours stay")
-end)
-
-test("the removed settings are no longer kept or saved", function()
-  local M, env = load_meter({ visible = true })
-  for _, k in ipairs({ "column_gap", "rms_db_min", "rms_db_max", "tgt_marker_size", "tgt_marker_indent",
-                       "tgt_marker_bg_alpha" }) do eq(M.State[k], nil, k) end
-  for _, k in ipairs({ "Color_Safe", "Color_Warn", "Color_TargetLine", "Color_MeterBG", "Dim_Opacity_Pct" }) do
-    eq(M.VisualSettings[k], nil, k)
-  end
-  M.State.peak_db_min = -40
-  frame(M, env)
-  for _, w in ipairs(ext_writes(env)) do
-    assert(not w[3]:find("column_gap") and not w[3]:find("rms_db") and not w[3]:find("tgt_marker")
-           and not w[3]:find("Color_Safe") and not w[3]:find("Dim_Opacity"), "still saved: " .. w[3])
-  end
 end)
 
 test("after the send moves, the old level never reaches the new track's Max", function()
@@ -1164,73 +901,208 @@ test("a duplicate hidden track is deleted only when it is empty", function()
   eq(M.Engine.taps.post.track, keep)
 end)
 
--- Amendment A: track-colour top bar, readout boxes, target box, text size
+test("after a play start, a level present only while the meters settle never reaches Max", function()
+  local M, env = load_meter()
+  env.selected = { name = "B" }
+  env.tap_levels = { post = QUIET }
+  for _ = 1, WARM do frame(M, env) end        -- stopped; the send has settled
+  near(M.State.points.post.max_peak, -30, 0.01, "read while stopped")
+  env.play_state = 1
+  env.tap_levels = { post = OVER }            -- the hidden track still holds the last track's level
+  for i = 0, 44 do
+    if i == 14 then env.tap_levels = { post = QUIET } end   -- gone well inside the engine's SETTLE (0.5 s)
+    env.play_pos = i / 30
+    frame(M, env)
+    local p = M.State.points.post
+    assert(p.max_peak <= -30 + 0.01 and p.max_rms <= -30 + 0.01, "Max read the stale level at frame " .. i)
+    assert(p.roll_peak <= -30 + 0.01 and p.peak_l <= -30 + 0.01, "bar or rolling hold read the stale level at frame " .. i)
+  end
+  eq(M.State.clip_count, 0, "no clip logged")
+  near(M.State.points.post.max_peak, -30, 0.01, "read once the meters settled")
+  near(M.State.points.post.max_rms, -40, 0.5)
+end)
+
+-- Keys and window
+
+test("Space goes to REAPER's transport", function()
+  local M, env = load_meter({ visible = true })
+  env.shortcuts = { [reaper.ImGui_Key_Space()] = true }
+  frame(M, env)
+  local sent
+  for _, c in ipairs(env.calls) do if c[1] == "Main_OnCommand" then sent = c[2] end end
+  eq(sent, 40044)
+end)
+
+test("Esc closes a floating window and leaves a docked one", function()
+  local M, env = load_meter({ visible = true, docked = true })
+  env.shortcuts = { [reaper.ImGui_Key_Escape()] = true }
+  frame(M, env)
+  eq(env.deferred, true, "docked: the loop goes on")
+  env.docked = false; env.deferred = false
+  frame(M, env)
+  eq(env.deferred, false, "floating: the loop ends")
+end)
+
+test("the main window uses the script's own background colour", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  local bg
+  for _, p in ipairs(env.pushed) do if p[1] == "ImGui_Col_WindowBg" then bg = bg or p[2] end end
+  eq(bg, M.VisualSettings.Color_Background)
+end)
+
+local function drawn(env) return "|" .. table.concat(env.texts, "|") .. "|" end
+
+test("with no track the header says so", function()
+  local M, env = load_meter({ visible = true })
+  frame(M, env)
+  assert(drawn(env):find("|No Track Selected|", 1, true), drawn(env))
+end)
+
+test("a track with no name shows as Track and its number", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "" }
+  frame(M, env)
+  assert(drawn(env):find("|Track 1|", 1, true), drawn(env))
+end)
+
+test("the readouts show the active level's values", function()
+  local M, env = load_meter({ visible = true, ext = { S_point = "in" } })
+  env.selected = { name = "A" }
+  env.tap_levels = { ["in"] = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-9), [1025] = amp(-9) },
+                     post = { [0] = amp(-38.1), [1] = amp(-38.1), [1024] = amp(-41.1), [1025] = amp(-41.1) } }
+  for _ = 1, WARM do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|-6.0|", 1, true) and t:find("|-9.0|", 1, true), t)
+  assert(not t:find("|-38.1|", 1, true), "Post-fader is not shown")
+end)
+
+test("each pair has an infinite and a rolling readout", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local seen = {}
+  for _, t in ipairs(env.texts) do seen[t] = (seen[t] or 0) + 1 end
+  eq(seen["∞"], 2); eq(seen["↻"], 2); eq(seen["PEAK"], 1); eq(seen["RMS"], 1)
+end)
+
+test("the target marker appears only while a target is on", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  assert(not drawn(env):find("|---|", 1, true), "no target, no marker")
+  M.State.tgt_rms_active = true
+  env.texts = {}; frame(M, env)
+  local dashes = 0
+  for _, t in ipairs(env.texts) do if t == "---" then dashes = dashes + 1 end end
+  eq(dashes, 2, "silence: a dash in the infinite and in the rolling half of the RMS marker")
+end)
+
+test("the target marker shows the target minus the infinite and the rolling hold", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.levels = QUIET   -- RMS -40: the rolling hold
+  env.play_state = 1   -- the rolling readout shows while playing, as in the original meter
+  M.State.tgt_rms_active, M.State.tgt_rms_db = true, -18
+  for i = 1, WARM * 2 do env.play_pos = i / 30; frame(M, env) end
+  M.State.points.post.max_rms = -16.4   -- a louder moment earlier on: the infinite hold keeps it
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|-1.6|", 1, true), "1.6 dB over the target: " .. t)
+  assert(t:find("|+22.0|", 1, true), "the rolling hold is 22 dB under the target: " .. t)
+end)
+
+test("a click on the infinite box resets that column's hold and nothing else", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, WARM do frame(M, env) end
+  env.click = "PEAK_inf_btn"
+  frame(M, env)
+  near(M.State.points.post.max_peak, -150, 0.01, "peak hold restarted (measuring runs before drawing)")
+  near(M.State.points.post.roll_peak, -30, 0.01, "the rolling window of the same column goes on")
+  assert(M.State.points.post.max_rms > -100, "the RMS column keeps its hold")
+end)
+
+test("a click on a rolling box restarts that column's rolling window and nothing else", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, WARM do frame(M, env) end
+  env.click = "PEAK_roll_btn"
+  frame(M, env)
+  near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
+  near(M.State.points.post.max_peak, -30, 0.01, "the infinite hold of the same column stays")
+  near(M.State.points.post.roll_rms, -40, 0.01, "the RMS column keeps its rolling hold")
+end)
+
+test("the padlock in the name pill locks and unlocks", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  env.click = "lock_btn"
+  frame(M, env)
+  eq(M.State.is_locked, true)
+  frame(M, env)
+  eq(M.State.is_locked, false)
+  env.selected = nil
+  frame(M, env); frame(M, env)
+  eq(M.State.is_locked, false, "no track: the padlock is not drawn")
+end)
+
+test("a narrow window draws without an error at every text size", function()
+  for size = 1, 3 do
+    local M, env = load_meter({ visible = true, win_w = 120, win_h = 300, ext = { S_text_size = tostring(size) } })
+    env.selected = { name = "A long track name that will not fit" }
+    M.State.tgt_peak_active, M.State.tgt_rms_active = true, true
+    for _ = 1, 8 do frame(M, env) end
+  end
+end)
+
+-- Plain functions
+
+test("levels are written the REAPER way", function()
+  local L = load_meter().Logic
+  eq(L.fmt_db(-150), "-inf"); eq(L.fmt_db(-38.14), "-38.1"); eq(L.fmt_db(1.04), "+1.0")
+  eq(L.to_target(-19, -18, false), "---"); eq(L.to_target(-150, -18, true), "---")
+end)
+
+test("a level just under zero is written without a minus sign", function()
+  local L = load_meter().Logic
+  eq(L.fmt_db(-0.04), "0.0"); eq(L.fmt_db(0.04), "0.0"); eq(L.fmt_db(0), "0.0")
+end)
 
 test("the target distance is the target minus the hold", function()
   local L = load_meter().Logic
   eq(L.to_target(-21.2, -18, true), "+3.2", "3.2 dB under the target: add 3.2")
   eq(L.to_target(-16.4, -18, true), "-1.6", "1.6 dB over the target")
   eq(L.to_target(-18.04, -18, true), "0.0", "on target")
-  eq(L.to_target(-150, -18, true), "–", "silence")
-  eq(L.to_target(-21.2, -18, false), "–", "target off")
+  eq(L.to_target(-150, -18, true), "---", "silence")
+  eq(L.to_target(-21.2, -18, false), "---", "target off")
 end)
 
-test("value sizes step down from the scaled size to the small one", function()
+test("bar colours follow the target as in the original meter", function()
   local L = load_meter().Logic
-  eq(table.concat(L.size_steps(32, 16, 13, 11), ","), "32,16,13,11")
-  eq(table.concat(L.size_steps(16, 16, 13, 11), ","), "16,13,11", "Normal: the scaled size is the base")
-  eq(table.concat(L.size_steps(21, 14, 13, 11), ","), "21,14,13,11")
+  local w, c = L.zone_edges(-18, true, -6);  eq(w, -17); eq(c, -15)
+  w, c = L.zone_edges(-18, false, -6);       eq(w, -6);  eq(c, 0)
 end)
 
-test("readout boxes take the first size that fits, then whole dB, then one over the other", function()
+test("a level is available on the master only at Post-fader", function()
   local L = load_meter().Logic
-  local w1, w0 = { 80, 44, 36, 28 }, 20   -- "-88.8" at each step, "-88" at the smallest
-  local form, step, dec = L.readout_form(100, 204, w1, w0); eq(form, "side"); eq(step, 1); eq(dec, 1)
-  form, step, dec = L.readout_form(60, 124, w1, w0);        eq(form, "side"); eq(step, 2); eq(dec, 1)
-  form, step, dec = L.readout_form(30, 64, w1, w0);         eq(form, "side"); eq(step, 4); eq(dec, 1)
-  form, step, dec = L.readout_form(24, 52, w1, w0);         eq(form, "side"); eq(step, 4); eq(dec, 0)
-  form, step, dec = L.readout_form(15, 34, w1, w0);         eq(form, "stack"); eq(step, 4); eq(dec, 1)
-  form, step, dec = L.readout_form(10, 24, w1, w0);         eq(form, "stack"); eq(step, 4); eq(dec, 0)
-  form, step, dec = L.readout_form(8, 18, w1, w0);          eq(form, "stack"); eq(step, 4); eq(dec, 0)
-  form, step, dec = L.readout_form(nil, 50, w1, w0);        eq(form, "stack"); eq(step, 2); eq(dec, 1)   -- the strip
+  eq(L.point_available("in", true), false); eq(L.point_available("pre", true), false)
+  eq(L.point_available("post", true), true); eq(L.point_available("in", false), true)
 end)
 
-test("the target box drops its labels, then itself, when it does not fit", function()
+test("a scaled value steps down to the unscaled size when it does not fit", function()
   local L = load_meter().Logic
-  local steps = { { w = 60, h = 28 }, { w = 40, h = 14 }, { w = 36, h = 13 }, { w = 30, h = 11 } }
-  local step, labels = L.target_box_form(70, 200, steps, 22, 11, 6); eq(step, 1); eq(labels, true)
-  step, labels = L.target_box_form(38, 200, steps, 22, 11, 6);       eq(step, 3); eq(labels, true)
-  step, labels = L.target_box_form(70, 30, steps, 22, 11, 6);        eq(step, 3); eq(labels, true)   -- too tall above
-  step, labels = L.target_box_form(30, 200, steps, 22, 11, 6);       eq(step, 4); eq(labels, true)
-  step, labels = L.target_box_form(30, 20, steps, 22, 11, 6);        eq(step, 4); eq(labels, false)
-  step, labels = L.target_box_form(30, 200, steps, 32, 11, 6);       eq(step, 4); eq(labels, false)
-  eq(L.target_box_form(25, 200, steps, 22, 11, 6), nil, "values too wide: the line only")
-  eq(L.target_box_form(30, 10, steps, 22, 11, 6), nil, "values too tall: the line only")
-end)
-
-local function number_dbs(list)
-  local out = {}
-  for _, n in ipairs(list) do out[#out + 1] = n.db .. "@" .. n.y end
-  return table.concat(out, " ")
-end
-
-test("a scale number is skipped when it does not fit the pair or touches the target box", function()
-  local L = load_meter().Logic
-  local marks = { { db = 0, y = 100, w = 20 }, { db = -6, y = 130, w = 20 }, { db = -12, y = 160, w = 26 },
-                  { db = -18, y = 190, w = 26 }, { db = -60, y = 300, w = 26 } }
-  local a = { pair_w = 30, text_h = 12, top = 100, bottom = 300, db_min = -60, db_max = 0 }
-  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -12@154 -18@184 -60@288", "centred on its line, kept inside the bars")
-  a.pair_w = 22
-  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124", "the wider numbers do not fit")
-  a.pair_w, a.box_top, a.box_bottom = 30, 150, 175
-  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -18@184 -60@288", "-12 is under the target box")
-  a.box_top, a.box_bottom = 136, 150
-  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -12@154 -18@184 -60@288", "-6 touches the target box")
-  a.box_top, a.box_bottom, a.db_min = nil, nil, -12
-  eq(number_dbs(L.scale_numbers(marks, a)), "0@100 -6@124 -12@154", "outside the meter's range")
-  a.db_min = -60
-  local close = { { db = 0, y = 100, w = 20 }, { db = -6, y = 105, w = 20 }, { db = -12, y = 118, w = 20 } }
-  eq(number_dbs(L.scale_numbers(close, a)), "0@100 -12@112", "a number that would overlap the one above is skipped")
+  eq(L.fit_size(28, 14, 60, 70), 28, "fits")
+  eq(L.fit_size(28, 14, 70, 70), 28, "just fits")
+  eq(L.fit_size(28, 14, 71, 70), 14, "too wide: the unscaled size")
+  eq(L.fit_size(14, 14, 90, 70), 14, "Normal stays Normal")
 end)
 
 test("MAX resets Max only, the rolling box restarts the rolling window only", function()
@@ -1248,6 +1120,8 @@ test("MAX resets Max only, the rolling box restarts the rolling window only", fu
   eq(p.roll_rms, -150); eq(p.disp_roll_rms, -150); eq(p.history[1].rms, -150)
   eq(p.max_rms, -9, "Max stays"); eq(p.roll_peak, -4); eq(p.history[1].peak, -4); eq(p.max_peak, -3)
 end)
+
+-- Text size and settings
 
 test("text size is Normal at first, is restored, and a value that is not 1, 2 or 3 reads as Normal", function()
   eq(load_meter().State.text_size, 1)
@@ -1268,162 +1142,41 @@ test("text size is saved when it changes", function()
   eq(#writes, 1); eq(writes[1][3], "S_text_size"); eq(writes[1][4], "2")
 end)
 
-test("the options menu offers the three text sizes", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  reaper.ImGui_BeginPopup = function(_, id) return id == "options" end
-  local items = {}
-  reaper.ImGui_MenuItem = function(_, label, _, selected)
-    items[#items + 1] = label .. (selected and "*" or "")
-    return label == "Extra large"
-  end
-  frame(M, env)
-  local t = "|" .. table.concat(items, "|") .. "|"
-  assert(t:find("|Stereo balance*|Normal*|Large|Extra large|", 1, true), t)
-  assert(drawn(env):find("|Text size|", 1, true), "the heading")
-  eq(M.State.text_size, 3, "a click on Extra large")
-end)
-
-test("the top bar has the track name and no title, and the Show row no label", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "Piano" }
-  M.State.tgt_rms_active = true
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local t = drawn(env)
-  assert(t:find("|1 · Piano|", 1, true), t)
-  for _, gone in ipairs({ "TRACK METER", "FANCY", "Show", "dB", "TGT", "Lock" }) do
-    assert(not t:find("|" .. gone .. "|", 1, true), gone .. " is still drawn")
-  end
-  assert(t:find("|Input|", 1, true) and t:find("|Post-fader|", 1, true), "the Show buttons stay")
-end)
-
-test("a floating window has a close button, a docked one has none", function()
-  local M, env = load_meter({ visible = true })
-  env.click = "##close"
-  frame(M, env)
-  eq(env.deferred, false, "floating: the click closes the window")
-  M, env = load_meter({ visible = true, docked = true })
-  env.click = "##close"
-  frame(M, env)
-  eq(env.deferred, true, "docked: there is no close button to click")
-end)
-
-test("the padlock in the name pill locks and unlocks", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  frame(M, env)
-  env.click = "###lock"
-  frame(M, env)
-  eq(M.State.is_locked, true)
-  frame(M, env)
-  eq(M.State.is_locked, false)
-  env.selected = nil
-  frame(M, env); frame(M, env)
-  eq(M.State.is_locked, false, "no track: the padlock is not drawn")
-end)
-
-test("one group has no caption, two have one each", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  assert(not drawn(env):find("|POST-FADER|", 1, true), "one group: no caption")
-  assert(drawn(env):find("STEREO BALANCE · POST-FADER", 1, true), "the balance still names its point")
-  M.State.show_in = true
-  for _ = 1, 3 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  assert(drawn(env):find("|INPUT|", 1, true) and drawn(env):find("|POST-FADER|", 1, true))
-end)
-
-test("each pair has a MAX box, a rolling box and its scale numbers", function()
-  local M, env = load_meter({ visible = true })
-  env.selected = { name = "A" }
-  for _ = 1, 8 do frame(M, env) end
-  env.texts = {}; frame(M, env)
-  local seen = {}
-  for _, t in ipairs(env.texts) do seen[t] = (seen[t] or 0) + 1 end
-  eq(seen["MAX"], 2); eq(seen["3 S"], 2)
-  eq(seen["-0-"], 2, "one per pair, centred across it"); eq(seen["-6-"], 2); eq(seen["-60-"], 2)
-end)
-
-test("the Shortcuts tab explains the boxes", function()
+test("Settings has the original controls, the level and the text size", function()
   local M, env = load_meter({ visible = true })
   M.State.show_settings = true
   frame(M, env)
   local t = drawn(env)
-  assert(t:find("|Click MAX : Reset that column's Max.|", 1, true))
-  assert(t:find("|Click 3 S : Restart that column's rolling window.|", 1, true))
-  assert(t:find("|MAX = highest since reset. 3 S = highest in the rolling window. "
-                .. "The target box shows how far each is from the target.|", 1, true))
-  assert(not t:find("Click the readouts", 1, true) and not t:find("TGT", 1, true))
-end)
-
--- Fix batch after the first real-REAPER test of Amendment A
-
-test("the strip's left column fits the top bar, up to a third of the window", function()
-  local L = load_meter().Logic
-  eq(L.strip_col_w(300, 150, 1200), 300, "the full name fits")
-  eq(L.strip_col_w(500, 150, 1200), 400, "capped at a third")
-  eq(L.strip_col_w(100, 150, 1200), 150, "never under the bar's least width")
-  eq(L.strip_col_w(500, 150, 300), 150, "the least width wins over the cap")
-end)
-
-test("the clip count shortens to the number before the name is cut", function()
-  local L = load_meter().Logic
-  eq(L.clip_short(false, 120, 150), false, "the name fits beside the long label")
-  eq(L.clip_short(false, 120, 120), false)
-  eq(L.clip_short(false, 121, 120), true, "the name would be cut")
-  eq(L.clip_short(true, 10, 150), true, "narrow window")
-end)
-
-test("the target box value is never larger than the readout value", function()
-  local L = load_meter().Logic
-  local steps = { { w = 60, h = 28 }, { w = 40, h = 14 }, { w = 36, h = 13 }, { w = 30, h = 11 } }
-  local step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 13); eq(step, 3); eq(labels, true)
-  step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 28);       eq(step, 1); eq(labels, true)
-  step, labels = L.target_box_form(70, 200, steps, 22, 11, 6, 11);       eq(step, 4); eq(labels, true)
-  step, labels = L.target_box_form(70, 20, steps, 22, 11, 6, 13);        eq(step, 4); eq(labels, false)
-end)
-
-test("a scale number too wide for the pair is drawn bare, or not at all", function()
-  local L = load_meter().Logic
-  local marks = { { db = 0, y = 100, w = 20, w_bare = 8 }, { db = -12, y = 160, w = 26, w_bare = 14 },
-                  { db = -18, y = 190, w = 26, w_bare = 14 } }
-  local a = { pair_w = 30, text_h = 12, top = 100, bottom = 300, db_min = -60, db_max = 0 }
-  local function forms(list)
-    local out = {}
-    for _, n in ipairs(list) do out[#out + 1] = n.db .. (n.bare and "b" or "") end
-    return table.concat(out, " ")
+  for _, label in ipairs({ "Safe Zone", "Warning Zone", "Clip Zone", "Target Line", "Meter Background",
+                           "Window Background", "Active Tab", "Inactive Tab", "Hovered Tab",
+                           "Unselected Dim Opacity", "Tooltip Font Size", "Settings Font Size", "Meter Text Size",
+                           "Column Gap (px)", "Show Stereo Balance Drift", "Max Range (+/- dB)",
+                           "Slow Drift Speed (sec)", "Fast Drift Speed (sec)", "Level", "Min DB", "Max DB",
+                           "Smoothing", "Meter Falloff (dB/s)", "Rolling Window (sec)",
+                           "Enable Peak Target by Default", "Default Peak Target (dB)",
+                           "Enable RMS Target by Default", "Default RMS Target (dB)",
+                           "Marker Size", "Box Indent (px)", "Box Opacity" }) do
+    assert(t:find("|" .. label .. "|", 1, true), label .. " is missing from Settings")
   end
-  eq(forms(L.scale_numbers(marks, a)), "0 -12 -18", "all fit in full")
-  a.pair_w = 22
-  eq(forms(L.scale_numbers(marks, a)), "0 -12b -18b", "the wide ones lose their dashes")
-  a.pair_w = 10
-  eq(forms(L.scale_numbers(marks, a)), "0b", "the wide ones do not fit even bare")
-  a.pair_w = 6
-  eq(forms(L.scale_numbers(marks, a)), "", "none fits")
+  for _, line in ipairs({ "1 / 2 / 3 : Meter Input / Pre-fader / Post-fader.",
+                          "Esc : Close the window when it is floating.",
+                          "Space : Your REAPER Space shortcut (Play/stop by default).",
+                          "R : Reset infinite and rolling meters.", "L : Lock/Unlock current track." }) do
+    assert(t:find("|" .. line .. "|", 1, true), line .. " is missing from the Shortcuts tab")
+  end
 end)
 
-test("after a play start, a level present only while the meters settle never reaches Max", function()
+test("the original settings are kept and saved", function()
   local M, env = load_meter()
-  env.selected = { name = "B" }
-  env.tap_levels = { post = QUIET }
-  for _ = 1, WARM do frame(M, env) end        -- stopped; the send has settled
-  near(M.State.points.post.max_peak, -30, 0.01, "read while stopped")
-  env.play_state = 1
-  env.tap_levels = { post = OVER }            -- the hidden track still holds the last track's level
-  for i = 0, 44 do
-    if i == 14 then env.tap_levels = { post = QUIET } end   -- gone well inside the engine's SETTLE (0.5 s)
-    env.play_pos = i / 30
-    frame(M, env)
-    local p = M.State.points.post
-    assert(p.max_peak <= -30 + 0.01 and p.max_rms <= -30 + 0.01, "Max read the stale level at frame " .. i)
-    assert(p.roll_peak <= -30 + 0.01 and p.peak_l <= -30 + 0.01, "bar or rolling hold read the stale level at frame " .. i)
-  end
-  eq(M.State.clip_count, 0, "no clip logged")
-  near(M.State.points.post.max_peak, -30, 0.01, "read once the meters settled")
-  near(M.State.points.post.max_rms, -40, 0.5)
+  for _, k in ipairs({ "column_gap", "rms_db_min", "rms_db_max", "tgt_marker_size", "tgt_marker_indent",
+                       "tgt_marker_bg_alpha" }) do assert(M.State[k] ~= nil, k) end
+  frame(M, env); env.calls = {}
+  M.State.rms_db_min = -40
+  M.VisualSettings.Color_Safe = 0x112233FF
+  frame(M, env)
+  local keys = {}
+  for _, w in ipairs(ext_writes(env)) do keys[w[3]] = w[4] end
+  eq(keys.S_rms_db_min, "-40"); eq(keys.V_Color_Safe, tostring(0x112233FF))
 end)
 
 -- Tests appended by later tasks go above this line.
