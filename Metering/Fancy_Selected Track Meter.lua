@@ -96,6 +96,7 @@ local DEFAULTS = {
 -- Text size 1 Normal, 2 Large, 3 Extra large: the factor on the track name, the readout box values and the
 -- target box values
 local TEXT_SCALE = { 1, 1.5, 2 }
+local TARGET_BOX_ALPHA = 0.75   -- the target box lets the bar behind it show through, as the old meter did
 
 -- The main window's words (the design's copy deck)
 local UI = {
@@ -1680,7 +1681,7 @@ local function draw_target_box(dl, box, kind, p, S)
     local P, L = Theme.get_palette(), Theme.layout
     local T = S.tbox
     local target_db = State["tgt_" .. kind .. "_db"]
-    reaper.ImGui_DrawList_AddRectFilled(dl, box.x, box.y, box.x + box.w, box.y + box.h, P.panel, L.rounding)
+    reaper.ImGui_DrawList_AddRectFilled(dl, box.x, box.y, box.x + box.w, box.y + box.h, Theme.with_alpha(P.panel, TARGET_BOX_ALPHA), L.rounding)
     reaper.ImGui_DrawList_AddRect(dl, box.x, box.y, box.x + box.w, box.y + box.h, P.accent, L.rounding)
     local mid_x = box.x + T.half_w
     reaper.ImGui_DrawList_AddLine(dl, mid_x, box.y, mid_x, box.y + box.h, P.accent)
