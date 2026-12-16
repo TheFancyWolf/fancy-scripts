@@ -13,7 +13,7 @@ The meter shows peak and RMS of the selected track. Today its RMS is not real (o
 ## Intent, goals and limits
 
 - **Why.** Gain staging needs the level going into the plugins, mixing needs the level after the fader, and comparing the two shows what a chain or a fader move does. RMS has to be measured, not guessed from the peak.
-- **Goals.** Real RMS at every shown point. Input, Pre-fader and Post-fader, any combination, side by side. Native REAPER only. Nothing left behind in the project when the script closes. The meter comes back in the last view.
+- **Goals.** Real RMS at every shown point. Input, Pre-fader and Post-fader, any combination, side by side. Native REAPER only. No surprises in the project: the hidden metering tracks are clearly named and stay in the project once made (amended 2026-12-16, see Metering engine). The meter comes back in the last view.
 - **Non-goals.** LUFS. Metering more than channels 1/2. Metering several tracks at once. Redesigning the Meter Settings or Recent Clips windows. A tuned layout for a wide, short docker (it works there, see Wireframes, but the narrow left docker is the design target).
 - **Anti-goals.** Changing how the user's own track meters look or behave. Adding undo points or marking the project as changed. Changing the track selection. Any audible change to the mix.
 
@@ -33,22 +33,22 @@ Measured in REAPER on a test tone (−6 dB left, −20 dB gain FX, fader at −1
 
 One hidden track per shown point, so one by default and three at most.
 
-- **Hidden track.** Added at the end of the track list. Named "Fancy Meter: Input", "Fancy Meter: Pre-fader" or "Fancy Meter: Post-fader" so a send seen in a routing window explains itself. Hidden in the arrange view and the mixer, master send off, solo defeat on (another track's solo must not silence it), meter mode stereo RMS, volume 0 dB, pan centre, no FX. Tagged with the track ext value `fancy_meter_tap` holding the point name.
+- **Hidden track.** Added at the end of the track list. Named "Fancy Meter: Input (metering only)", "Fancy Meter: Pre-fader (metering only)" or "Fancy Meter: Post-fader (metering only)" so a send seen in a routing window explains itself. Hidden in the arrange view and the mixer, master send off, solo defeat on (another track's solo must not silence it), meter mode stereo RMS, volume 0 dB, pan centre, no FX. Tagged with the track ext value `fancy_meter_tap` holding the point name.
 - **Send.** One send from the metered track to each hidden track, channels 1/2, unity gain, MIDI off. Send mode: Input = pre-FX, Pre-fader = post-FX, Post-fader = post-fader.
 - **Reading.** Peak from the hidden track's channels 1/2, RMS from its loudness channels (`Track_GetPeakInfo` 1024/1025). The RMS window is REAPER's own meter setting. The script's Smoothing, falloff, Max hold and rolling window work per point exactly as they do today.
 - **Following the selection.** When the metered track changes, the sends move after the selection has been stable for a short moment (one named constant, about a tenth of a second), so arrowing through tracks does not rebuild routing for each one. Lock keeps the sends on the locked track. The metered track is the first selected track that is not a hidden metering track.
-- **No traces.** No undo block, no selection change. On close (`reaper.atexit`) the sends and hidden tracks are removed. On start, and whenever the project's change counter moves, any track carrying the tag that this instance does not own is removed (left by a crash, a save while the meter was open, or an undo), and the settings of the owned hidden tracks (volume, pan, mute, visibility, meter mode) are put back if something changed them. On a project tab switch the hidden tracks are removed from the old project and added to the new one.
+- **Hidden tracks stay, sends do not** (amended 2026-12-16 at the user's direction, after the undo check failed: a hidden track removed on close came back on the next undo). No undo block, no selection change. A hidden track is made the first time its point is shown in a project and is then left in that project for good: it is not removed when its point is switched off, when the meter closes or when the project tab changes, and it is saved with the project. On start, and whenever the project's change counter moves, the meter looks for tracks carrying the tag and uses them again (one per point; a duplicate for the same point is removed), makes any that a shown point needs and that an undo took away, and puts back their settings (volume, pan, mute, visibility, meter mode) if something changed them. On close (`reaper.atexit`) only the sends are removed. On a project tab switch the meter's sends are removed from the old project and the new project's hidden tracks are found or made.
 - **Master track.** It cannot feed a send. Post-fader reads REAPER's own master meter; Input and Pre-fader are not available.
-- **Shown point that is switched off.** Its hidden track is removed and its holds are cleared.
+- **Shown point that is switched off.** Its send is removed, its hidden track stays, and its holds are cleared.
 - **Clip log and balance.** They watch one point, the *watched point*: the shown point nearest the output (Post-fader, else Pre-fader, else Input). When the watched point changes, the clip log and clip count clear, as they do on a track change.
 - **Saving.** The shown points and every other main-window setting are saved when they change, in the existing `FW_TrackMeter` section. Nothing is migrated.
 
 - **Bar colours.** As today, the colours follow the target when one is on: normal up to the target, a caution colour from 1 dB over it, a stronger one from 3 dB over it. With the target off the caution colour starts at −6 dB (the existing fixed warning level, kept as a named default for both PEAK and RMS). Red is drawn only from 0 dB up; today's red at "3 dB over the target" becomes orange so that red keeps one meaning.
 - **One range.** PEAK and RMS share one dB range and one gutter. The four range sliders in Meter Settings › Level Meters become two.
 
-**Order of work: three checks come first.** Before any window code, the engine alone is tried in real REAPER on a throwaway project tab for checks 5, 6 and 9 of the list under Acceptance criteria (no click when sends move during playback; no hidden track comes back on undo after the script has closed; project stays unmarked with no undo entries). They guard the anti-goals. If one fails, the build stops there and the result goes back to the user; nothing is worked around.
+**Order of work: three checks came first** (run 2026-12-16: checks 5 and 9 hold, check 6 failed and led to the amendment above). Before any window code, the engine alone is tried in real REAPER on a throwaway project tab for checks 5, 6 and 9 of the list under Acceptance criteria (no click when sends move during playback; no hidden track comes back on undo after the script has closed; project stays unmarked with no undo entries). They guard the anti-goals. If one fails, the build stops there and the result goes back to the user; nothing is worked around.
 
-**Tests.** The spec covers the engine's decisions as plain functions on plain tables (which points are shown, the watched point, which sends and hidden tracks should exist for a given state, strays to remove, layout breakpoints, number formats, per-point holds), with the existing stub recording the calls made. It does not grow into a model of a REAPER project; anything of that kind needs the user's OK first (AGENTS.md rule 1). The routing itself is proven in real REAPER by the checks.
+**Tests.** The spec covers the engine's decisions as plain functions on plain tables (which points are shown, the watched point, which sends and hidden tracks should exist for a given state, tagged tracks to use again and duplicates to remove, layout breakpoints, number formats, per-point holds), with the existing stub recording the calls made. It does not grow into a model of a REAPER project; anything of that kind needs the user's OK first (AGENTS.md rule 1). The routing itself is proven in real REAPER by the checks.
 
 **Left to the builder:** the internal split into functions, the spec cases in `docs/superpowers/tests/track_meter_spec.lua` (written first, test by test), and the exact draw code.
 
@@ -56,7 +56,7 @@ One hidden track per shown point, so one by default and three at most.
 
 | Feature / action | REAPER state read | REAPER state written | Persistence (ExtState / JSON / file / none) | One Ctrl/Cmd+Z fully restores it incl. script state (Y/N, why) |
 |---|---|---|---|---|
-| Show or hide Input, Pre-fader, Post-fader (new) | selected track, track type | hidden tracks and sends added or removed, no undo point | ExtState | N: script view state, not a project edit. Nothing destructive. |
+| Show or hide Input, Pre-fader, Post-fader (new) | selected track, track type | sends added or removed, a hidden track made the first time a point is shown, no undo point | ExtState | N: script view state, not a project edit. Nothing destructive. |
 | Peak and RMS bars per shown point (RMS now real) | hidden tracks' meters; master meter | none | none | n/a: display |
 | Max hold and rolling hold per column, click to reset | none | none | none | N: measurement data, re-created by playing |
 | Follow the selected track; Lock (L) | selected track, track name, number, colour | sends move with the track | none | N: script state |
@@ -66,7 +66,7 @@ One hidden track per shown point, so one by default and three at most.
 | Peak target and RMS target: on/off, level | none | none | ExtState | N: script state; double-click resets to the default |
 | Reset holds (R); clear clips and holds (C) | none | none | none | N: see Open questions, HC4 |
 | Meter Settings window (existing, opened from the options menu) | none | none | ExtState | N: unchanged |
-| Close | none | sends and hidden tracks removed, no undo point | ExtState | n/a |
+| Close | none | sends removed, hidden tracks stay, no undo point | ExtState | n/a |
 
 Existing UI that goes away because it would no longer do anything (IA4):
 
@@ -91,7 +91,7 @@ Confirmed at the checkpoint: the meter lives in a narrow left docker about 350 p
 2. When I gain stage before mixing, I want peak and RMS going into the plugins, so I can trim to my target.
 3. When I check a plugin chain, I want input and output side by side, so I can gain-match the chain.
 4. When I ride the fader or automation, I want pre-fader and post-fader side by side, so I can see what the fader is doing.
-5. When I close and reopen the script, I want my last view back and nothing left behind in the project.
+5. When I close and reopen the script, I want my last view back and nothing in the project that I cannot explain.
 6. When the master or an instrument track is selected, I want to be told plainly which levels are not available there.
 
 ## Priority tiers
@@ -251,7 +251,7 @@ The three Show buttons replace the two three-way switches sketched in the brains
 | Stereo balance (menu) | click; key B. n/a: discrete | shown | "Centred", "Left by 0.4 dB", "Right by 0.4 dB" | n/a | none | n/a |
 | Theme (menu) | pick from the list. n/a: discrete | the suite-wide theme mode | "Fancy" / "Match Theme" | n/a | none | n/a |
 | Reset holds / Clear clips and holds (menu) | click; keys R / C | n/a | n/a | n/a | none | no confirm, status message; see Open questions |
-| Close (× in the header, floating only) | click; Esc when floating | n/a | n/a | n/a | none | removes the hidden tracks; nothing of the user's is lost |
+| Close (× in the header, floating only) | click; Esc when floating | n/a | n/a | n/a | none | removes the sends; the hidden tracks stay |
 
 Keyboard map: Esc closes the open menu first, then the window, and the window only when it is floating (HC5, through `Shortcut()`). Space and its modifier chords are forwarded to the user's REAPER transport binding while the window is focused and no text entry or menu is open (HC6). Plain keys 1, 2, 3, L, B, M, R, C act only with no modifier held and do not repeat (EP6). All of them, the target gestures and the readout click are listed in Meter Settings › Shortcuts (HP1, CN5). Shift and Alt are never used.
 
@@ -261,7 +261,7 @@ Keyboard map: Esc closes the open menu first, then the window, and the window on
 |---|---|
 | labels | "TRACK METER" (header title) · "Show" · "Input" · "Pre-fader" · "Post-fader" (narrow: "In" · "Pre" · "Post") · "Lock" · "0 clips" / "1 clip" / "12 clips" · group captions "INPUT" / "PRE-FADER" / "POST-FADER" · column heads "PEAK" / "RMS" (narrow: "PK" / "RMS") · gutter "dB" / "MAX" / "3 S" (the rolling window in seconds) / "TGT" · "STEREO BALANCE · POST-FADER" (narrow: "BALANCE · POST") · "L" / "R" · master track name "MASTER" |
 | menu | "Linear scale" · "Mixer's Curve" · "Peak target" · "RMS target" · "Stereo balance" · "Reset holds" · "Clear clips and holds" · theme mode selector (library widget, its own label) · "Settings…" |
-| tooltips | Input: "Level before the track's FX. (1)" · Pre-fader: "Level after the FX, before the fader. (2)" · Post-fader: "Level after the fader and pan, as it leaves the track. (3)" · Lock off: "Keep metering this track when the selection changes. (L)" · Lock on: "Follow the selected track again. (L)" · clip count: "Clips at <point> since the last clear. Click for the list." · gear: "Meter options" · readout block: "Highest level since the last reset, and highest in the last <n> seconds. Click to reset." · TGT row: "How far the last <n> seconds are from the target." · meter pair: "Drag to set the target. <Cmd or Ctrl>-drag for fine steps, double-click to reset." · close: "Close (Esc). Removes the hidden metering tracks." / docked: "Close. Removes the hidden metering tracks." |
+| tooltips | Input: "Level before the track's FX. (1)" · Pre-fader: "Level after the FX, before the fader. (2)" · Post-fader: "Level after the fader and pan, as it leaves the track. (3)" · Lock off: "Keep metering this track when the selection changes. (L)" · Lock on: "Follow the selected track again. (L)" · clip count: "Clips at <point> since the last clear. Click for the list." · gear: "Meter options" · readout block: "Highest level since the last reset, and highest in the last <n> seconds. Click to reset." · TGT row: "How far the last <n> seconds are from the target." · meter pair: "Drag to set the target. <Cmd or Ctrl>-drag for fine steps, double-click to reset." · close: "Close (Esc). The hidden Fancy Meter tracks stay in the project." / docked: "Close. The hidden Fancy Meter tracks stay in the project." |
 | empty / error / confirm | "Select a track to meter it." · "The master track has no input level." · "The master track has no pre-fader level." · "Could not add the hidden metering track. Close the meter and open it again." · no confirm dialogs |
 | status messages | "At least one level stays on." · "Master track: only Post-fader is available." · "Master track: turn on Post-fader to meter it." · "Instrument track: Input meters audio only, MIDI is not shown." · "Turn on record monitoring to meter live input." · "Holds reset." · "Clips and holds cleared." · "Clip count cleared: now watching <point>." · "Locked track was removed." |
 | undo labels | none: the script adds no undo points |
@@ -304,8 +304,8 @@ Keyboard map: Esc closes the open menu first, then the window, and the window on
 
 Glanceable instrument: every rule applies except EF3.
 
-- **ST1** Track number, name and colour, Lock state, the lit Show buttons and each group's caption are visible at rest. **ST2** Every click and key answers at once; actions with no visible effect post a status-line message. **ST3** n/a: no work over 1 s; sends move after a short debounce held in a named constant. **ST4** RMS is measured, never derived from the peak; every group names its point; balance and clip count name the watched point; the master and instrument notes say what is not metered. **ST5** The close tooltip says the hidden metering tracks are removed. **ST6** No track, and points missing on the master, show text that names the next step. **ST7** A hidden track that cannot be added, and a removed locked track, are reported in the window in plain words.
-- **UC1** The script adds no undo points, ever. **UC2** as HC5. **UC3** On a project change count the script checks its hidden tracks and removes strays; nothing else is cached from the project. **UC4** The selection is never changed. **UC5** Double-click resets a target to its default.
+- **ST1** Track number, name and colour, Lock state, the lit Show buttons and each group's caption are visible at rest. **ST2** Every click and key answers at once; actions with no visible effect post a status-line message. **ST3** n/a: no work over 1 s; sends move after a short debounce held in a named constant. **ST4** RMS is measured, never derived from the peak; every group names its point; balance and clip count name the watched point; the master and instrument notes say what is not metered. **ST5** The close tooltip says the hidden Fancy Meter tracks stay in the project. **ST6** No track, and points missing on the master, show text that names the next step. **ST7** A hidden track that cannot be added, and a removed locked track, are reported in the window in plain words.
+- **UC1** The script adds no undo points, ever. **UC2** as HC5. **UC3** On a project change count the script finds its hidden tracks again, removes duplicates and puts their settings back; nothing else is cached from the project. **UC4** The selection is never changed. **UC5** Double-click resets a target to its default.
 - **EP1** n/a: nothing of the user's is deleted; see Open questions for the C key. **EP2** Input and Pre-fader disabled on the master, reason in the status line. **EP3** Target drag clamped to the meter range, linear in dB. **EP4** The locked track and the hidden tracks are held by GUID and validated before use. **EP5** Show buttons, Lock, clip count and the status line never move or hide because of state; only width hides things. **EP6** Plain keys only without modifiers, no repeat, routed through `Shortcut()`.
 - **CN1** Header, toggles, gear, tooltips and the theme mode selector are library helpers. **CN2** No hex colours, no `CreateFont`, no numeric layout literals in the main window code; the two windows that are not redesigned keep theirs for now. **CN3** Every token and palette key named here exists. **CN4** One name per point everywhere: Input, Pre-fader, Post-fader. **CN5** The Shortcuts tab matches the handlers. **CN6** dB with one decimal and `-inf`, right-click menu, Ctrl/Cmd-drag fine, no Alt or Shift.
 - **RC1** The gear has a tooltip and is listed in the Shortcuts tab; MAX / 3 S / TGT are explained there too. **RC2** dB shown in the gutter; no API terms in any string.
@@ -328,7 +328,7 @@ Glanceable instrument: every rule applies except EF3.
 3. Another track soloed, plain and in place: the meter reads what REAPER's own meter reads.
 4. Armed track with live input, monitoring on and off.
 5. Selection changes during playback: no click or dropout (the user listens).
-6. Close the script, then undo and redo a few steps: no hidden track comes back. Save with the meter open, reopen the project, start the meter: the stray is removed.
+6. Close the script, then undo and redo a few steps: at most one hidden track per point exists, and a send that an undo brings back is harmless (silent) and is removed when the meter next starts. Save with the meter open, reopen the project, start the meter: the saved hidden tracks are used again, none is added.
 7. Master selected: what its RMS reads under the user's master meter mode.
 8. Project whose last track is an open folder; select-all then a fader move; switching project tabs.
 9. Project stays unmarked and the undo history gains no entry from opening, switching views, changing the selection or closing.
@@ -346,7 +346,7 @@ Glanceable instrument: every rule applies except EF3.
 - **HC4, C key and "Clear clips and holds":** they discard the clip log without a confirm and cannot be undone. Proposed deviation: it is a measurement log that playing again re-creates, the action is as today, and a status message is posted. Approved with this doc.
 - **Assumption, master RMS:** REAPER reports loudness for the master in whatever mode the master meter is set to. If the check in real REAPER shows it is not RMS, the master's column head names what is shown.
 - **Assumption, armed tracks:** whether Input reads live input with monitoring off is not tested yet; the status note in the State inventory is added only if it does not.
-- **Known costs, accepted in the brainstorm:** while the meter is open, the selected track shows up to three extra sends in its routing; the hidden tracks are listed in the Track Manager; a project saved while the meter is open contains them until the meter next starts on that project.
-- **Risk, not tested yet:** an undo step taken after the meter has closed might bring a hidden track back, if one of the user's own undo points recorded it. The spikes only showed that adding the tracks creates no undo entry. Check 6 settles it before anything else is built.
+- **Known costs:** while the meter is open, the selected track shows up to three extra sends in its routing. The hidden tracks (one per point that was ever shown, three at most) stay in the project, are saved with it and are listed in the Track Manager. An undo may take a hidden track away or bring back a send that was removed on close; the meter puts both right when it is running, and neither is audible.
+- **Sends are removed on close, tracks are not** (designer's call within the user's direction to keep the tracks): a send left behind would keep the hidden track processing audio while the meter is closed.
 - **Not verified:** the contrast of `green`, `yellow` and `red` on `well` in Match Theme (the lint tool's contrast probe could not run).
 - HC6 conflicts: None.

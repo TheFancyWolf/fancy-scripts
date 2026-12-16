@@ -19,7 +19,7 @@ docs/design/selected-track-meter.md is Approved (2026-12-16, TheFancyWolf (in ch
 - **Real REAPER tests** follow `.agents/skills/reaper-screenshot/references/testing-protocol.md` and the memory note `reaper-real-testing-limits.md` (read both first). The MCP bridge may be down: one-off Lua runs with `open -a REAPER <file.lua>`, ending in `reaper.defer(function() end)` so no undo point is made. Engine experiments run in a new project tab the script opens itself, never in the user's project. Anything that needs a prepared state in the user's "Meter Testing" project is asked of the user, not clicked.
 - **If a permission prompt fails or is declined, stop and tell the user.**
 - The script adds **no undo block**, never changes the selection, and never touches a user track's meter mode.
-- Hidden track tag: track ext key `P_EXT:fancy_meter_tap`, value `in` / `pre` / `post`. Names: `Fancy Meter: Input`, `Fancy Meter: Pre-fader`, `Fancy Meter: Post-fader`.
+- Hidden track tag: track ext key `P_EXT:fancy_meter_tap`, value `in` / `pre` / `post`. Names: `Fancy Meter: Input (metering only)`, `Fancy Meter: Pre-fader (metering only)`, `Fancy Meter: Post-fader (metering only)`. **Hidden tracks are never deleted by the meter except a duplicate for the same point** (spec amendment of 2026-12-16): they stay when a point is switched off, on close and on a tab switch; only sends come and go.
 - Send modes (`I_SENDMODE`): Input 1, Pre-fader 3, Post-fader 0. Send: `I_SRCCHAN` 0, `I_DSTCHAN` 0, `D_VOL` 1, `D_PAN` 0, `I_MIDIFLAGS` 31.
 - Hidden track settings: `B_MAINSEND` 0, `B_SHOWINTCP` 0, `B_SHOWINMIXER` 0, `B_SOLO_DEFEAT` 1, `B_MUTE` 0, `D_VOL` 1, `D_PAN` 0, `I_VUMODE` = `(current & ~30) | 4`.
 - ExtState section stays `FW_TrackMeter`; window label stays `'Track Meters'`; context label stays `'Selected Track Meter'`. No migration of old saved values.
@@ -165,13 +165,13 @@ end)
 **Interfaces:**
 - Consumes: `Logic.shown_points`, `POINT_INFO`.
 - Produces:
-  - `Logic.routing_ops(want, have) -> ops`. `want = { track = handle|nil, is_master = bool, points = { id, ... } }`; `have = { [id] = { src = handle|nil } }`. Ops, in this order: `{ op = "remove_tap", id }` for taps no longer wanted, `{ op = "unsend", id }` where `src` differs from the wanted track, `{ op = "add_tap", id }` for missing taps, `{ op = "send", id, src }` where a send is wanted and missing. On the master, or with no track, no `send` ops are produced (taps for shown points still exist).
-  - `Logic.strays(tagged, owned) -> { handle, ... }`: `tagged = { { track = handle, guid = string }, ... }`, `owned = { [guid] = true }`.
+  - `Logic.routing_ops(want, have) -> ops`. `want = { track = handle|nil, is_master = bool, points = { id, ... } }`; `have = { [id] = { src = handle|nil } }` holds every hidden track that exists, shown or not. Ops, in this order: `{ op = "unsend", id }` for a tap that has a `src` and whose point is not wanted or whose `src` differs from the wanted track, `{ op = "add_tap", id }` for a wanted point with no tap, `{ op = "send", id, src }` where a send is wanted and missing. On the master, or with no track, no `send` ops are produced. There is no op that removes a hidden track.
+  - `Logic.adopt(tagged) -> owned, duplicates`: `tagged = { { track = handle, point = id }, ... }` in track order; `owned = { [id] = handle }` is the first track of each point, `duplicates = { handle, ... }` the rest (and any track whose tag is not a known point id is left alone).
   - `Engine.metered_track() -> MediaTrack|nil, is_master`: the locked track if valid, else the first selected track (master included) that carries no tag.
-  - `Engine.update(now)`: called every frame before measuring, also when the window is not visible. Applies `routing_ops`; holds back `unsend`/`send` until the wanted track has been the same for `RETARGET_DELAY = 0.1` s (point toggles apply at once); on the first frame and on a changed `reaper.GetProjectStateChangeCount(0)` (at most twice a second) removes strays, re-applies the hidden-track settings, and rebuilds a tap whose pointer no longer validates; on a changed `reaper.EnumProjects(-1)` removes its taps from the old project if `reaper.ValidatePtr(old, "ReaProject*")` and starts over in the new one.
-  - `Engine.shutdown()`: removes every send and tap it owns; registered once with `reaper.atexit`.
+  - `Engine.update(now)`: called every frame before measuring, also when the window is not visible. Applies `routing_ops`; holds back `unsend`/`send` until the wanted track has been the same for `RETARGET_DELAY = 0.1` s (point toggles apply at once); on the first frame and on a changed `reaper.GetProjectStateChangeCount(0)` (at most twice a second) reads the tagged tracks, adopts them with `Logic.adopt` (deleting only the duplicates), re-applies the hidden-track settings, and makes again a shown point's tap whose pointer no longer validates; on a changed `reaper.EnumProjects(-1)` removes its sends in the old project if `reaper.ValidatePtr(old, "ReaProject*")` (the hidden tracks stay there) and adopts or makes the hidden tracks of the new one.
+  - `Engine.shutdown()`: removes every send it made and leaves the hidden tracks; registered once with `reaper.atexit`.
   - `Engine.error` (string|nil): set to the spec's "Could not add the hidden metering track. Close the meter and open it again." when `reaper.GetTrack` returns nil after the insert.
-- Stub additions: `env.tracks` (list answered by `CountTracks`/`GetTrack`; `InsertTrackAtIndex` appends a new table `{ tap = true }`), `GetSetMediaTrackInfo_String(track, parm, value, set)` answers `track.name` for `P_NAME` and `track.tag or ""` for the tag key and stores the tag on a set, `GetMediaTrackInfo_Value(track, parm)` answers `66` for `I_VUMODE`, `-1`/`1` for `IP_TRACKNUMBER`, `ValidatePtr(p)` answers `p ~= nil and not p.dead`, `GetProjectStateChangeCount` answers `env.change_count`, `EnumProjects` answers `env.project`, `env.atexit` collects the functions given to `reaper.atexit`. `CreateTrackSend`, `RemoveTrackSend`, `SetTrackSendInfo_Value`, `SetMediaTrackInfo_Value`, `DeleteTrack` only append to `env.calls`. This is call recording with canned answers; it stores nothing about sends.
+- Stub additions: `env.tracks` (list answered by `CountTracks`/`GetTrack`; `InsertTrackAtIndex` appends a new table `{ tap = true }`; a test may pre-fill it with `{ tap = true, tag = "post" }` tables to stand for hidden tracks saved in the project), `GetSetMediaTrackInfo_String(track, parm, value, set)` answers `track.name` for `P_NAME` and `track.tag or ""` for the tag key and stores the tag on a set, `GetMediaTrackInfo_Value(track, parm)` answers `66` for `I_VUMODE`, `-1`/`1` for `IP_TRACKNUMBER`, `ValidatePtr(p)` answers `p ~= nil and not p.dead`, `GetProjectStateChangeCount` answers `env.change_count`, `EnumProjects` answers `env.project`, `env.atexit` collects the functions given to `reaper.atexit`. `CreateTrackSend`, `RemoveTrackSend`, `SetTrackSendInfo_Value`, `SetMediaTrackInfo_Value`, `DeleteTrack` only append to `env.calls`. This is call recording with canned answers; it stores nothing about sends.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -191,11 +191,13 @@ test("routing: a new selection moves the sends and keeps the hidden tracks", fun
   eq(ops[1].op .. ops[2].op .. ops[3].op .. ops[4].op, "unsendunsendsendsend")
 end)
 
-test("routing: a point switched off loses its hidden track", function()
+test("routing: a point switched off loses its send and keeps its hidden track", function()
   local M = load_meter()
   local ops = M.Logic.routing_ops({ track = "A", is_master = false, points = { "post" } },
                                   { pre = { src = "A" }, post = { src = "A" } })
-  eq(#ops, 1); eq(ops[1].op, "remove_tap"); eq(ops[1].id, "pre")
+  eq(#ops, 1); eq(ops[1].op, "unsend"); eq(ops[1].id, "pre")
+  ops = M.Logic.routing_ops({ track = "A", is_master = false, points = { "post" } }, { pre = {}, post = { src = "A" } })
+  eq(#ops, 0, "an unused hidden track is left alone")
 end)
 
 test("routing: the master gets no sends", function()
@@ -205,10 +207,19 @@ test("routing: the master gets no sends", function()
   eq(#ops, 2); eq(ops[1].op, "unsend"); eq(ops[2].op, "unsend")
 end)
 
-test("strays are the tagged tracks this instance does not own", function()
+test("hidden tracks found in the project are used again, one per point", function()
   local M = load_meter()
-  local s = M.Logic.strays({ { track = "x", guid = "g1" }, { track = "y", guid = "g2" } }, { g1 = true })
-  eq(#s, 1); eq(s[1], "y")
+  local owned, dup = M.Logic.adopt({ { track = "x", point = "post" }, { track = "y", point = "in" },
+                                     { track = "z", point = "post" } })
+  eq(owned.post, "x"); eq(owned["in"], "y"); eq(#dup, 1); eq(dup[1], "z")
+end)
+
+test("a project that already holds the hidden track gets no second one", function()
+  local M, env = load_meter({ tracks = { { tap = true, tag = "post", name = "Fancy Meter: Post-fader (metering only)" } } })
+  env.selected = { name = "A" }
+  for _ = 1, 6 do frame(M, env) end
+  for _, c in ipairs(env.calls) do assert(c[1] ~= "InsertTrackAtIndex", "a second hidden track was added") end
+  eq(M.Engine.taps.post.track, env.tracks[1])
 end)
 
 test("a hidden track is set up as the design says", function()
@@ -279,21 +290,24 @@ test("a hidden track that vanished is rebuilt", function()
   eq(inserted, 1)
 end)
 
-test("closing removes every hidden track", function()
+test("closing removes the sends and keeps the hidden tracks", function()
   local M, env = load_meter()
   M.State.show_in = true
   env.selected = { name = "A" }
   for _ = 1, 6 do frame(M, env) end
   env.calls = {}
   for _, fn in ipairs(env.atexit) do fn() end
-  local deleted = 0
-  for _, c in ipairs(env.calls) do if c[1] == "DeleteTrack" then deleted = deleted + 1 end end
-  eq(deleted, 2)
+  local unsent = 0
+  for _, c in ipairs(env.calls) do
+    assert(c[1] ~= "DeleteTrack", "a hidden track was deleted on close")
+    if c[1] == "RemoveTrackSend" then unsent = unsent + 1 end
+  end
+  eq(unsent, 2)
 end)
 ```
 
 - [ ] **Step 2:** Run the spec → the new tests fail (`routing_ops` nil, no engine calls).
-- [ ] **Step 3: Implement** `Logic.routing_ops`, `Logic.strays`, then the `Engine` table. Hidden tracks are inserted with `reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)`; if the track before it leaves a folder open (the sum of `I_FOLDERDEPTH` over all tracks is above 0), set the new track's `I_FOLDERDEPTH` so it is not left as an unclosed child and verify in Task 10 check 8. Sends are found for removal by walking the tap's receives (`reaper.GetTrackNumSends(tap, -1)`, `reaper.RemoveTrackSend(tap, -1, i)`), so nothing depends on send indexes of the user's track. The lock keeps `State.locked_track` plus its GUID (`reaper.GetTrackGUID`) and is validated each frame.
+- [ ] **Step 3: Implement** `Logic.routing_ops`, `Logic.adopt`, then the `Engine` table. The stub's `GetTrackNumSends(tap, -1)` answers 1 for a tap the engine has sent to and 0 otherwise, read from the engine's own `Engine.taps[id].src` through a flag the test sets (`tap.has_recv`), so nothing about sends is stored by the stub itself; simpler still, the engine tracks `src` itself and calls `RemoveTrackSend(tap, -1, 0)` once per tap that has one. Hidden tracks are inserted with `reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)`; if the track before it leaves a folder open (the sum of `I_FOLDERDEPTH` over all tracks is above 0), set the new track's `I_FOLDERDEPTH` so it is not left as an unclosed child and verify in Task 10 check 8. Sends are found for removal by walking the tap's receives (`reaper.GetTrackNumSends(tap, -1)`, `reaper.RemoveTrackSend(tap, -1, i)`), so nothing depends on send indexes of the user's track. The lock keeps `State.locked_track` plus its GUID (`reaper.GetTrackGUID`) and is validated each frame.
 - [ ] **Step 4:** Call `Engine.update(now)` in `loop` in place of the old track-resolve block; keep `State.last_active_track` as the metered track. Run the spec → all pass; fix the existing tests that set `env.selected` only where their assertions moved. `luacheck .` clean.
 - [ ] **Step 5:** Commit script + spec: `feat(track-meter): hidden metering tracks follow the selection`.
 
@@ -514,7 +528,7 @@ end)
 Decisions:
 - Bootstrap: `require("utils")` too; `Utils.init_toolbar_toggle()` once in `main()`. Fonts: `Theme.create_fonts(ctx)` + `Theme.attach_fonts(ctx, fonts)`; the four `ImGui_CreateFont` fonts stay only for the Recent Clips and Meter Settings windows.
 - Window: `reaper.ImGui_SetNextWindowSize(ctx, L.win_meter.w, L.win_meter.h, reaper.ImGui_Cond_FirstUseEver())`, `reaper.ImGui_SetNextWindowSizeConstraints` with `L.win_meter_min`, flags `NoCollapse | NoNavInputs`, lifecycle exactly as the house recipe (`Theme.push_font` → `Theme.push` → `Begin` → body → `End` inside `if visible` → `Theme.pop` → `Theme.pop_font`). Cache `reaper.ImGui_IsWindowDocked(ctx)` right after `Begin`.
-- Header: `Theme.header(ctx, { title = "TRACK METER", fonts = fonts, show_close = not docked, close_tooltip = docked and "Close. Removes the hidden metering tracks." or "Close (Esc). Removes the hidden metering tracks.", right_widgets = gear })`; the gear is `Theme.icon_btn(ctx, "options", Theme.icons.gear, { preset = L.icon_target })` with tooltip `"Meter options"`.
+- Header: `Theme.header(ctx, { title = "TRACK METER", fonts = fonts, show_close = not docked, close_tooltip = docked and "Close. The hidden Fancy Meter tracks stay in the project." or "Close (Esc). The hidden Fancy Meter tracks stay in the project.", right_widgets = gear })`; the gear is `Theme.icon_btn(ctx, "options", Theme.icons.gear, { preset = L.icon_target })` with tooltip `"Meter options"`.
 - Track row: colour chip (draw list, `L.lg`), name as `"<number> · <name>"` (master: `"MASTER"`), clipped with `"…"` and a tooltip when cut; `Theme.toggle_button(ctx, "lock", "Lock", State.is_locked)`; clip count `Theme.toggle_button(ctx, "clips", Logic.clip_label(n, short), n > 0, { active_bg = P.red })` toggling `State.show_clip_log` (the Recent Clips window no longer force-closes at 0).
 - Show row: `Theme.toggle_button` per point, label by `Logic.show_row_form`; a point that is not available is wrapped in `BeginDisabled`; a refused toggle posts `"At least one level stays on."`.
 - Status line: `Logic.status_text`, `P.text_dim`, small font, always one line high.
@@ -748,7 +762,7 @@ No code unless a check fails; a failing check is fixed test-first in the task th
 - [ ] **Step 1:** Sweep strays; launch the script from its dev path; capture the docked window (`capture.sh --dock` with a dock height that covers it, or the region capture used earlier in this work). Confirm: header, track row, Show row with Post-fader lit, status line, balance, one group.
 - [ ] **Step 2: Ask the user** to open "Meter Testing", select the Drums track and play. Capture with one, two and three points shown (keys 1 / 2 / 3 after one click in the window). Check 1: with the test tone the three points read −6.0 / −9.0, −26.1 / −29.1, −38.1 / −41.1 (run in the throwaway tab from Task 1 if the user's project has no tone).
 - [ ] **Step 3:** Checks 2, 3, 4, 7, 8 of the spec, each on a state the user prepares or in the throwaway tab: folder parent Input; another track soloed, plain and in place; armed track with live input, monitoring on and off (decides `armed_unmonitored`); master RMS under the user's master meter mode (if it is not RMS, the master's column head names the mode: implement test-first); last track an open folder, select-all plus a fader move, project tab switch.
-- [ ] **Step 4:** Checks 6 and 9 again with the real script: open, switch views, change the selection, close; the project is unmarked, the undo history has no new entry, no tagged track remains (one-off Lua listing tracks with the tag). Save with the meter open, reopen, start the meter: the stray is gone.
+- [ ] **Step 4:** Checks 6 and 9 again with the real script: open, switch views, change the selection, close; the project is unmarked, the undo history has no new entry, and exactly one tagged track per point ever shown remains, with no receive on it (one-off Lua listing tracks with the tag). Undo and redo a few steps with the meter closed, then start it: still one per point. Save with the meter open, reopen, start the meter: the saved hidden tracks are used again, none is added.
 - [ ] **Step 5: Ask the user** to listen while changing the selection during playback (check 5).
 - [ ] **Step 6:** Looks: capture in Fancy and in Match Theme (switch in the options menu), floating at the first-use size, the user's docker width, about 260 px wide, and a 1200×150 floating strip. Confirm no clipped text, the theme selector works inside the menu, and bar / hold / target colours stand out on the meter track in both modes. `ds-lint.py` is known to fail on its stale palette copy; say so, do not repair it here.
 - [ ] **Step 7:** Close the script, sweep strays, and report to the user: what was seen, each check's result, what could not be checked, that `CHANGELOG.md` is edited but uncommitted, and that nothing was pushed.
