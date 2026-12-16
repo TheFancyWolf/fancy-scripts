@@ -12,13 +12,20 @@ local function amp(db) return 10 ^ (db / 20) end
 --   levels                      Track_GetPeakInfo by channel (0, 1 peak; 1024, 1025 loudness), linear
 --   tap_levels                  the same for a hidden track, by its point id; a point with no entry reads levels
 --   visible                     what ImGui_Begin answers for the main window
---   keys, mods                  keys[name] = "press" | "repeat" (a held key repeating), GetKeyMods
+--   docked                      what ImGui_IsWindowDocked answers
+--   shortcuts, held             ImGui_Shortcut(ctx, chord, flags) answers true when shortcuts[chord] is set, or
+--                               when held[chord] is set and flags has the repeat bit (a held key repeating).
+--                               Keys (ImGui_Key_*) answer distinct integers, mods (ImGui_Mod_*) high bits.
+--   click                       ImGui_Button answers true when its label, up to ## or ###, equals click
+--   deferred                    set by reaper.defer; frame() clears it before the loop runs
 --   pushed                      every PushStyleColor as { id, colour }
---   texts                       every text drawn with DrawList_AddTextEx
+--   texts                       every text drawn with DrawList_AddTextEx, DrawList_AddText, Text, TextColored
+--                               and every Button label (up to ## or ###)
 --   ext                         what GetExtState answers, keyed "S_show_in" and the like
 --   calls                       every recorded call as { name, args... } (SetExtState, InsertTrackAtIndex,
 --                               CreateTrackSend, RemoveTrackSend, SetTrackSendInfo_Value,
---                               SetMediaTrackInfo_Value, GetSetMediaTrackInfo_String sets, DeleteTrack, Undo_BeginBlock)
+--                               SetMediaTrackInfo_Value, GetSetMediaTrackInfo_String sets, DeleteTrack, Undo_BeginBlock,
+--                               Main_OnCommand, SetToggleCommandState)
 --   tracks                      what CountTracks / GetTrack answer; InsertTrackAtIndex appends { tap = true }.
 --                               A test may pre-fill { tap = true, tag = "post" } for hidden tracks saved in the project
 --   change_count, project       what GetProjectStateChangeCount and EnumProjects answer
@@ -29,10 +36,21 @@ local function amp(db) return 10 ^ (db / 20) end
 --   opts (optional table)       fields copied into env before the script loads
 local function load_meter(opts)
   local env = { ext = {}, calls = {}, now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
-                master = { name = "" }, levels = {}, tap_levels = {}, visible = false, keys = {}, mods = 0, pushed = {}, texts = {},
+                master = { name = "" }, levels = {}, tap_levels = {}, visible = false, docked = false,
+                shortcuts = {}, held = {}, click = nil, deferred = false, pushed = {}, texts = {},
                 tracks = {}, change_count = 1, project = { name = "project" }, atexit = {} }
   for k, v in pairs(opts or {}) do env[k] = v end
   local function record(name, ...) env.calls[#env.calls + 1] = { name, ... } end
+  local function text(t) env.texts[#env.texts + 1] = t end
+  local function label_text(label) return (tostring(label):match("^(.-)##") or tostring(label)) end
+  -- Keys answer distinct integers below the mod bits; mods are high bits, so mod | key is a chord
+  local key_ids, next_key = {}, 512
+  local MODS = { ImGui_Mod_None = 0, ImGui_Mod_Ctrl = 1 << 12, ImGui_Mod_Shift = 1 << 13,
+                 ImGui_Mod_Alt = 1 << 14, ImGui_Mod_Super = 1 << 15 }
+  local REPEAT = 1
+  -- What ImGui_GetStyleVar answers, by enum name (the values docs/superpowers/tests/reaper_stub.lua uses)
+  local STYLE_VARS = { ImGui_StyleVar_WindowPadding = { 8, 8 }, ImGui_StyleVar_ItemSpacing = { 4, 4 },
+                       ImGui_StyleVar_WindowBorderSize = { 1, 0 }, ImGui_StyleVar_WindowRounding = { 2, 0 } }
   local function selection(want_master)
     local list = {}
     if want_master and env.master_selected then list[#list + 1] = env.master end
@@ -96,20 +114,57 @@ local function load_meter(opts)
     ImGui_CalcTextSize = function() return 40, 13 end,
     ImGui_GetMousePos = function() return 0, 0 end,
     ImGui_Combo = function(_, _, current) return false, current end,
-    ImGui_IsKeyPressed = function(_, key, key_repeat)
-      local state = env.keys[key]
-      if state == "press" then return true end
-      if state == "repeat" then return key_repeat ~= false end
-      return false
+    -- Numeric answers the theme's widgets need, as in docs/superpowers/tests/reaper_stub.lua
+    ImGui_GetCursorPos = function() return 0, 0 end,
+    ImGui_GetCursorPosX = function() return 0 end,
+    ImGui_GetCursorPosY = function() return 0 end,
+    ImGui_GetContentRegionAvail = function() return 200, 100 end,
+    ImGui_GetWindowDrawList = function() return "drawlist" end,
+    ImGui_GetWindowSize = function() return 400, 300 end,
+    ImGui_GetWindowPos = function() return 0, 0 end,
+    ImGui_GetItemRectMin = function() return 0, 0 end,
+    ImGui_GetItemRectMax = function() return 40, 20 end,
+    ImGui_GetItemRectSize = function() return 40, 20 end,
+    ImGui_GetFontSize = function() return 13 end,
+    ImGui_GetTextLineHeight = function() return 13 end,
+    ImGui_GetTextLineHeightWithSpacing = function() return 17 end,
+    ImGui_GetFrameHeight = function() return 21 end,
+    ImGui_CalcItemWidth = function() return 120 end,
+    ImGui_MouseCursor_Hand = function() return 7 end,
+    ImGui_GetStyleVar = function(_, idx)
+      local v = STYLE_VARS[idx] or { 0, 0 }
+      return v[1], v[2]
     end,
-    ImGui_GetKeyMods = function() return env.mods end,
-    ImGui_Mod_None = function() return 0 end,
+    ImGui_InputFlags_Repeat = function() return REPEAT end,
+    ImGui_Shortcut = function(_, chord, flags)
+      if env.shortcuts[chord] then return true end
+      return env.held[chord] ~= nil and ((flags or 0) & REPEAT) ~= 0
+    end,
+    ImGui_IsWindowDocked = function() return env.docked end,
+    ImGui_Button = function(_, label)
+      local shown = label_text(label)
+      text(shown)
+      return env.click ~= nil and env.click == shown
+    end,
+    ImGui_Text = function(_, t) text(t) end,
+    ImGui_TextColored = function(_, _, t) text(t) end,
     ImGui_PushStyleColor = function(_, id, colour) env.pushed[#env.pushed + 1] = { id, colour } end,
-    ImGui_DrawList_AddTextEx = function(_, _, _, _, _, _, text) env.texts[#env.texts + 1] = text end,
+    ImGui_DrawList_AddText = function(_, _, _, _, t) text(t) end,
+    ImGui_DrawList_AddTextEx = function(_, _, _, _, _, _, t) text(t) end,
+    Main_OnCommand = function(...) record("Main_OnCommand", ...) end,
+    SetToggleCommandState = function(...) record("SetToggleCommandState", ...) end,
+    get_action_context = function() return false, "", 0, 1 end,
+    GetResourcePath = function() return "/nonexistent/fancy-meter-spec" end,   -- no reaper-kb.ini: Space falls back to 40044
+    defer = function() env.deferred = true end,
   }, {
     __index = function(_, name)
       if MISSING[name] then return nil end
-      if name:match("^ImGui_Key_") or name:match("^ImGui_Col_") then
+      if MODS[name] then return function() return MODS[name] end end
+      if name:match("^ImGui_Key_") then
+        if not key_ids[name] then key_ids[name] = next_key; next_key = next_key + 1 end
+        return function() return key_ids[name] end
+      end
+      if name:match("^ImGui_Col_") or name:match("^ImGui_StyleVar_") then
         return function() return name end   -- an enum answers with its own name
       end
       if name:match("Flags_") then return function() return 0 end end   -- flags get or-ed together
@@ -123,6 +178,7 @@ end
 -- One frame of the script's loop, dt seconds after the last one
 local function frame(M, env, dt)
   env.now = env.now + (dt or 1 / 30)
+  env.deferred = false
   M.loop()
 end
 
@@ -251,9 +307,9 @@ test("every clip is counted, the log keeps the last ten", function()
   frame(M, env)
   local shown = false
   for _, text in ipairs(env.texts) do
-    if text == "12 CLIPS" then shown = true end
+    if text == "12 clips" then shown = true end
   end
-  eq(shown, true, "the header shows 12 CLIPS")
+  eq(shown, true, "the track row shows 12 clips")
   env.selected = { name = "Bass" }   -- another track starts from zero
   frame(M, env)
   eq(M.State.clip_count, 0, "count after a track change")
@@ -263,8 +319,8 @@ test("a letter shortcut with a modifier held does nothing", function()
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.visible = true
-  env.keys = { ImGui_Key_L = "press" }
-  env.mods = 4096   -- Cmd+L, Ctrl+L and the like belong to REAPER or the system
+  -- Cmd+L, Ctrl+L and the like belong to REAPER or the system
+  env.shortcuts[reaper.ImGui_Mod_Ctrl() | reaper.ImGui_Key_L()] = true
   frame(M, env)
   eq(M.State.is_locked, false, "lock")
 end)
@@ -273,11 +329,13 @@ test("holding L toggles the lock once", function()
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.visible = true
-  env.keys = { ImGui_Key_L = "press" }
+  local key = reaper.ImGui_Key_L()
+  env.shortcuts[key] = true
   frame(M, env)
   eq(M.State.is_locked, true, "after the press")
-  env.keys = { ImGui_Key_L = "repeat" }
-  frame(M, env)
+  env.shortcuts = {}
+  env.held[key] = true
+  for _ = 1, 5 do frame(M, env) end
   eq(M.State.is_locked, true, "while the key is held")
 end)
 
@@ -483,9 +541,9 @@ test("a locked track is found again by its GUID", function()
   local vox = { name = "Vox", guid = "{VOX}" }
   env.selected = vox
   env.visible = true
-  env.keys = { ImGui_Key_L = "press" }
+  env.shortcuts = { [reaper.ImGui_Key_L()] = true }
   frame(M, env)
-  env.keys = {}
+  env.shortcuts = {}
   eq(M.State.is_locked, true, "locked")
   local again = { name = "Vox", guid = "{VOX}" }   -- an undo gave the track a new pointer
   vox.dead = true; env.tracks = { again }; env.selected = { name = "Bass" }
@@ -720,12 +778,77 @@ test("a hidden-track setting that reads wrong is put back after a project change
 end)
 
 test("the theme has the meter window sizes", function()
-  load_meter()   -- installs the reaper stub that the theme module reads
-  package.path = "_lib/?.lua;" .. package.path
-  package.loaded.theme = nil
-  local L = require("theme").layout
+  local L = load_meter().Theme.layout
   eq(L.win_meter.w, 360); eq(L.win_meter.h, 720)
   eq(L.win_meter_min.w, 240); eq(L.win_meter_min.h, 140)
+end)
+
+test("with no track the window says what to do", function()
+  local M, env = load_meter({ visible = true })
+  frame(M, env)
+  assert(table.concat(env.texts, "|"):find("Select a track to meter it.", 1, true))
+end)
+
+test("keys 1, 2 and 3 switch the points", function()
+  local M, env = load_meter({ visible = true })
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in,post")
+  env.shortcuts = { [reaper.ImGui_Key_3()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env)
+  eq(table.concat(M.Logic.shown_points(M.State), ","), "in")
+  eq(M.State.status.text, "At least one level stays on.")
+end)
+
+test("Space goes to REAPER's transport", function()
+  local M, env = load_meter({ visible = true })
+  env.shortcuts = { [reaper.ImGui_Key_Space()] = true }
+  frame(M, env)
+  local sent
+  for _, c in ipairs(env.calls) do if c[1] == "Main_OnCommand" then sent = c[2] end end
+  eq(sent, 40044)
+end)
+
+test("Esc closes a floating window and leaves a docked one", function()
+  local M, env = load_meter({ visible = true, docked = true })
+  env.shortcuts = { [reaper.ImGui_Key_Escape()] = true }
+  frame(M, env)
+  eq(env.deferred, true, "docked: the loop goes on")
+  env.docked = false; env.deferred = false
+  frame(M, env)
+  eq(env.deferred, false, "floating: the loop ends")
+end)
+
+test("the main window pushes no colour of its own making", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  for _, p in ipairs(env.pushed) do
+    assert(p[2] ~= M.VisualSettings.Color_Background, "old window background still pushed")
+  end
+end)
+
+test("a locked track that is removed unlocks the meter and says so", function()
+  local M, env = load_meter({ visible = true })
+  local a = { name = "A" }
+  env.selected = a
+  env.shortcuts = { [reaper.ImGui_Key_L()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(M.State.is_locked, true)
+  a.dead = true; env.selected = nil; env.change_count = 2
+  frame(M, env)
+  eq(M.State.is_locked, false)
+  eq(M.State.status.text, "Locked track was removed.")
+end)
+
+test("the master note shows in the status line", function()
+  local M, env = load_meter({ visible = true, master_selected = true })
+  M.State.show_in = true
+  frame(M, env)
+  assert(table.concat(env.texts, "|"):find("Master track: only Post-fader is available.", 1, true))
 end)
 
 -- Tests appended by later tasks go above this line.
