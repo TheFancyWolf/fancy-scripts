@@ -119,6 +119,7 @@ local State = {
 
     is_locked           = false,
     locked_track        = nil,
+    locked_guid         = nil,   -- finds the locked track again if an undo gives it a new pointer
     last_active_track   = nil,
 
     -- Balance Drift Parameters
@@ -239,6 +240,7 @@ end
 
 -- Load previously saved settings before generating fonts
 LoadSettings()
+persist_changes()   -- the baseline: a change on the very first frame is written
 
 -- A saved state with every point off is read as the default
 if not (State.show_in or State.show_pre or State.show_post) then
@@ -799,6 +801,290 @@ function Logic.toggle_point(state, id)
     return true
 end
 
+-- What to change so the hidden tracks and sends match what is wanted.
+--   want = { track = handle|nil, is_master = bool, points = { id, ... } }
+--   have = { [id] = { src = handle|nil } }, one entry per hidden track that exists, shown or not
+-- Ops in order: unsend (a send that is not wanted any more), add_tap (a shown point with no hidden
+-- track), send (a wanted send that is missing). The master and "no track" get no sends. No op ever
+-- removes a hidden track.
+function Logic.routing_ops(want, have)
+    local ops = {}
+    local wanted = {}
+    for _, id in ipairs(want.points) do wanted[id] = true end
+    local can_send = want.track ~= nil and not want.is_master
+
+    local src_after = {}
+    for _, id in ipairs(POINTS) do
+        local h = have[id]
+        if h and h.src ~= nil then
+            if not wanted[id] or not can_send or h.src ~= want.track then
+                ops[#ops + 1] = { op = "unsend", id = id }
+            else
+                src_after[id] = h.src
+            end
+        end
+    end
+    for _, id in ipairs(want.points) do
+        if not have[id] then ops[#ops + 1] = { op = "add_tap", id = id } end
+    end
+    if can_send then
+        for _, id in ipairs(want.points) do
+            if src_after[id] ~= want.track then ops[#ops + 1] = { op = "send", id = id, src = want.track } end
+        end
+    end
+    return ops
+end
+
+-- Tagged tracks in track order -> the first track of each known point, and the rest of them (duplicates).
+-- A track whose tag is not a known point id is left alone.
+function Logic.adopt(tagged)
+    local owned, duplicates = {}, {}
+    for _, t in ipairs(tagged) do
+        if POINT_INFO[t.point] then
+            if owned[t.point] == nil then owned[t.point] = t.track
+            else duplicates[#duplicates + 1] = t.track end
+        end
+    end
+    return owned, duplicates
+end
+
+-------------------------------------------------------------------------------
+-- 6c. METERING ENGINE (hidden metering tracks and the sends that feed them)
+-------------------------------------------------------------------------------
+-- No undo block, no selection change, no change to a user track's meter mode. Hidden tracks are never
+-- deleted (except a duplicate for the same point); only the sends come and go.
+local RETARGET_DELAY = 0.1   -- s the metered track must stay the same before the sends move
+local SCAN_INTERVAL  = 0.5   -- s between two looks for the hidden tracks after project changes
+local TAP_KEY        = "P_EXT:fancy_meter_tap"
+local ENGINE_ERROR   = "Could not add the hidden metering track. Close the meter and open it again."
+
+-- Hidden-track settings put back whenever something changed them (I_VUMODE handled apart)
+local TAP_SETTINGS = {
+    { "B_MAINSEND", 0 }, { "B_SHOWINTCP", 0 }, { "B_SHOWINMIXER", 0 }, { "B_SOLO_DEFEAT", 1 },
+    { "B_MUTE", 0 }, { "D_VOL", 1 }, { "D_PAN", 0 },
+}
+
+-- Send settings; I_SENDMODE comes from POINT_INFO
+local SEND_SETTINGS = {
+    { "I_SRCCHAN", 0 }, { "I_DSTCHAN", 0 }, { "D_VOL", 1 }, { "D_PAN", 0 }, { "I_MIDIFLAGS", 31 },
+}
+
+local Engine = {
+    taps  = {},    -- [id] = { track = MediaTrack, guid = string, src = MediaTrack|nil }
+    error = nil,   -- set when a hidden track could not be added
+}
+
+local eng = {
+    started       = false,
+    project       = nil,
+    change_count  = nil,
+    last_scan     = -math.huge,
+    pending       = nil,   -- the metered track seen last frame
+    pending_since = 0,
+    target        = nil,   -- the track the sends come from once settled
+    target_master = false,
+}
+
+local function tap_tag(track)
+    local _, tag = reaper.GetSetMediaTrackInfo_String(track, TAP_KEY, "", false)
+    return tag or ""
+end
+
+local function is_master(track)
+    return reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER") == -1
+end
+
+-- Removes every receive of a hidden track (they are all the meter's), highest index first, so nothing
+-- depends on send indexes on the user's track
+local function remove_receives(tap_track)
+    for i = (reaper.GetTrackNumSends(tap_track, -1) or 0) - 1, 0, -1 do
+        reaper.RemoveTrackSend(tap_track, -1, i)
+    end
+end
+
+local function apply_tap_settings(track, force)
+    for _, s in ipairs(TAP_SETTINGS) do
+        if force or reaper.GetMediaTrackInfo_Value(track, s[1]) ~= s[2] then
+            reaper.SetMediaTrackInfo_Value(track, s[1], s[2])
+        end
+    end
+    local vu = math.floor(reaper.GetMediaTrackInfo_Value(track, "I_VUMODE") or 0)
+    local want_vu = (vu & ~30) | 4   -- stereo RMS
+    if force or vu ~= want_vu then reaper.SetMediaTrackInfo_Value(track, "I_VUMODE", want_vu) end
+end
+
+local function make_tap(id)
+    local count = reaper.CountTracks(0)
+    local open_folders = 0
+    for i = 0, count - 1 do
+        local tr = reaper.GetTrack(0, i)
+        if tr then open_folders = open_folders + reaper.GetMediaTrackInfo_Value(tr, "I_FOLDERDEPTH") end
+    end
+    reaper.InsertTrackAtIndex(count, false)
+    local track = reaper.GetTrack(0, count)
+    if not track then
+        Engine.error = ENGINE_ERROR
+        return
+    end
+    reaper.GetSetMediaTrackInfo_String(track, TAP_KEY, id, true)
+    reaper.GetSetMediaTrackInfo_String(track, "P_NAME", POINT_INFO[id].track_name, true)
+    if open_folders > 0 then   -- close the folder the last track left open, so it is no unclosed child
+        reaper.SetMediaTrackInfo_Value(track, "I_FOLDERDEPTH", -open_folders)
+    end
+    apply_tap_settings(track, true)
+    reaper.TrackList_AdjustWindows(false)
+    Engine.taps[id] = { track = track, guid = reaper.GetTrackGUID(track), src = nil }
+end
+
+local function add_send(id, src)
+    local tap = Engine.taps[id]
+    if not tap then return end
+    local idx = reaper.CreateTrackSend(src, tap.track)
+    if not idx or idx < 0 then return end
+    reaper.SetTrackSendInfo_Value(src, 0, idx, "I_SENDMODE", POINT_INFO[id].send_mode)
+    for _, s in ipairs(SEND_SETTINGS) do reaper.SetTrackSendInfo_Value(src, 0, idx, s[1], s[2]) end
+    tap.src = src
+end
+
+-- Reads the tagged tracks, keeps one per point (deletes duplicates), puts back their settings and clears
+-- sends the meter does not know about (an undo can bring one back)
+local function scan_taps()
+    local tagged = {}
+    for i = 0, reaper.CountTracks(0) - 1 do
+        local tr = reaper.GetTrack(0, i)
+        if tr and reaper.ValidatePtr(tr, "MediaTrack*") then
+            local tag = tap_tag(tr)
+            if tag ~= "" then tagged[#tagged + 1] = { track = tr, point = tag } end
+        end
+    end
+    local owned, duplicates = Logic.adopt(tagged)
+    for _, tr in ipairs(duplicates) do reaper.DeleteTrack(tr) end
+    local changed_view = false
+    for _, id in ipairs(POINTS) do
+        local tr, tap = owned[id], Engine.taps[id]
+        if not tr then
+            Engine.taps[id] = nil   -- made again below if its point is shown
+        else
+            if not (tap and tap.track == tr) then
+                remove_receives(tr)
+                Engine.taps[id] = { track = tr, guid = reaper.GetTrackGUID(tr), src = nil }
+            elseif (reaper.GetTrackNumSends(tr, -1) or 0) ~= (tap.src and 1 or 0) then
+                remove_receives(tr)
+                tap.src = nil
+            end
+            if reaper.GetMediaTrackInfo_Value(tr, "B_SHOWINTCP") ~= 0
+                or reaper.GetMediaTrackInfo_Value(tr, "B_SHOWINMIXER") ~= 0 then
+                changed_view = true
+            end
+            apply_tap_settings(tr, false)
+        end
+    end
+    if changed_view then reaper.TrackList_AdjustWindows(false) end
+end
+
+-- Removes every send the meter made in the current project; the hidden tracks stay
+local function remove_sends(project)
+    for _, tap in pairs(Engine.taps) do
+        if tap.src and reaper.ValidatePtr2(project, tap.track, "MediaTrack*") then remove_receives(tap.track) end
+        tap.src = nil
+    end
+end
+
+local function find_track_by_guid(guid)
+    if not guid or guid == "" then return nil end
+    local master = reaper.GetMasterTrack(0)
+    if master and reaper.GetTrackGUID(master) == guid then return master end
+    for i = 0, reaper.CountTracks(0) - 1 do
+        local tr = reaper.GetTrack(0, i)
+        if tr and reaper.ValidatePtr(tr, "MediaTrack*") and reaper.GetTrackGUID(tr) == guid then return tr end
+    end
+    return nil
+end
+
+function Engine.set_lock(on, track)
+    State.is_locked    = on and track ~= nil
+    State.locked_track = State.is_locked and track or nil
+    State.locked_guid  = State.is_locked and reaper.GetTrackGUID(track) or nil
+end
+
+-- The locked track if valid, else the first selected track (master included) that is not a hidden one
+function Engine.metered_track()
+    if State.is_locked and State.locked_track and reaper.ValidatePtr(State.locked_track, "MediaTrack*") then
+        return State.locked_track, is_master(State.locked_track)
+    end
+    local i = 0
+    while true do
+        local tr = reaper.GetSelectedTrack2(0, i, true)
+        if not tr then return nil, false end
+        if tap_tag(tr) == "" then return tr, is_master(tr) end
+        i = i + 1
+    end
+end
+
+-- Called every frame before measuring, also while the window is not drawn
+function Engine.update(now)
+    -- 1. A project tab switch: the sends leave the old project, its hidden tracks stay there
+    local project = reaper.EnumProjects(-1)
+    if not eng.started or project ~= eng.project then
+        if eng.started then
+            if eng.project and reaper.ValidatePtr(eng.project, "ReaProject*") then remove_sends(eng.project) end
+            Engine.set_lock(false)   -- the locked track belongs to the old project
+        end
+        eng.started, eng.project = true, project
+        Engine.taps, eng.change_count = {}, nil
+        eng.target, eng.target_master, eng.pending = nil, false, nil
+    end
+
+    -- 2. Never use a hidden track whose pointer no longer validates
+    for id, tap in pairs(Engine.taps) do
+        if not reaper.ValidatePtr(tap.track, "MediaTrack*") then Engine.taps[id] = nil end
+    end
+
+    -- 3. Find the hidden tracks again on start and after project changes (at most twice a second)
+    local change_count = reaper.GetProjectStateChangeCount(0)
+    if eng.change_count == nil or (change_count ~= eng.change_count and now - eng.last_scan >= SCAN_INTERVAL) then
+        eng.change_count, eng.last_scan = change_count, now
+        scan_taps()
+    end
+
+    -- 4. The lock follows its track through a new pointer (undo), or lets go when the track is gone
+    if State.is_locked and not (State.locked_track and reaper.ValidatePtr(State.locked_track, "MediaTrack*")) then
+        local found = find_track_by_guid(State.locked_guid)
+        if found then State.locked_track = found else Engine.set_lock(false) end
+    end
+
+    -- 5. Sends move once the metered track has settled; point toggles apply at once
+    local track, master = Engine.metered_track()
+    if track ~= eng.pending then eng.pending, eng.pending_since = track, now end
+    if now - eng.pending_since >= RETARGET_DELAY then eng.target, eng.target_master = track, master end
+    if eng.target and not reaper.ValidatePtr(eng.target, "MediaTrack*") then eng.target = nil end
+
+    local have = {}
+    for id, tap in pairs(Engine.taps) do have[id] = { src = tap.src } end
+    local ops = Logic.routing_ops({ track = eng.target, is_master = eng.target_master,
+                                    points = Logic.shown_points(State) }, have)
+    for _, o in ipairs(ops) do
+        if o.op == "unsend" then
+            remove_receives(Engine.taps[o.id].track)
+            Engine.taps[o.id].src = nil
+        elseif o.op == "add_tap" then
+            if not Engine.error then make_tap(o.id) end
+        elseif o.op == "send" then
+            add_send(o.id, o.src)
+        end
+    end
+end
+
+-- On close: the sends go, the hidden tracks stay
+function Engine.shutdown()
+    for _, tap in pairs(Engine.taps) do
+        if tap.src and reaper.ValidatePtr(tap.track, "MediaTrack*") then remove_receives(tap.track) end
+        tap.src = nil
+    end
+end
+
+reaper.atexit(Engine.shutdown)
+
 -------------------------------------------------------------------------------
 -- 7. MAIN LOOP
 -------------------------------------------------------------------------------
@@ -846,18 +1132,9 @@ local function loop()
 
     -- Measuring runs every frame, also while the window is not drawn (collapsed, or another tab of its
     -- docker is in front), so the holds and the clip log miss nothing.
-    -- 🎯 Robust Track Locking Logic (GetSelectedTrack2 with wantmaster: the plain call skips the master)
-    local track = reaper.GetSelectedTrack2(0, 0, true)
-    if State.is_locked then
-        if State.locked_track and reaper.ValidatePtr(State.locked_track, "MediaTrack*") then
-            track = State.locked_track
-        else
-            State.is_locked = false
-            State.locked_track = track
-        end
-    else
-        State.locked_track = track
-    end
+    -- The engine resolves the lock, keeps the hidden tracks and moves the sends
+    Engine.update(now)
+    local track = Engine.metered_track()
 
     -- 🧹 Reset when selected track changes
     if track ~= State.last_active_track then
@@ -1051,12 +1328,7 @@ local function loop()
                 State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
             end
             if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_L(), false) then
-                State.is_locked = not State.is_locked
-                if State.is_locked then
-                    State.locked_track = reaper.GetSelectedTrack2(0, 0, true)
-                else
-                    State.locked_track = nil
-                end
+                Engine.set_lock(not State.is_locked, track)
             end
         end
 
@@ -1149,8 +1421,7 @@ local function loop()
 
                 reaper.ImGui_SetCursorScreenPos(ctx, lock_x, lock_y)
                 if reaper.ImGui_InvisibleButton(ctx, "lock_btn", lock_w, lock_h) then
-                    State.is_locked = not State.is_locked
-                    if State.is_locked then State.locked_track = track end
+                    Engine.set_lock(not State.is_locked, track)
                 end
                 DrawTooltip(ctx, State.is_locked and "Unlock to follow selected track\n\nShortcut: L" or "Lock meter to current track\n\nShortcut: L")
             end
@@ -1616,7 +1887,7 @@ end
 -- Test switch (unset for users: nothing here runs). FANCY_METER_TEST: docs/superpowers/tests/track_meter_spec.lua
 if FANCY_METER_TEST then   -- luacheck: ignore 113
   return { State = State, VisualSettings = VisualSettings, DEFAULTS = DEFAULTS, POINTS = POINTS,
-           POINT_INFO = POINT_INFO, Logic = Logic, loop = loop }
+           POINT_INFO = POINT_INFO, Logic = Logic, Engine = Engine, loop = loop }
 end
 
 main()
