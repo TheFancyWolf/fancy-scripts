@@ -63,6 +63,7 @@
 --   Rounding:   rounding=xs (2) (universal: windows, frames, grabs, drawlist)
 --   Table:      row_h=xxl (24)  chk_col_w=xxl (24)  indent=xxxl (32)
 --   Modals:     modal_sm/md/lg/xl = {w, h}
+--   Windows:    win_meter = {w, h} (first use), win_meter_min = {w, h} (minimum)
 --   Misc:       tooltip_wrap=300  section_gap=sm (4)
 --
 -- BUTTON PRESETS -- height flows from font + padding (no hardcoded heights)
@@ -1286,6 +1287,10 @@ Theme.layout = {
   modal_md     = { w = 560, h = 480 },   -- presets, medium dialogs
   modal_lg     = { w = 660, h = 580 },   -- info panels, detailed forms
   modal_xl     = { w = 800, h = 600 },   -- large editors, split views
+
+  -- ── Window sizes ───────────────────────────────────────────────────────
+  win_meter     = { w = 360, h = 720 },  -- first-use size of a tall instrument window
+  win_meter_min = { w = 240, h = 140 },  -- smallest size the meter window can be resized to
 
   -- ── Tooltip ────────────────────────────────────────────────────────────
   tooltip_wrap = 300,               -- max text wrap width for tooltips

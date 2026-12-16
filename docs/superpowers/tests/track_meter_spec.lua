@@ -719,6 +719,15 @@ test("a hidden-track setting that reads wrong is put back after a project change
   eq(vol_writes(), 1, "after the project change")
 end)
 
+test("the theme has the meter window sizes", function()
+  load_meter()   -- installs the reaper stub that the theme module reads
+  package.path = "_lib/?.lua;" .. package.path
+  package.loaded.theme = nil
+  local L = require("theme").layout
+  eq(L.win_meter.w, 360); eq(L.win_meter.h, 720)
+  eq(L.win_meter_min.w, 240); eq(L.win_meter_min.h, 140)
+end)
+
 -- Tests appended by later tasks go above this line.
 local failed = false
 for _, t in ipairs(tests) do
