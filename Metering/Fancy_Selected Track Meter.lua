@@ -1,15 +1,16 @@
 -- @description Fancy Selected Track Meter
 -- @author Fancy Scripts
--- @version 9.67.3
+-- @version 10.0.0
 -- @changelog
---   + Holds and the clip log keep recording while the meter is not on screen
---   + The master track is metered when it is selected
---   + Clips are logged again on every pass of a loop; the header counts every clip
---   + RMS bar speed no longer depends on the frame rate; both RMS holds read the bar
---   + Settings tabs show the right colours; letter shortcuts act once and only as plain keys
+--   + Real RMS, measured by REAPER (no longer the peak minus 3 dB)
+--   + Input, Pre-fader and Post-fader levels, one, two or three at a time (keys 1 / 2 / 3)
+--   + Main window follows the Fancy theme; options menu on the gear or a right-click
+--   + Esc closes the floating window; Space plays and stops
+--   - Meter colour pickers, column gap, marker size and the separate RMS range
 -- @about
 --   Real-time visual metering display for selected tracks.
 --   Features customizable colors, peak hold, and docking support.
+--   Input and output levels are read through hidden, clearly named metering tracks ("Fancy Meter: ...") that stay in the project.
 --   Requirements: ReaImGui extension (install via ReaPack)
 -- @donation https://github.com/sponsors/TheFancyWolf
 -- @link Website https://github.com/TheFancyWolf/fancy-scripts
@@ -45,14 +46,10 @@ local Utils = require("utils")
 -------------------------------------------------------------------------------
 -- The Meter Settings and Recent Clips windows' own look (the main window takes everything from the theme)
 local VisualSettings = {
-    -- Meter Theming (Edit these HEX values to customize)
+    -- Fixed colours of the two secondary windows
     Color_Background = 0x202020FF,
-    Color_MeterBG    = 0x1A1A1AFF,
-    Color_Safe       = 0x0088CCFF,
-    Color_Warn       = 0xE0B000FF,
     Color_Clip       = 0xDD0000FF,
     Color_TextDim    = 0x777777FF,
-    Color_TargetLine = 0x00FFCCFF,
 
     -- Settings Controls Theming
     Color_SettingsFrame  = 0x333333FF,
@@ -67,8 +64,6 @@ local VisualSettings = {
     -- Settings Window Title Bar Theming
     Color_TitleBg        = 0x1A1A1AFF,
     Color_TitleActive    = 0x333333FF,
-
-    Dim_Opacity_Pct  = 0.75,
 
     -- Typography Controls
     Global_Font_Family     = 'Verdana',
@@ -204,12 +199,8 @@ local State = {
     balance_val            = 0.0,
     balance_val_fast       = 0.0,
 
-    column_gap    = 12,
-
     peak_db_min   = -60.0,
     peak_db_max   = 0.0,
-    rms_db_min    = -60.0,
-    rms_db_max    = 0.0,
 
     falloff_db_sec= 20.0,
     damping       = 0.15,
@@ -223,11 +214,6 @@ local State = {
     tgt_peak_db     = DEFAULTS.tgt_peak_db,
     tgt_rms_active  = false,
     tgt_rms_db      = DEFAULTS.tgt_rms_db,
-
-    -- Target Marker Appearance
-    tgt_marker_size     = 1,    -- 0: Small, 1: Large (Defaulted to Large)
-    tgt_marker_indent   = 8.0,  -- px
-    tgt_marker_bg_alpha = 0.75, -- Glassy Opacity
 
     rolling_window_sec = 3.0,
 
@@ -248,16 +234,13 @@ local PersistStateKeys = {
     "show_in", "show_pre", "show_post",
     "show_balance_meter", "meter_scale_mode",
     "balance_db_scale", "balance_window_sec", "balance_window_sec_fast",
-    "column_gap", "peak_db_min", "peak_db_max", "rms_db_min", "rms_db_max",
+    "peak_db_min", "peak_db_max",
     "falloff_db_sec", "damping",
     "tgt_peak_active", "tgt_peak_db", "tgt_rms_active", "tgt_rms_db",
-    "tgt_marker_size", "tgt_marker_indent", "tgt_marker_bg_alpha",
     "rolling_window_sec"
 }
 
 local PersistVisualKeys = {
-    "Color_Safe", "Color_Warn", "Color_Clip", "Color_TargetLine",
-    "Color_MeterBG", "Color_Background", "Dim_Opacity_Pct",
     "Tooltip_Font_Size", "Settings_Font_Size",
     "Tab_Inactive", "Tab_Hovered", "Tab_Active"
 }
@@ -1220,11 +1203,11 @@ local READOUT_PROBE = "-88.8"   -- the widest readout with one decimal
 local READOUT_FONTS = {
     large   = { font = fonts.large_bold,   size = Theme.font_sizes.large },
     default = { font = fonts.default_bold, size = Theme.font_sizes.default },
-    small   = { font = fonts.small,        size = Theme.font_sizes.small },
+    small   = { font = fonts.default_bold, size = Theme.font_sizes.small },
 }
 
-local function text_w(font, text)
-    local pushed = Theme.push_font(ctx, font)
+local function text_w(font, text, size)
+    local pushed = Theme.push_font(ctx, font, size)
     local w = reaper.ImGui_CalcTextSize(ctx, text)
     Theme.pop_font(ctx, pushed)
     return w
@@ -1244,7 +1227,7 @@ local readout_widths = nil
 local function measure_readouts()
     if not readout_widths then
         readout_widths = {}
-        for key, f in pairs(READOUT_FONTS) do readout_widths[key] = text_w(f.font, READOUT_PROBE) end
+        for key, f in pairs(READOUT_FONTS) do readout_widths[key] = text_w(f.font, READOUT_PROBE, f.size) end
     end
     return readout_widths
 end
@@ -1373,12 +1356,12 @@ local function draw_readouts(dl, id, kind, p, col_x, S)
         local v = row[1]
         local text = Logic.fmt_db(v, S.dec)
         local col = v >= 0 and P.red or P.text   -- a clip
-        reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, col_x + math.floor((col_w - text_w(S.font, text)) / 2),
+        reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, col_x + math.floor((col_w - text_w(S.font, text, S.fsize)) / 2),
                                         row[2], col, text)
     end
     if S.tgt_y then
         local text = Logic.to_target(p["roll_" .. kind], State["tgt_" .. kind .. "_db"], State["tgt_" .. kind .. "_active"])
-        reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, col_x + math.floor((col_w - text_w(S.font, text)) / 2),
+        reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, col_x + math.floor((col_w - text_w(S.font, text, S.fsize)) / 2),
                                         S.tgt_y, P.text, text)
     end
 end
@@ -1482,8 +1465,9 @@ local function draw_group(dl, g, id, p, S, info, plate)
         local top = S.mode == "stack" and S.head_y or S.max_y
         local bottom = S.bar_top + S.bar_h
         reaper.ImGui_DrawList_AddRect(dl, g.x, top, g.x + g.w, bottom, P.outline, L.rounding)
-        reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, g.x + L.sm, top + L.sm, P.text_dim,
-                                        UI.master_no_point[id], math.max(1, g.w - L.sm * 2))
+        local note, wrap_w = UI.master_no_point[id], math.max(1, g.w - L.sm * 2)
+        local nx = g.x + L.sm + math.max(0, math.floor((wrap_w - text_w(fonts.small, note)) / 2))
+        reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, nx, top + L.sm, P.text_dim, note, wrap_w)
         return
     end
 
@@ -1893,34 +1877,7 @@ local function loop()
 
                 -- TAB 1: Appearance
                 if reaper.ImGui_BeginTabItem(ctx, "Appearance") then
-                    reaper.ImGui_Text(ctx, "Meter Colors")
-                    reaper.ImGui_Separator(ctx)
                     local c_changed, c_new
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Safe Zone", VisualSettings.Color_Safe, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_Safe = c_new end
-                    DrawTooltip(ctx, "Color for normal operating levels.")
-
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Warning Zone", VisualSettings.Color_Warn, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_Warn = c_new end
-                    DrawTooltip(ctx, "Color when signal exceeds the warning threshold.")
-
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Clip Zone", VisualSettings.Color_Clip, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_Clip = c_new end
-                    DrawTooltip(ctx, "Color when signal hits or exceeds 0 dBFS.")
-
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Target Line", VisualSettings.Color_TargetLine, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_TargetLine = c_new end
-                    DrawTooltip(ctx, "Color of the draggable target markers.")
-
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Meter Background", VisualSettings.Color_MeterBG, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_MeterBG = c_new end
-                    DrawTooltip(ctx, "Background color of the meter tracks.")
-
-                    c_changed, c_new = reaper.ImGui_ColorEdit4(ctx, "Window Background", VisualSettings.Color_Background, reaper.ImGui_ColorEditFlags_NoInputs())
-                    if c_changed then VisualSettings.Color_Background = c_new end
-                    DrawTooltip(ctx, "Main window background color.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Tab Navigation Colors")
                     reaper.ImGui_Separator(ctx)
 
@@ -1935,21 +1892,12 @@ local function loop()
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     if reaper.ImGui_Button(ctx, "Reset All Colors to Default") then
-                        VisualSettings.Color_Safe = 0x0088CCFF
-                        VisualSettings.Color_Warn = 0xE0B000FF
-                        VisualSettings.Color_Clip = 0xDD0000FF
-                        VisualSettings.Color_TargetLine = 0x00FFCCFF
-                        VisualSettings.Color_MeterBG = 0x1A1A1AFF
-                        VisualSettings.Color_Background = 0x202020FF
                         VisualSettings.Tab_Inactive = 0x2A2A2AFF
                         VisualSettings.Tab_Hovered = 0x4A4A4AFF
                         VisualSettings.Tab_Active = 0x0088CCFF
                     end
 
                     local _
-                    _, VisualSettings.Dim_Opacity_Pct = reaper.ImGui_SliderDouble(ctx, "Unselected Dim Opacity", VisualSettings.Dim_Opacity_Pct, 0.0, 1.0, "%.2f")
-                    DrawTooltip(ctx, "Darkness of the overlay when no track is selected.")
-
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Typography")
                     reaper.ImGui_Separator(ctx)
@@ -1958,12 +1906,6 @@ local function loop()
 
                     _, VisualSettings.Settings_Font_Size = reaper.ImGui_SliderInt(ctx, "Settings Font Size", VisualSettings.Settings_Font_Size, 10, 36)
                     DrawTooltip(ctx, "Size of the text in this menu.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "Layout")
-                    reaper.ImGui_Separator(ctx)
-                    _, State.column_gap = reaper.ImGui_SliderInt(ctx, "Column Gap (px)", State.column_gap, 0, 100)
-                    DrawTooltip(ctx, "Space between the Left/Right meters and the Crest Factor column.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2008,26 +1950,23 @@ local function loop()
 
                 -- TAB 3: Level Meters
                 if reaper.ImGui_BeginTabItem(ctx, "Level Meters") then
-                    reaper.ImGui_Text(ctx, "Peak Settings")
+                    reaper.ImGui_Text(ctx, "Meter Range")
                     reaper.ImGui_Separator(ctx)
                     local _
-                    _, State.peak_db_min = reaper.ImGui_SliderDouble(ctx, "Min DB##Peak", State.peak_db_min, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Lowest decibel value shown on Peak meters.")
+                    _, State.peak_db_min = reaper.ImGui_SliderDouble(ctx, "Min dB", State.peak_db_min, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Lowest decibel value shown on the meters.")
 
-                    _, State.peak_db_max = reaper.ImGui_SliderDouble(ctx, "Max DB##Peak", State.peak_db_max, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Highest decibel value shown on Peak meters.")
+                    _, State.peak_db_max = reaper.ImGui_SliderDouble(ctx, "Max dB", State.peak_db_max, -100.0, 0.0, "%.1f")
+                    DrawTooltip(ctx, "Highest decibel value shown on the meters.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "RMS Settings")
+                    reaper.ImGui_Text(ctx, "Smoothing")
                     reaper.ImGui_Separator(ctx)
-                    _, State.rms_db_min = reaper.ImGui_SliderDouble(ctx, "Min DB##RMS", State.rms_db_min, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Lowest decibel value shown on RMS meters.")
-
-                    _, State.rms_db_max = reaper.ImGui_SliderDouble(ctx, "Max DB##RMS", State.rms_db_max, -100.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Highest decibel value shown on RMS meters.")
-
                     _, State.damping = reaper.ImGui_SliderDouble(ctx, "Smoothing", State.damping, 0.01, 1.0, "%.2f")
                     DrawTooltip(ctx, "RC filter speed for the RMS calculation. Lower is slower.")
+                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
+                    reaper.ImGui_Text(ctx, "RMS is measured by REAPER; its window follows REAPER's own meter setting.")
+                    reaper.ImGui_PopStyleColor(ctx)
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Global")
@@ -2039,7 +1978,6 @@ local function loop()
                     DrawTooltip(ctx, "Time in seconds before the rolling maximum resets.")
 
                     if State.peak_db_min >= State.peak_db_max then State.peak_db_min = State.peak_db_max - 1 end
-                    if State.rms_db_min >= State.rms_db_max then State.rms_db_min = State.rms_db_max - 1 end
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2071,20 +2009,6 @@ local function loop()
                     DrawTooltip(ctx, "Default decibel level for the RMS target.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "Appearance")
-                    reaper.ImGui_Separator(ctx)
-
-                    local size_opts = "Small (Inline)\0Large (Stacked)\0"
-                    _, State.tgt_marker_size = reaper.ImGui_Combo(ctx, "Marker Size", State.tgt_marker_size, size_opts)
-                    DrawTooltip(ctx, "Choose the size and layout of the target value handle.")
-
-                    _, State.tgt_marker_indent = reaper.ImGui_SliderDouble(ctx, "Box Indent (px)", State.tgt_marker_indent, 0.0, 50.0, "%.1f")
-                    DrawTooltip(ctx, "Shrinks the target box to expose the target line underneath.")
-
-                    _, State.tgt_marker_bg_alpha = reaper.ImGui_SliderDouble(ctx, "Box Opacity", State.tgt_marker_bg_alpha, 0.0, 1.0, "%.2f")
-                    DrawTooltip(ctx, "Transparency of the target handle background.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
                     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
                     reaper.ImGui_Text(ctx, "💡 Tip: Ctrl/Cmd + Click any slider to type a value.")
@@ -2098,19 +2022,24 @@ local function loop()
                     reaper.ImGui_Text(ctx, "Keyboard Shortcuts")
                     reaper.ImGui_Separator(ctx)
 
+                    reaper.ImGui_Text(ctx, "1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.")
                     reaper.ImGui_Text(ctx, "R : Reset infinite and rolling meters.")
                     reaper.ImGui_Text(ctx, "C : Clear clip log and reset meters.")
                     reaper.ImGui_Text(ctx, "B : Toggle Stereo Balance visibility.")
                     reaper.ImGui_Text(ctx, "M : Switch Meter Scale Mode (Linear/Mixer).")
                     reaper.ImGui_Text(ctx, "L : Lock/Unlock current track.")
+                    reaper.ImGui_Text(ctx, "Esc : Close the window when it is floating.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "Mouse Shortcuts")
                     reaper.ImGui_Separator(ctx)
-                    reaper.ImGui_Text(ctx, "Click Meter : Enable and set target marker.")
-                    reaper.ImGui_Text(ctx, "Click Infinite Box (∞) : Reset infinite peak/rms.")
-                    reaper.ImGui_Text(ctx, "Click Rolling Box (↻) : Reset rolling peak/rms.")
+                    reaper.ImGui_Text(ctx, "Drag on a meter : Set the target. Cmd/Ctrl-drag for fine steps, double-click to reset, Cmd/Ctrl-click to type.")
+                    reaper.ImGui_Text(ctx, "Click the readouts : Reset Max and the rolling window for that column.")
+                    reaper.ImGui_Text(ctx, "Right-click the meters, or the gear : Options.")
                     reaper.ImGui_Text(ctx, "Ctrl/Cmd + Click Slider : Type exact value manually.")
+
+                    reaper.ImGui_Dummy(ctx, 0, 10)
+                    reaper.ImGui_Text(ctx, "MAX = highest since reset. 3 S = highest in the rolling window. TGT = distance to the target.")
 
                     reaper.ImGui_EndTabItem(ctx)
                 end

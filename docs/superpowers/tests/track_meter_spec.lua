@@ -117,6 +117,13 @@ local function load_meter(opts)
     ImGui_CalcTextSize = function() return 40, 13 end,
     ImGui_GetMousePos = function() return 0, 0 end,
     ImGui_Combo = function(_, _, current) return false, current end,
+    -- Settings tabs: the bar and every tab draw; each widget records its label and answers "unchanged, current value"
+    ImGui_BeginTabBar = function() return true end,
+    ImGui_BeginTabItem = function() return true end,
+    ImGui_ColorEdit4 = function(_, label, v) text(label_text(label)); return false, v end,
+    ImGui_SliderDouble = function(_, label, v) text(label_text(label)); return false, v end,
+    ImGui_SliderInt = function(_, label, v) text(label_text(label)); return false, v end,
+    ImGui_Checkbox = function(_, label, v) text(label_text(label)); return false, v end,
     -- Numeric answers the theme's widgets need, as in docs/superpowers/tests/reaper_stub.lua
     ImGui_GetCursorPos = function() return 0, 0 end,
     ImGui_GetCursorPosX = function() return 0 end,
@@ -941,6 +948,44 @@ test("a short, wide window uses the strip layout and still draws every group", f
   assert(not t:find("BALANCE", 1, true))
 end)
 
+test("in strip layout every group has its rolling label and the balance is left out", function()
+  local M, env = load_meter({ visible = true, win_w = 1200, win_h = 150 })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local rolls = 0
+  for _, t in ipairs(env.texts) do if t == "3 S" then rolls = rolls + 1 end end
+  eq(rolls, 3, "one rolling label per group")
+  assert(not drawn(env):find("BALANCE", 1, true), "balance is not drawn in the strip")
+end)
+
+test("the narrow Show row form shortens the group captions", function()
+  local M, env = load_meter({ visible = true, win_w = 110, win_h = 900 })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|IN|", 1, true) and t:find("|PRE|", 1, true) and t:find("|POST|", 1, true), t)
+  assert(not t:find("|INPUT|", 1, true) and not t:find("|PRE-FADER|", 1, true), t)
+end)
+
+test("a column narrower than PEAK is headed PK", function()
+  local M, env = load_meter({ visible = true, win_w = 200, win_h = 900 })
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local t = drawn(env)
+  assert(t:find("|PK|", 1, true) and not t:find("|PEAK|", 1, true), t)
+  local W, w_env = load_meter({ visible = true })
+  w_env.selected = { name = "A" }
+  for _ = 1, 8 do frame(W, w_env) end
+  w_env.texts = {}; frame(W, w_env)
+  assert(drawn(w_env):find("|PEAK|", 1, true), "a wide column keeps PEAK")
+end)
+
 test("a narrow window draws without an error at three points", function()
   local M, env = load_meter({ visible = true, win_w = 260, win_h = 900 })
   M.State.show_in, M.State.show_pre = true, true
@@ -975,6 +1020,37 @@ test("the track name is skipped when not even one letter fits", function()
   local t = drawn(env)
   assert(not t:find("Long", 1, true) and not t:find("…", 1, true), t)
   assert(t:find("|Lock|", 1, true), "Lock is still drawn")
+end)
+
+test("Settings lists only what still does something", function()
+  local M, env = load_meter({ visible = true })
+  M.State.show_settings = true
+  frame(M, env)
+  local t = "|" .. table.concat(env.texts, "|") .. "|"
+  for _, gone in ipairs({ "Safe Zone", "Warning Zone", "Clip Zone", "Target Line", "Meter Background",
+                          "Window Background", "Unselected Dim Opacity", "Column Gap (px)",
+                          "Marker Size", "Box Indent (px)", "Box Opacity" }) do
+    assert(not t:find("|" .. gone .. "|", 1, true), gone .. " is still in Settings")
+  end
+  assert(t:find("|Meter Range|", 1, true) and t:find("|Min dB|", 1, true) and t:find("|Max dB|", 1, true))
+  assert(t:find("1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.", 1, true))
+  assert(t:find("RMS is measured by REAPER; its window follows REAPER's own meter setting.", 1, true))
+  assert(t:find("|Active Tab|", 1, true), "the tab colours stay")
+end)
+
+test("the removed settings are no longer kept or saved", function()
+  local M, env = load_meter({ visible = true })
+  for _, k in ipairs({ "column_gap", "rms_db_min", "rms_db_max", "tgt_marker_size", "tgt_marker_indent",
+                       "tgt_marker_bg_alpha" }) do eq(M.State[k], nil, k) end
+  for _, k in ipairs({ "Color_Safe", "Color_Warn", "Color_TargetLine", "Color_MeterBG", "Dim_Opacity_Pct" }) do
+    eq(M.VisualSettings[k], nil, k)
+  end
+  M.State.peak_db_min = -40
+  frame(M, env)
+  for _, w in ipairs(ext_writes(env)) do
+    assert(not w[3]:find("column_gap") and not w[3]:find("rms_db") and not w[3]:find("tgt_marker")
+           and not w[3]:find("Color_Safe") and not w[3]:find("Dim_Opacity"), "still saved: " .. w[3])
+  end
 end)
 
 -- Tests appended by later tasks go above this line.
