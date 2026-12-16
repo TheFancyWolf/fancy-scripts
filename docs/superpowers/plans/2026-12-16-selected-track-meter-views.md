@@ -88,6 +88,12 @@ No product code. A failed check ends the work: report the numbers to the user an
 - [ ] **Step 6: Record and decide.** Write the "Gate result" paragraph. All three hold → continue. Any fails → stop, tell the user which and with what numbers. Check 5 also needs the user's ears: ask them once, in Task 10, to listen while changing the selection during playback.
 - [ ] **Step 7:** Commit the plan file by path: `docs(track-meter): gate result`.
 
+**Gate result (2026-12-16, REAPER 7.86, throwaway tab, closed without saving): check 6 FAILED, work stopped.**
+
+- **Check 9, project stays unmarked: holds.** After adding two source tracks, the hidden track and its send, and moving the send ten times: dirty 0, no undo entry.
+- **Check 5, no dropout when sends move: holds as far as a meter can show.** 47 remove-and-recreate moves in 10 s during playback; the source's peak read between -6.0 and -16.1 dB, the same spread as the 5 s before any move (-6.0 to -16.0 dB), no read lower. The hidden track read -6.00 peak / -9.01 RMS. Clicks still need the user's ears.
+- **Check 6, undo after close: fails.** With the hidden track present, two undo points were made ("gate: fader", then REAPER's own "Add new track"). The send and hidden track were then removed by API with no undo block (tagged tracks: 0). The first undo brought the hidden track back (tagged tracks: 1); redo kept it. Both undo points had recorded the whole track list, hidden track included.
+
 ### Task 2: Shown points, watched point, save on change
 
 **Files:**
