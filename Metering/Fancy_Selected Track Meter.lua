@@ -1229,6 +1229,22 @@ local function show_row_form(avail_w)
     return Logic.show_row_form(avail_w, show_row_full_w())
 end
 
+-- The height a line of text takes at a font and size (taller than the size itself: it includes the room
+-- above and below the letters), so text can be centred and padded by what is really drawn
+local line_h_memo = {}
+local function line_h(font, size)
+    local key = tostring(font) .. ":" .. size
+    local h = line_h_memo[key]
+    if not h then
+        local pushed = Theme.push_font(ctx, font, size)
+        local _, th = reaper.ImGui_CalcTextSize(ctx, "0")
+        Theme.pop_font(ctx, pushed)
+        h = math.ceil(th or size)
+        line_h_memo[key] = h
+    end
+    return h
+end
+
 -- The track name's size: the header size times the text-size factor
 local function name_size()
     return math.floor(Theme.font_sizes.header * TEXT_SCALE[State.text_size] + 0.5)
@@ -1243,7 +1259,7 @@ end
 -- The height of the name pill: the name, or the Lock plate, with room around it
 local function pill_height()
     local L = Theme.layout
-    return math.max(name_size() + L.sm * 2, plate_size() + L.xs * 2)
+    return math.max(line_h(fonts.large_bold, name_size()) + L.sm * 2, plate_size() + L.xs * 2)
 end
 
 -- The least width the top bar needs when it is not full-bleed: the Lock plate in its pill, the clip count as a
@@ -1393,7 +1409,7 @@ local function draw_top_bar(info, narrow, w, bleed, docked, now)
         local pushed = Theme.push_font(ctx, fonts.large_bold, size)
         local text, cut = fit_text(full, lock_x - L.sm - name_x, size)
         if text then   -- skipped when not even one letter fits: Lock, the clip count and the gear keep their place
-            reaper.ImGui_SetCursorScreenPos(ctx, name_x, ry + math.floor((pill_h - size) / 2))
+            reaper.ImGui_SetCursorScreenPos(ctx, name_x, ry + math.floor((pill_h - line_h(fonts.large_bold, size)) / 2))
             reaper.ImGui_Text(ctx, text)
         end
         Theme.pop_font(ctx, pushed)
@@ -1552,20 +1568,22 @@ local function meter_layout(x, y, w, h, info, mode, narrow)
     if mode == "stack" then
         S.pair_w = math.floor((group_w - UI.kind_gap) / 2)
         S.col_w = S.pair_w
-        side_w = math.floor((S.pair_w - UI.pair_gap) / 2) - L.xs * 2
+        side_w = math.floor((S.pair_w - UI.pair_gap) / 2) - L.sm * 2
     else
         S.pair_w = L.lg * 2 + UI.pair_gap
         S.bars_w = S.pair_w * 2 + UI.kind_gap
         S.col_w = math.floor((group_w - S.bars_w - L.md - L.sm) / 2)
     end
     local steps = value_steps(F.large, READOUT_PROBE)
-    local form, step, dec = Logic.readout_form(side_w, S.col_w - L.xs * 2, steps.widths, whole_width())
+    local form, step, dec = Logic.readout_form(side_w, S.col_w - L.sm * 2, steps.widths, whole_width())
     S.side, S.fsize, S.dec = form == "side", steps.sizes[step], dec
     S.font = value_font(S.fsize)
     S.box_w = S.side and math.floor((S.pair_w - UI.pair_gap) / 2) or S.col_w
     local box_label_w = math.max(text_w(fonts.small, UI.box_max), text_w(fonts.small, S.roll_label))
-    S.box_labels = box_label_w <= S.box_w   -- a box too narrow for its label shows the value alone
-    S.box_h = L.xs * 2 + (S.box_labels and small or 0) + S.fsize
+    S.small_h = line_h(fonts.small, small)
+    S.val_h = line_h(S.font, S.fsize)
+    S.box_labels = box_label_w + L.xs * 2 <= S.box_w   -- a box too narrow for its label shows the value alone
+    S.box_h = L.sm * 2 + (S.box_labels and S.small_h or 0) + S.val_h   -- L.sm clear of the text on every side
     local boxes_h = S.side and S.box_h or (S.box_h * 2 + UI.pair_gap)
     S.head = S.col_w < text_w(fonts.small, UI.head.peak) and UI.head_short or UI.head
 
@@ -1587,14 +1605,14 @@ local function meter_layout(x, y, w, h, info, mode, narrow)
         -- Target box: as wide as the pair less L.xs each side, two halves; nil when only the line is drawn
         local tsteps = value_steps(F.medium, TARGET_PROBE)
         local dims = {}
-        for i, size in ipairs(tsteps.sizes) do dims[i] = { w = tsteps.widths[i], h = size } end
+        for i, size in ipairs(tsteps.sizes) do dims[i] = { w = tsteps.widths[i], h = line_h(value_font(size), size) } end
         local box_w = S.pair_w - L.xs * 2
         local half_w = math.floor((box_w - L.border) / 2)
-        local tstep, labels = Logic.target_box_form(half_w - L.xs * 2, S.bar_h, dims, box_label_w, small, L.xs * 2, S.fsize)
+        local tstep, labels = Logic.target_box_form(half_w - L.sm * 2, S.bar_h, dims, box_label_w, S.small_h, L.sm * 2, S.val_h)
         if tstep then
             local size = tsteps.sizes[tstep]
             S.tbox = { w = box_w, half_w = half_w, size = size, font = value_font(size), labels = labels,
-                       h = L.xs * 2 + (labels and small or 0) + size }
+                       h = L.sm * 2 + (labels and S.small_h or 0) + dims[tstep].h }
         end
     else
         S.caption_y, S.head_y = y, y
@@ -1626,11 +1644,11 @@ local function draw_box(dl, bid, bx, by, label, v, tip, S)
     if not clip and (hovered or active) then   -- a clipped box keeps its red, so its label keeps its contrast
         reaper.ImGui_DrawList_AddRectFilled(dl, bx, by, bx + w, by + h, active and P.select or P.hover, L.rounding)
     end
-    local ty = by + L.xs
+    local ty = by + L.sm
     if S.box_labels then
         reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small, bx + math.floor((w - text_w(fonts.small, label)) / 2),
                                         ty, label_col, label)
-        ty = ty + S.small
+        ty = ty + S.small_h
     end
     local text = Logic.fmt_db(v, S.dec)
     reaper.ImGui_DrawList_AddTextEx(dl, S.font, S.fsize, bx + math.floor((w - text_w(S.font, text, S.fsize)) / 2),
@@ -1642,13 +1660,15 @@ end
 -- where a bar's level is behind the number. fill_top[side] is the y each bar's level reaches.
 local function draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
     local P = Theme.get_palette()
-    local num_h = Theme.font_sizes.default
+    local L = Theme.layout
+    local num_size = Theme.font_sizes.default
+    local num_h = line_h(fonts.default_bold, num_size)
     local marks = {}
     for _, db in ipairs(S.ticks) do
         marks[#marks + 1] = { db = db, y = db_y(db, r.y, r.h), w = number_width(db), w_bare = number_width(db, true) }
     end
     local numbers = Logic.scale_numbers(marks, {
-        pair_w = r.w, text_h = num_h, top = r.y, bottom = r.y + r.h,
+        pair_w = r.w - L.xs * 2, text_h = num_h, top = r.y + L.xs, bottom = r.y + r.h - L.xs,
         db_min = State.peak_db_min, db_max = State.peak_db_max,
         box_top = box and box.y or nil, box_bottom = box and (box.y + box.h) or nil })
     for _, number in ipairs(numbers) do
@@ -1658,7 +1678,7 @@ local function draw_scale_numbers(dl, r, bar_w, fill_top, box, S)
         local function part(x1, top, x2, bottom, col)
             if bottom <= top then return end
             reaper.ImGui_DrawList_PushClipRect(dl, x1, top, x2, bottom, true)
-            reaper.ImGui_DrawList_AddTextEx(dl, fonts.default_bold, num_h, nx, y1, col, text)
+            reaper.ImGui_DrawList_AddTextEx(dl, fonts.default_bold, num_size, nx, y1, col, text)
             reaper.ImGui_DrawList_PopClipRect(dl)
         end
         if fill_top[1] >= y2 and fill_top[2] >= y2 then
@@ -1687,11 +1707,11 @@ local function draw_target_box(dl, box, kind, p, S)
     reaper.ImGui_DrawList_AddLine(dl, mid_x, box.y, mid_x, box.y + box.h, P.accent)
     local halves = { { UI.box_max, p["max_" .. kind], box.x }, { S.roll_label, p["roll_" .. kind], mid_x + L.border } }
     for _, half in ipairs(halves) do
-        local hx, ty = half[3], box.y + L.xs
+        local hx, ty = half[3], box.y + L.sm
         if T.labels then
             reaper.ImGui_DrawList_AddTextEx(dl, fonts.small, S.small,
                                             hx + math.floor((T.half_w - text_w(fonts.small, half[1])) / 2), ty, P.text, half[1])
-            ty = ty + S.small
+            ty = ty + S.small_h
         end
         local text = Logic.to_target(half[2], target_db, true)
         reaper.ImGui_DrawList_AddTextEx(dl, T.font, T.size, hx + math.floor((T.half_w - text_w(T.font, text, T.size)) / 2),
