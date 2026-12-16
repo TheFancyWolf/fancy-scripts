@@ -9,7 +9,7 @@
 --   - Meter colour pickers, column gap, marker size and the separate RMS range
 -- @about
 --   Real-time visual metering display for selected tracks.
---   Features customizable colors, peak hold, and docking support.
+--   Features peak hold and docking support.
 --   Input and output levels are read through hidden, clearly named metering tracks ("Fancy Meter: ...") that stay in the project.
 --   Requirements: ReaImGui extension (install via ReaPack)
 -- @donation https://github.com/sponsors/TheFancyWolf
@@ -121,6 +121,7 @@ local UI = {
     status_holds_reset  = "Holds reset.",
     status_cleared      = "Clips and holds cleared.",
     status_lock_removed = "Locked track was removed.",
+    status_lock_none    = "Select a track to lock it.",
     status_master_only  = "Master track: only Post-fader is available.",
     unnamed_track    = "Track %d",
 
@@ -547,8 +548,10 @@ end
 -- 6c. METERING ENGINE (hidden metering tracks and the sends that feed them)
 -------------------------------------------------------------------------------
 -- No undo block, no selection change, no change to a user track's meter mode. Hidden tracks are never
--- deleted (except a duplicate for the same point); only the sends come and go.
+-- deleted (except an empty duplicate for the same point); only the sends come and go.
 local RETARGET_DELAY = 0.1   -- s the metered track must stay the same before the sends move
+local SETTLE         = 0.5   -- s a hidden track reads silence after its send moved (its meter, RMS window
+                             -- included, still holds the old track's audio)
 local SCAN_INTERVAL  = 0.5   -- s between two looks for the hidden tracks after project changes
 local TAP_KEY        = "P_EXT:fancy_meter_tap"
 local ENGINE_ERROR   = "Could not add the hidden metering track. Close the meter and open it again."
@@ -557,6 +560,8 @@ local ENGINE_ERROR   = "Could not add the hidden metering track. Close the meter
 local TAP_SETTINGS = {
     { "B_MAINSEND", 0 }, { "B_SHOWINTCP", 0 }, { "B_SHOWINMIXER", 0 }, { "B_SOLO_DEFEAT", 1 },
     { "B_MUTE", 0 }, { "D_VOL", 1 }, { "D_PAN", 0 },
+    { "D_PANLAW", 1 },   -- +0 dB: the project's pan law must not lower the reading
+    { "I_RECARM", 0 },   -- "arm all tracks" must not arm a hidden track
 }
 
 -- Send settings; I_SENDMODE comes from POINT_INFO
@@ -565,7 +570,7 @@ local SEND_SETTINGS = {
 }
 
 local Engine = {
-    taps  = {},    -- [id] = { track = MediaTrack, guid = string, src = MediaTrack|nil }
+    taps  = {},    -- [id] = { track = MediaTrack, guid = string, src = MediaTrack|nil, settle_until = s|nil }
     error = nil,   -- set when a hidden track could not be added
 }
 
@@ -604,7 +609,7 @@ local function apply_tap_settings(track, force)
         end
     end
     local vu = math.floor(reaper.GetMediaTrackInfo_Value(track, "I_VUMODE") or 0)
-    local want_vu = (vu & ~30) | 4   -- stereo RMS
+    local want_vu = (vu & ~31) | 4   -- stereo RMS, and the "metering disabled" bit cleared
     if force or vu ~= want_vu then reaper.SetMediaTrackInfo_Value(track, "I_VUMODE", want_vu) end
 end
 
@@ -631,7 +636,9 @@ local function make_tap(id)
     Engine.taps[id] = { track = track, guid = reaper.GetTrackGUID(track), src = nil }
 end
 
-local function add_send(id, src)
+-- The send's mode and settings are set right after it is made, mode first; the point reads silence until
+-- the hidden track's meter has settled on the new source
+local function add_send(id, src, now)
     local tap = Engine.taps[id]
     if not tap then return end
     local idx = reaper.CreateTrackSend(src, tap.track)
@@ -639,10 +646,23 @@ local function add_send(id, src)
     reaper.SetTrackSendInfo_Value(src, 0, idx, "I_SENDMODE", POINT_INFO[id].send_mode)
     for _, s in ipairs(SEND_SETTINGS) do reaper.SetTrackSendInfo_Value(src, 0, idx, s[1], s[2]) end
     tap.src = src
+    tap.settle_until = now + SETTLE
 end
 
--- Reads the tagged tracks, keeps one per point (deletes duplicates), puts back their settings and clears
--- sends the meter does not know about (an undo can bring one back)
+-- True when a hidden track's receives are exactly the meter's send from src (none when src is nil). An
+-- undo can bring back a receive from another track while the count still matches.
+local function receive_matches(tap_track, src)
+    local n = reaper.GetTrackNumSends(tap_track, -1) or 0
+    if not src then return n == 0 end
+    if n ~= 1 or not reaper.ValidatePtr(src, "MediaTrack*") then return false end
+    local from = reaper.GetTrackSendInfo_Value(tap_track, -1, 0, "P_SRCTRACK")
+    if not from or from == 0 then return false end
+    return reaper.GetTrackGUID(from) == reaper.GetTrackGUID(src)
+end
+
+-- Reads the tagged tracks, keeps one per point, puts back their settings and clears sends the meter does
+-- not know about (an undo can bring one back). An empty duplicate is deleted; one holding items or FX
+-- only loses its tag and is left alone.
 local function scan_taps()
     local tagged = {}
     for i = 0, reaper.CountTracks(0) - 1 do
@@ -653,7 +673,13 @@ local function scan_taps()
         end
     end
     local owned, duplicates = Logic.adopt(tagged)
-    for _, tr in ipairs(duplicates) do reaper.DeleteTrack(tr) end
+    for _, tr in ipairs(duplicates) do
+        if reaper.CountTrackMediaItems(tr) == 0 and reaper.TrackFX_GetCount(tr) == 0 then
+            reaper.DeleteTrack(tr)
+        else
+            reaper.GetSetMediaTrackInfo_String(tr, TAP_KEY, "", true)
+        end
+    end
     local changed_view = false
     for _, id in ipairs(POINTS) do
         local tr, tap = owned[id], Engine.taps[id]
@@ -663,7 +689,7 @@ local function scan_taps()
             if not (tap and tap.track == tr) then
                 remove_receives(tr)
                 Engine.taps[id] = { track = tr, guid = reaper.GetTrackGUID(tr), src = nil }
-            elseif (reaper.GetTrackNumSends(tr, -1) or 0) ~= (tap.src and 1 or 0) then
+            elseif not receive_matches(tr, tap.src) then
                 remove_receives(tr)
                 tap.src = nil
             end
@@ -774,7 +800,7 @@ function Engine.update(now)
         elseif o.op == "add_tap" then
             if not Engine.error then make_tap(o.id) end
         elseif o.op == "send" then
-            add_send(o.id, o.src)
+            add_send(o.id, o.src, now)
         end
     end
 end
@@ -793,13 +819,17 @@ reaper.atexit(Engine.shutdown)
 -- 6d. MEASURING (one record per point)
 -------------------------------------------------------------------------------
 -- The track a shown point is read from, or nil (the point reads silence). A hidden track counts only
--- while its send comes from the metered track, so the settle moment after a selection change is silent.
+-- while its send comes from the metered track and SETTLE has passed since the send moved, so the old
+-- track's level never reaches the new track's holds or clip log.
 -- The master feeds no send: Post-fader reads its own meter, Input and Pre-fader are not measured.
-local function point_source(id, track, track_is_master)
+local function point_source(id, track, track_is_master, now)
     if not track then return nil end
     if track_is_master then return id == "post" and track or nil end
     local tap = Engine.taps[id]
-    if tap and tap.src == track and reaper.ValidatePtr(tap.track, "MediaTrack*") then return tap.track end
+    if tap and tap.src == track and reaper.ValidatePtr(tap.track, "MediaTrack*")
+        and now >= (tap.settle_until or -math.huge) then
+        return tap.track
+    end
     return nil
 end
 
@@ -961,7 +991,11 @@ local function toggle_shown(id, info, now)
     if not Logic.toggle_point(State, id) then set_status(UI.status_one_on, now) end
 end
 
-local function toggle_lock(info)
+local function toggle_lock(info, now)
+    if not State.is_locked and info.track == nil then
+        set_status(UI.status_lock_none, now)
+        return
+    end
     Engine.set_lock(not State.is_locked, info.track)
 end
 
@@ -1068,7 +1102,7 @@ local function handle_keys(info, now)
     for i, id in ipairs(POINTS) do
         if reaper.ImGui_Shortcut(ctx, point_keys[i]) then toggle_shown(id, info, now) end
     end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_L()) then toggle_lock(info) end
+    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_L()) then toggle_lock(info, now) end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_B()) then State.show_balance_meter = not State.show_balance_meter end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_M()) then
         State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
@@ -1096,7 +1130,7 @@ local function show_row_form(avail_w)
 end
 
 -- Colour chip, "<number> · <name>", Lock and the clip count (the two buttons never truncate) in avail_w
-local function draw_track_row(info, short, avail_w)
+local function draw_track_row(info, short, avail_w, now)
     local P, L = Theme.get_palette(), Theme.layout
     local n = State.clip_count
     local clip_label = Logic.clip_label(n, short)
@@ -1128,7 +1162,7 @@ local function draw_track_row(info, short, avail_w)
     reaper.ImGui_BeginDisabled(ctx, info.track == nil)
     if Theme.toggle_button(ctx, "lock", UI.lock, State.is_locked,
                            { tooltip = State.is_locked and UI.tip_lock_on or UI.tip_lock_off }) then
-        toggle_lock(info)
+        toggle_lock(info, now)
     end
     reaper.ImGui_EndDisabled(ctx)
     reaper.ImGui_SameLine(ctx, 0, L.sm)
@@ -1603,7 +1637,7 @@ local function draw_main_body(now, info, docked)
     local dl = reaper.ImGui_GetWindowDrawList(ctx)
 
     if mode == "stack" then
-        draw_track_row(info, narrow, avail_w)
+        draw_track_row(info, narrow, avail_w, now)
         region_gap()
         draw_show_row(info, form, now)
         region_gap()
@@ -1618,7 +1652,7 @@ local function draw_main_body(now, info, docked)
         local col_w = math.min((show_row_full_w()), math.floor(avail_w / 2))
         local col_form = show_row_form(col_w)
         reaper.ImGui_BeginGroup(ctx)
-        draw_track_row(info, col_form == "short", col_w)
+        draw_track_row(info, col_form == "short", col_w, now)
         region_gap()
         draw_show_row(info, col_form, now)
         region_gap()
@@ -1637,7 +1671,7 @@ local function draw_main_body(now, info, docked)
 end
 
 -- The main window; returns false when it should close
-local function draw_main_window(now, _dt, info)
+local function draw_main_window(now, info)
     local L = Theme.layout
     reaper.ImGui_SetNextWindowSize(ctx, L.win_meter.w, L.win_meter.h, reaper.ImGui_Cond_FirstUseEver())
     reaper.ImGui_SetNextWindowSizeConstraints(ctx, L.win_meter_min.w, L.win_meter_min.h, math.huge, math.huge)
@@ -1736,7 +1770,7 @@ local function loop()
             State.was_shown[id] = false
         else
             State.was_shown[id] = true
-            local src = point_source(id, track, track_is_master)
+            local src = point_source(id, track, track_is_master, now)
             local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
             if src then
                 peak_l = reaper.Track_GetPeakInfo(src, 0) or 0
@@ -1778,7 +1812,7 @@ local function loop()
         end
     end
 
-    local open = draw_main_window(now, dt, track_info(track, track_is_master, shown, watched))
+    local open = draw_main_window(now, track_info(track, track_is_master, shown, watched))
 
     -------------------------------------------------------------------------------
 -- 8. FLOATING CLIP LOG
@@ -1817,11 +1851,7 @@ local function loop()
                 reaper.ImGui_Dummy(ctx, 0, 10)
                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), VisualSettings.Color_Clip)
                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0x000000FF)
-                if reaper.ImGui_Button(ctx, "Clear Log", -1, 30) then
-                    State.clip_log = {}
-                    State.clip_count = 0
-                    State.last_clip_time = -100
-                end
+                if reaper.ImGui_Button(ctx, "Clear Log", -1, 30) then clear_clips() end
                 reaper.ImGui_PopStyleColor(ctx, 2)
             end
             reaper.ImGui_End(ctx)
@@ -1963,7 +1993,7 @@ local function loop()
                     reaper.ImGui_Text(ctx, "Smoothing")
                     reaper.ImGui_Separator(ctx)
                     _, State.damping = reaper.ImGui_SliderDouble(ctx, "Smoothing", State.damping, 0.01, 1.0, "%.2f")
-                    DrawTooltip(ctx, "RC filter speed for the RMS calculation. Lower is slower.")
+                    DrawTooltip(ctx, "How fast the RMS bars follow the measured level. Lower is slower.")
                     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
                     reaper.ImGui_Text(ctx, "RMS is measured by REAPER; its window follows REAPER's own meter setting.")
                     reaper.ImGui_PopStyleColor(ctx)
@@ -1993,20 +2023,23 @@ local function loop()
                     reaper.ImGui_Text(ctx, "Peaks")
                     reaper.ImGui_Separator(ctx)
                     local _
-                    _, State.tgt_peak_active = reaper.ImGui_Checkbox(ctx, "Enable Peak Target by Default##Peak", State.tgt_peak_active)
-                    DrawTooltip(ctx, "Turn on the Peak target line automatically.")
+                    local changed, value
+                    _, State.tgt_peak_active = reaper.ImGui_Checkbox(ctx, "Peak Target##Peak", State.tgt_peak_active)
+                    DrawTooltip(ctx, "Show the Peak target line on the meters.")
 
-                    _, State.tgt_peak_db = reaper.ImGui_SliderDouble(ctx, "Default Peak Target (dB)##Peak", State.tgt_peak_db, -60.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Default decibel level for the Peak target.")
+                    changed, value = reaper.ImGui_SliderDouble(ctx, "Peak Target (dB)##Peak", State.tgt_peak_db, State.peak_db_min, State.peak_db_max, "%.1f")
+                    if changed then State.tgt_peak_db = math.max(State.peak_db_min, math.min(State.peak_db_max, value)) end
+                    DrawTooltip(ctx, "Level of the Peak target line, within the meter range.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Text(ctx, "RMS")
                     reaper.ImGui_Separator(ctx)
-                    _, State.tgt_rms_active = reaper.ImGui_Checkbox(ctx, "Enable RMS Target by Default##RMS", State.tgt_rms_active)
-                    DrawTooltip(ctx, "Turn on the RMS target line automatically.")
+                    _, State.tgt_rms_active = reaper.ImGui_Checkbox(ctx, "RMS Target##RMS", State.tgt_rms_active)
+                    DrawTooltip(ctx, "Show the RMS target line on the meters.")
 
-                    _, State.tgt_rms_db = reaper.ImGui_SliderDouble(ctx, "Default RMS Target (dB)##RMS", State.tgt_rms_db, -60.0, 0.0, "%.1f")
-                    DrawTooltip(ctx, "Default decibel level for the RMS target.")
+                    changed, value = reaper.ImGui_SliderDouble(ctx, "RMS Target (dB)##RMS", State.tgt_rms_db, State.peak_db_min, State.peak_db_max, "%.1f")
+                    if changed then State.tgt_rms_db = math.max(State.peak_db_min, math.min(State.peak_db_max, value)) end
+                    DrawTooltip(ctx, "Level of the RMS target line, within the meter range.")
 
                     reaper.ImGui_Dummy(ctx, 0, 10)
                     reaper.ImGui_Separator(ctx)
@@ -2023,8 +2056,8 @@ local function loop()
                     reaper.ImGui_Separator(ctx)
 
                     reaper.ImGui_Text(ctx, "1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.")
-                    reaper.ImGui_Text(ctx, "R : Reset infinite and rolling meters.")
-                    reaper.ImGui_Text(ctx, "C : Clear clip log and reset meters.")
+                    reaper.ImGui_Text(ctx, "R : Reset holds.")
+                    reaper.ImGui_Text(ctx, "C : Clear clips and holds.")
                     reaper.ImGui_Text(ctx, "B : Toggle Stereo Balance visibility.")
                     reaper.ImGui_Text(ctx, "M : Switch Meter Scale Mode (Linear/Mixer).")
                     reaper.ImGui_Text(ctx, "L : Lock/Unlock current track.")
@@ -2065,6 +2098,8 @@ local function loop()
 end
 
 local function main()
+  -- Running the action again ends the running instance, so two meters never fight over the sends
+  if reaper.set_action_options then reaper.set_action_options(1) end
   Utils.init_toolbar_toggle()
   reaper.defer(loop)
 end

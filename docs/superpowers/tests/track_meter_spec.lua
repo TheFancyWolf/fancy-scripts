@@ -33,8 +33,11 @@ local function amp(db) return 10 ^ (db / 20) end
 --                               A test may pre-fill { tap = true, tag = "post" } for hidden tracks saved in the project
 --   change_count, project       what GetProjectStateChangeCount and EnumProjects answer
 --   atexit                      the functions given to reaper.atexit
---   A track table may carry name, tag (its fancy_meter_tap value), guid, dead (ValidatePtr fails), and
---   values (what GetMediaTrackInfo_Value answers for it by parameter, before the canned answers).
+--   A track table may carry name, tag (its fancy_meter_tap value), guid, dead (ValidatePtr fails),
+--   values (what GetMediaTrackInfo_Value answers for it by parameter, before the canned answers),
+--   items and fx (what CountTrackMediaItems and TrackFX_GetCount answer, default 0) and recv_src (what
+--   GetTrackSendInfo_Value answers for P_SRCTRACK on a hidden track; unset, it answers the source the
+--   engine itself last sent from, read from M.Engine.taps).
 --   GetTrackNumSends answers a canned 1: the stub stores nothing about sends.
 --   opts (optional table)       fields copied into env before the script loads
 local function load_meter(opts)
@@ -97,6 +100,16 @@ local function load_meter(opts)
     EnumProjects = function() return env.project, "" end,
     atexit = function(fn) env.atexit[#env.atexit + 1] = fn end,
     GetTrackNumSends = function() return 1 end,
+    GetTrackSendInfo_Value = function(track, _, _, parm)
+      if parm ~= "P_SRCTRACK" then return 0 end
+      if track.recv_src ~= nil then return track.recv_src end
+      for _, tap in pairs(env.M and env.M.Engine.taps or {}) do
+        if tap.track == track then return tap.src end
+      end
+      return nil
+    end,
+    CountTrackMediaItems = function(track) return track.items or 0 end,
+    TrackFX_GetCount = function(track) return track.fx or 0 end,
     CreateTrackSend = function(...) record("CreateTrackSend", ...); return 0 end,
     RemoveTrackSend = function(...) record("RemoveTrackSend", ...); return true end,
     SetTrackSendInfo_Value = function(...) record("SetTrackSendInfo_Value", ...); return true end,
@@ -184,7 +197,8 @@ local function load_meter(opts)
     end,
   })
   FANCY_METER_TEST = true   -- luacheck: ignore 111 (the script returns its internals instead of running)
-  return dofile(SCRIPT), env
+  env.M = dofile(SCRIPT)
+  return env.M, env
 end
 
 -- One frame of the script's loop, dt seconds after the last one
@@ -193,6 +207,11 @@ local function frame(M, env, dt)
   env.deferred = false
   M.loop()
 end
+
+-- Seconds until a new send is read: the engine's RETARGET_DELAY (0.1 s) plus its SETTLE (0.5 s), with
+-- room to spare. Change either constant and this warm-up has to change with it.
+local WARM_S = 0.8
+local WARM = math.ceil(WARM_S * 30)   -- the same in frames at 30 fps
 
 local tests, count = {}, 0
 local function test(name, fn) tests[#tests + 1] = { name = name, fn = fn } end
@@ -222,7 +241,7 @@ test("holds keep recording while the window is hidden", function()
   env.selected = { name = "Vox" }
   env.levels = { [0] = amp(-6), [1] = amp(-9), [1024] = amp(-20), [1025] = amp(-20) }
   env.visible = false   -- another tab of the same docker is in front
-  for _ = 1, 6 do frame(M, env) end   -- 0.2 s: the send exists
+  for _ = 1, WARM do frame(M, env) end   -- the send exists and has settled
   near(M.State.points.post.max_peak, -6, 0.01, "infinite peak hold")
 end)
 
@@ -247,14 +266,14 @@ end)
 
 -- The left RMS bar half a second after the level steps from -40 to -10 dB, drawn at fps frames a second
 -- (fps even, so that half a second is a whole number of frames)
--- The 0.2 s warm-up below depends on the engine's RETARGET_DELAY (0.1 s): the sends move once the
--- selection has settled that long. Change the delay and this warm-up has to change with it.
+-- The warm-up below (WARM_S) depends on the engine's RETARGET_DELAY and SETTLE: the sends move once the
+-- selection has settled, and are read once the hidden track's meter has settled.
 local function rms_after_step(fps)
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.levels = QUIET
-  -- 0.2 s at -40 until the send exists: from silence the bar goes straight to -40
-  for _ = 1, math.ceil(0.2 * fps) do frame(M, env, 1 / fps) end
+  -- At -40 until the send exists and has settled: from silence the bar goes straight to -40
+  for _ = 1, math.ceil(WARM_S * fps) do frame(M, env, 1 / fps) end
   env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-10), [1025] = amp(-10) }
   for _ = 1, fps // 2 do frame(M, env, 1 / fps) end
   return M.State.points.post.rms_l
@@ -271,7 +290,7 @@ test("the two RMS holds read what the RMS bar showed", function()
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.levels = QUIET
-  for _ = 1, 6 do frame(M, env) end   -- the send exists
+  for _ = 1, WARM do frame(M, env) end   -- the send exists and has settled
   env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-10), [1025] = amp(-12) }
   local bar_max = -150
   for _ = 1, 10 do
@@ -479,6 +498,7 @@ test("a hidden track is set up as the design says", function()
   for _, c in ipairs(env.calls) do if c[1] == "SetMediaTrackInfo_Value" then set[c[3]] = c[4] end end
   eq(set.B_MAINSEND, 0); eq(set.B_SHOWINTCP, 0); eq(set.B_SHOWINMIXER, 0)
   eq(set.B_SOLO_DEFEAT, 1); eq(set.I_VUMODE, 68); eq(set.D_VOL, 1)
+  eq(set.D_PANLAW, 1, "pan law +0 dB"); eq(set.I_RECARM, 0, "never armed")
   local send = {}
   for _, c in ipairs(env.calls) do if c[1] == "SetTrackSendInfo_Value" then send[c[5]] = c[6] end end
   eq(send.I_SENDMODE, 0); eq(send.I_MIDIFLAGS, 31)
@@ -579,7 +599,7 @@ test("each shown point reads its own hidden track", function()
     pre    = { [0] = amp(-26.07), [1] = amp(-32.07), [1024] = amp(-29.08), [1025] = amp(-35.08) },
     post   = { [0] = amp(-38.07), [1] = amp(-44.07), [1024] = amp(-41.08), [1025] = amp(-47.08) },
   }
-  for _ = 1, 8 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   near(M.State.points["in"].max_peak, -6.0, 0.01)
   near(M.State.points.pre.max_peak, -26.07, 0.01)
   near(M.State.points.post.max_peak, -38.07, 0.01)
@@ -591,7 +611,7 @@ test("RMS is never derived from the peak", function()
   local M, env = load_meter()
   env.selected = { name = "A" }
   env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = 0, [1025] = 0 }
-  for _ = 1, 8 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   near(M.State.points.post.max_peak, -6, 0.01)
   near(M.State.points.post.rms_l, -150, 0.01)
 end)
@@ -739,7 +759,7 @@ test("a point reads silence until its send comes from the metered track", functi
   env.levels = OVER
   frame(M, env)   -- the send still comes from A
   near(M.State.points.post.max_peak, -150, 0.01, "during the settle")
-  for _ = 1, 5 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   near(M.State.points.post.max_peak, 1, 0.01, "once the send moved")
 end)
 
@@ -888,7 +908,7 @@ test("readouts show the level of their own point", function()
   env.selected = { name = "A" }
   env.tap_levels = { ["in"] = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-9), [1025] = amp(-9) },
                      post = { [0] = amp(-38.1), [1] = amp(-38.1), [1024] = amp(-41.1), [1025] = amp(-41.1) } }
-  for _ = 1, 8 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   env.texts = {}; frame(M, env)
   local t = drawn(env)
   assert(t:find("|-6.0|", 1, true) and t:find("|-38.1|", 1, true))
@@ -916,7 +936,7 @@ test("a click on a column's readouts resets its holds", function()
   local M, env = load_meter({ visible = true })
   env.selected = { name = "A" }
   env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   env.click = "readout_post_peak"
   frame(M, env)
   near(M.State.points.post.max_peak, -150, 0.01, "peak Max restarted (measuring runs before drawing)")
@@ -928,7 +948,7 @@ test("a click on a readout column leaves the other points alone", function()
   M.State.show_in = true
   env.selected = { name = "A" }
   env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
+  for _ = 1, WARM do frame(M, env) end
   env.click = "readout_post_peak"
   frame(M, env)
   near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
@@ -1051,6 +1071,80 @@ test("the removed settings are no longer kept or saved", function()
     assert(not w[3]:find("column_gap") and not w[3]:find("rms_db") and not w[3]:find("tgt_marker")
            and not w[3]:find("Color_Safe") and not w[3]:find("Dim_Opacity"), "still saved: " .. w[3])
   end
+end)
+
+test("after the send moves, the old level never reaches the new track's Max", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { post = OVER }   -- A plays over 0 dB
+  for i = 1, 30 do env.play_pos = i / 30; frame(M, env) end
+  env.selected = { name = "B" }      -- B is quiet, but the hidden track still reads A's level
+  local moved_at
+  for i = 31, 90 do
+    env.play_pos = i / 30
+    env.calls = {}
+    frame(M, env)
+    for _, c in ipairs(env.calls) do if c[1] == "CreateTrackSend" then moved_at = i end end
+    -- The hidden track's meter lags the new routing: A's level for a third of a second after the move
+    if moved_at and i - moved_at >= 10 then env.tap_levels = { post = QUIET } end
+    assert(M.State.points.post.max_peak <= -30 + 0.01,
+           "B's Max read the old level at frame " .. i .. ": " .. M.State.points.post.max_peak)
+  end
+  assert(moved_at, "the send moved")
+  eq(M.State.clip_count, 0, "no clip logged for B")
+  near(M.State.points.post.max_peak, -30, 0.01, "B is read once the meter settled")
+end)
+
+test("a receive from another track is replaced after an undo", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  for _ = 1, 6 do frame(M, env) end
+  local hidden = M.Engine.taps.post.track
+  local function receive_calls()
+    local removed, made = 0, 0
+    for _, c in ipairs(env.calls) do
+      if c[1] == "RemoveTrackSend" and c[2] == hidden then removed = removed + 1 end
+      if c[1] == "CreateTrackSend" and c[2] == env.selected and c[3] == hidden then made = made + 1 end
+    end
+    return removed, made
+  end
+  env.change_count = 2; env.calls = {}; env.now = env.now + 1
+  frame(M, env)
+  local removed, made = receive_calls()
+  eq(removed, 0, "the meter's own receive stays"); eq(made, 0, "no second send")
+  hidden.recv_src = { name = "Other" }   -- an undo brought back a send from another track
+  env.change_count = 3; env.calls = {}; env.now = env.now + 1
+  frame(M, env)
+  removed, made = receive_calls()
+  eq(removed, 1, "the wrong receive was removed"); eq(made, 1, "a new send from the metered track")
+end)
+
+test("a hidden track with metering switched off is put back to stereo RMS", function()
+  local M, env = load_meter({ tracks = { { tap = true, tag = "post", values = { I_VUMODE = 1 } } } })
+  frame(M, env)
+  local vu
+  for _, c in ipairs(env.calls) do
+    if c[1] == "SetMediaTrackInfo_Value" and c[3] == "I_VUMODE" then vu = c[4] end
+  end
+  eq(vu, 4)
+end)
+
+test("a duplicate hidden track is deleted only when it is empty", function()
+  local keep = { tap = true, tag = "post" }
+  local empty = { tap = true, tag = "post" }
+  local used = { tap = true, tag = "post", items = 1 }
+  local M, env = load_meter({ tracks = { keep, empty, used } })
+  frame(M, env)
+  local deleted, untagged = {}, false
+  for _, c in ipairs(env.calls) do
+    if c[1] == "DeleteTrack" then deleted[#deleted + 1] = c[2] end
+    if c[1] == "GetSetMediaTrackInfo_String" and c[2] == used and c[3] == "P_EXT:fancy_meter_tap"
+       and c[4] == "" then untagged = true end
+  end
+  eq(#deleted, 1, "one track deleted"); eq(deleted[1], empty, "the empty one")
+  eq(untagged, true, "the one with an item is untagged")
+  eq(M.Engine.taps.post.track, keep)
 end)
 
 -- Tests appended by later tasks go above this line.
