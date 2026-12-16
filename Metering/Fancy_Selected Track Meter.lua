@@ -108,6 +108,29 @@ local DEFAULTS = {
     tgt_peak_db = -10.0, tgt_rms_db = -18.0, warn_db = -6.0,
 }
 
+-- One measuring record per point; levels in dB, silence -150
+local function new_point()
+    return {
+        peak_l = -150, peak_r = -150,     -- peak bars (with falloff)
+        rms_l  = -150, rms_r  = -150,     -- RMS bars (smoothed)
+        max_peak = -150, max_rms = -150,  -- infinite holds
+        history  = {},                    -- { time, peak, rms } for the rolling holds
+        roll_peak = -150, roll_rms = -150,
+        disp_roll_peak = -150, disp_roll_rms = -150,
+    }
+end
+
+local function reset_point(p)
+    for k, v in pairs(new_point()) do p[k] = v end
+end
+
+-- Clears the holds of a point (play start, track change, R and C); the bars keep moving
+local function clear_holds(p)
+    p.max_peak, p.max_rms = -150, -150
+    p.history = {}
+    p.disp_roll_peak, p.disp_roll_rms = -150, -150
+end
+
 local State = {
     show_in             = DEFAULTS.show_in,
     show_pre            = DEFAULTS.show_pre,
@@ -142,13 +165,9 @@ local State = {
     falloff_db_sec= 20.0,
     damping       = 0.15,
 
-    peak_max_l    = -150,
-    peak_max_r    = -150,
-    rms_smooth_l  = -150,
-    rms_smooth_r  = -150,
-
-    num_peak_max  = -150,
-    num_rms_max   = -150,
+    points        = {},    -- [id] = a record from new_point(), one for every id in POINTS
+    watched       = nil,   -- the point the clip log and balance follow (Logic.watched_point)
+    status        = { text = "", until_time = 0 },
 
     tgt_peak_active = false,
     tgt_peak_db     = DEFAULTS.tgt_peak_db,
@@ -160,13 +179,7 @@ local State = {
     tgt_marker_indent   = 8.0,  -- px
     tgt_marker_bg_alpha = 0.75, -- Glassy Opacity
 
-    audio_history      = {},
     rolling_window_sec = 3.0,
-    roll_peak_max      = -150,
-    roll_rms_max       = -150,
-
-    disp_roll_peak     = -150,
-    disp_roll_rms      = -150,
 
     -- Actionable Clip Logging State
     clip_log           = {},   -- the last 10 clips, newest first
@@ -178,6 +191,8 @@ local State = {
     play_start_time    = 0,
     last_time          = reaper.time_precise()
 }
+
+for _, id in ipairs(POINTS) do State.points[id] = new_point() end
 
 local PersistStateKeys = {
     "show_in", "show_pre", "show_post",
@@ -1035,9 +1050,13 @@ function Engine.update(now)
         eng.target, eng.target_master, eng.pending = nil, false, nil
     end
 
-    -- 2. Never use a hidden track whose pointer no longer validates
+    -- 2. Never use a hidden track whose pointer no longer validates; scan at once, so a track REAPER
+    --    restored under a new pointer (undo) is used again before a new one is made
     for id, tap in pairs(Engine.taps) do
-        if not reaper.ValidatePtr(tap.track, "MediaTrack*") then Engine.taps[id] = nil end
+        if not reaper.ValidatePtr(tap.track, "MediaTrack*") then
+            Engine.taps[id] = nil
+            eng.change_count = nil
+        end
     end
 
     -- 3. Find the hidden tracks again on start and after project changes (at most twice a second)
@@ -1086,6 +1105,95 @@ end
 reaper.atexit(Engine.shutdown)
 
 -------------------------------------------------------------------------------
+-- 6d. MEASURING (one record per point)
+-------------------------------------------------------------------------------
+local function set_status(text, now)
+    State.status.text = text
+    State.status.until_time = now + 3
+end
+
+-- The track a shown point is read from, or nil (the point reads silence). A hidden track counts only
+-- while its send comes from the metered track, so the settle moment after a selection change is silent.
+-- The master feeds no send: Post-fader reads its own meter, Input and Pre-fader are not measured.
+local function point_source(id, track, track_is_master)
+    if not track then return nil end
+    if track_is_master then return id == "post" and track or nil end
+    local tap = Engine.taps[id]
+    if tap and tap.src == track and reaper.ValidatePtr(tap.track, "MediaTrack*") then return tap.track end
+    return nil
+end
+
+-- Moves one point's bars, holds and rolling history by one frame. Readings are linear amplitudes; a
+-- loudness of 0 is silence (-150), never derived from the peak. Returns the frame's peaks (dB) and the
+-- louder incoming RMS (dB) for the clip log and balance.
+local function measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
+    local cur_peak_l, cur_peak_r = AmpToDb(peak_l), AmpToDb(peak_r)
+    local cur_rms_l, cur_rms_r = AmpToDb(rms_l), AmpToDb(rms_r)
+    local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
+    local max_incoming_rms = math.max(cur_rms_l, cur_rms_r)
+
+    -- "Smoothing" is the share of the way the RMS bar moves per frame at 30 fps (halved); scaled by dt so
+    -- the bar moves as fast at any frame rate
+    local rms_alpha = 1.0 - (1.0 - State.damping * 0.5) ^ (dt * 30.0)
+
+    -- Waking from silence the bar snaps to the incoming level instead of sweeping up from -150
+    if p.rms_l < -100.0 then p.rms_l = cur_rms_l end
+    if p.rms_r < -100.0 then p.rms_r = cur_rms_r end
+    p.rms_l = p.rms_l + (cur_rms_l - p.rms_l) * rms_alpha
+    p.rms_r = p.rms_r + (cur_rms_r - p.rms_r) * rms_alpha
+
+    if max_incoming_peak > -140 or max_incoming_rms > -140 then
+        if max_incoming_peak > p.max_peak then p.max_peak = max_incoming_peak end
+        -- Both RMS holds read the smoothed level: the highest the RMS bar showed
+        local current_smoothed_rms = math.max(p.rms_l, p.rms_r)
+        if current_smoothed_rms > p.max_rms then p.max_rms = current_smoothed_rms end
+        if not is_warming_up then
+            table.insert(p.history, { time = now, peak = max_incoming_peak, rms = current_smoothed_rms })
+        end
+    end
+
+    p.peak_l = math.max(p.peak_l - (State.falloff_db_sec * dt), cur_peak_l)
+    p.peak_r = math.max(p.peak_r - (State.falloff_db_sec * dt), cur_peak_r)
+
+    while #p.history > 0 and (now - p.history[1].time) > State.rolling_window_sec do
+        table.remove(p.history, 1)
+    end
+    p.roll_peak, p.roll_rms = -150, -150
+    for _, entry in ipairs(p.history) do
+        if entry.peak > p.roll_peak then p.roll_peak = entry.peak end
+        if entry.rms > p.roll_rms then p.roll_rms = entry.rms end
+    end
+
+    if is_playing then
+        if p.roll_peak > p.disp_roll_peak then p.disp_roll_peak = p.roll_peak
+        else p.disp_roll_peak = math.max(p.disp_roll_peak - (State.falloff_db_sec * dt), p.roll_peak) end
+        if p.roll_rms > p.disp_roll_rms then p.disp_roll_rms = p.roll_rms
+        else p.disp_roll_rms = math.max(p.disp_roll_rms - (State.falloff_db_sec * dt), p.roll_rms) end
+    else
+        p.disp_roll_peak, p.disp_roll_rms = -150, -150
+    end
+
+    return cur_peak_l, cur_peak_r, max_incoming_rms
+end
+
+-- Clears the clip log and count (track change, watched point change, C)
+local function clear_clips()
+    State.clip_log       = {}
+    State.clip_count     = 0
+    State.last_clip_time = -100
+end
+
+-- Clears the rolling holds of every point (R, C, a click on a rolling readout)
+local function clear_rolling()
+    for _, id in ipairs(POINTS) do
+        local p = State.points[id]
+        p.history = {}
+        p.roll_peak, p.roll_rms = -150, -150
+        p.disp_roll_peak, p.disp_roll_rms = -150, -150
+    end
+end
+
+-------------------------------------------------------------------------------
 -- 7. MAIN LOOP
 -------------------------------------------------------------------------------
 
@@ -1099,13 +1207,9 @@ local function loop()
     local was_playing = (State.play_state == 1 or State.play_state == 5)
 
     if is_playing and not was_playing then
-        State.num_peak_max = -150
-        State.num_rms_max  = -150
+        for _, id in ipairs(POINTS) do clear_holds(State.points[id]) end
         State.balance_val  = 0.0
         State.balance_val_fast = 0.0
-        State.audio_history = {}
-        State.disp_roll_peak = -150
-        State.disp_roll_rms  = -150
         State.play_start_time = now
         State.last_clip_time = -100
     end
@@ -1134,29 +1238,27 @@ local function loop()
     -- docker is in front), so the holds and the clip log miss nothing.
     -- The engine resolves the lock, keeps the hidden tracks and moves the sends
     Engine.update(now)
-    local track = Engine.metered_track()
+    local track, track_is_master = Engine.metered_track()
+    local shown = Logic.shown_points(State)
+    local watched = Logic.watched_point(shown)
 
-    -- 🧹 Reset when selected track changes
+    -- A new track starts from zero
     if track ~= State.last_active_track then
-        State.num_peak_max = -150
-        State.num_rms_max  = -150
+        for _, id in ipairs(POINTS) do clear_holds(State.points[id]) end
         State.balance_val  = 0.0
         State.balance_val_fast = 0.0
-        State.audio_history = {}
-        State.disp_roll_peak = -150
-        State.disp_roll_rms  = -150
-        State.clip_log       = {}
-        State.clip_count     = 0
-        State.last_clip_time = -100
+        clear_clips()
         State.last_active_track = track
     end
 
-    local cur_peak_l, cur_peak_r
-    local cur_rms_l, cur_rms_r
-
-    -- "Smoothing" is the share of the way the RMS bar moves per frame at 30 fps (halved); scaled by dt so
-    -- the bar moves as fast at any frame rate
-    local rms_alpha = 1.0 - (1.0 - State.damping * 0.5) ^ (dt * 30.0)
+    -- The clip log follows the watched point: it starts again when that point changes
+    if watched ~= State.watched then
+        if State.watched ~= nil and watched ~= nil then
+            clear_clips()
+            set_status("Clip count cleared: now watching " .. POINT_INFO[watched].label .. ".", now)
+        end
+        State.watched = watched
+    end
 
     local track_name = "No Track Selected"
     local track_color_imgui = VisualSettings.Color_DefaultTrk
@@ -1172,124 +1274,56 @@ local function loop()
 
         local native_color = reaper.GetTrackColor(track) or 0
         track_color_imgui = NativeToImGuiColor(native_color, VisualSettings.Color_DimFactor)
+    end
 
-        local peak_l_amp = reaper.Track_GetPeakInfo(track, 0) or 0.0
-        local peak_r_amp = reaper.Track_GetPeakInfo(track, 1) or 0.0
+    local is_shown = {}
+    for _, id in ipairs(shown) do is_shown[id] = true end
 
-        cur_peak_l = AmpToDb(peak_l_amp)
-        cur_peak_r = AmpToDb(peak_r_amp)
-
-        local rms_l_amp = reaper.Track_GetPeakInfo(track, 1024) or 0.0
-        local rms_r_amp = reaper.Track_GetPeakInfo(track, 1025) or 0.0
-
-        if rms_l_amp > 0 or rms_r_amp > 0 then
-            cur_rms_l = AmpToDb(rms_l_amp)
-            cur_rms_r = AmpToDb(rms_r_amp)
+    for _, id in ipairs(POINTS) do
+        local p = State.points[id]
+        if not is_shown[id] then
+            reset_point(p)
         else
-            cur_rms_l = AmpToDb(peak_l_amp * 0.7071)
-            cur_rms_r = AmpToDb(peak_r_amp * 0.7071)
-        end
+            local src = point_source(id, track, track_is_master)
+            local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
+            if src then
+                peak_l = reaper.Track_GetPeakInfo(src, 0) or 0
+                peak_r = reaper.Track_GetPeakInfo(src, 1) or 0
+                rms_l  = reaper.Track_GetPeakInfo(src, 1024) or 0
+                rms_r  = reaper.Track_GetPeakInfo(src, 1025) or 0
+            end
+            local cur_peak_l, cur_peak_r, max_incoming_rms =
+                measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
 
-        local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
-        local max_incoming_rms = math.max(cur_rms_l, cur_rms_r)
+            if id == watched then
+                local max_incoming_peak = math.max(cur_peak_l, cur_peak_r)
 
-        -- 🛡️ WAKE UP FROM SILENCE FIX
-        -- Snaps the smoothed RMS filter to the incoming volume if waking up from absolute digital silence.
-        -- This prevents the mathematical illusion of a 140 dB Crest Factor spike on block 1!
-        if State.rms_smooth_l < -100.0 then State.rms_smooth_l = cur_rms_l end
-        if State.rms_smooth_r < -100.0 then State.rms_smooth_r = cur_rms_r end
+                -- 📡 Actionable Clip Logging
+                if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
+                    local play_pos = reaper.GetPlayPosition()
+                    -- Half a second apart in either direction: a loop that jumps back logs its clips again
+                    if math.abs(play_pos - State.last_clip_time) > 0.5 then
+                        table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
+                        if #State.clip_log > 10 then table.remove(State.clip_log) end
+                        State.clip_count = State.clip_count + 1
+                        State.last_clip_time = play_pos
+                    end
+                end
 
-        State.rms_smooth_l = State.rms_smooth_l + (cur_rms_l - State.rms_smooth_l) * rms_alpha
-        State.rms_smooth_r = State.rms_smooth_r + (cur_rms_r - State.rms_smooth_r) * rms_alpha
+                -- Balance: silence (no track, or a point not measured) lets it drift back to the centre
+                local target_balance_slow = 0.0
+                local target_balance_fast = 0.0
+                if max_incoming_rms > -70.0 then target_balance_slow = p.rms_r - p.rms_l end
+                if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
 
-        -- 📡 Actionable Clip Logging
-        if is_playing and max_incoming_peak >= 0.0 and not is_warming_up then
-            local play_pos = reaper.GetPlayPosition()
-            -- Half a second apart in either direction: a loop that jumps back logs its clips again
-            if math.abs(play_pos - State.last_clip_time) > 0.5 then
-                table.insert(State.clip_log, 1, {time = play_pos, val = max_incoming_peak})
-                if #State.clip_log > 10 then table.remove(State.clip_log) end
-                State.clip_count = State.clip_count + 1
-                State.last_clip_time = play_pos
+                local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
+                State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
+
+                local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
+                State.balance_val_fast = State.balance_val_fast
+                    + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
             end
         end
-
-        if max_incoming_peak > -140 and max_incoming_rms > -140 then
-            if max_incoming_peak > State.num_peak_max then State.num_peak_max = max_incoming_peak end
-
-            -- Both RMS holds read the smoothed level: the highest the RMS bar showed
-            local current_smoothed_rms = math.max(State.rms_smooth_l, State.rms_smooth_r)
-            if current_smoothed_rms > State.num_rms_max then State.num_rms_max = current_smoothed_rms end
-
-            if not is_warming_up then
-                table.insert(State.audio_history, {
-                    time = now,
-                    peak = max_incoming_peak,
-                    rms = current_smoothed_rms
-                })
-            end
-        end
-
-        State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
-        if cur_peak_l > State.peak_max_l then State.peak_max_l = cur_peak_l end
-
-        State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
-        if cur_peak_r > State.peak_max_r then State.peak_max_r = cur_peak_r end
-
-        local target_balance_slow = 0.0
-        local target_balance_fast = 0.0
-
-        if max_incoming_rms > -70.0 then target_balance_slow = State.rms_smooth_r - State.rms_smooth_l end
-        if max_incoming_peak > -70.0 then target_balance_fast = cur_peak_r - cur_peak_l end
-
-        local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-        State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
-
-        local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-        State.balance_val_fast = State.balance_val_fast + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
-
-    else
-         State.peak_max_l = State.peak_max_l - (State.falloff_db_sec * dt)
-         State.peak_max_r = State.peak_max_r - (State.falloff_db_sec * dt)
-         State.rms_smooth_l = State.rms_smooth_l + (-150.0 - State.rms_smooth_l) * rms_alpha
-         State.rms_smooth_r = State.rms_smooth_r + (-150.0 - State.rms_smooth_r) * rms_alpha
-         local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-         State.balance_val = State.balance_val + (0.0 - State.balance_val) * alpha_bal_slow
-         local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-         State.balance_val_fast = State.balance_val_fast + (0.0 - State.balance_val_fast) * alpha_bal_fast
-    end
-
-    local max_history_window = State.rolling_window_sec
-    while #State.audio_history > 0 and (now - State.audio_history[1].time) > max_history_window do
-        table.remove(State.audio_history, 1)
-    end
-
-    State.roll_peak_max = -150
-    State.roll_rms_max = -150
-
-    if #State.audio_history > 0 then
-        for i = 1, #State.audio_history do
-            local entry = State.audio_history[i]
-            local age = now - entry.time
-            if age <= State.rolling_window_sec then
-                if entry.peak > State.roll_peak_max then State.roll_peak_max = entry.peak end
-                if entry.rms > State.roll_rms_max then State.roll_rms_max = entry.rms end
-            end
-        end
-    end
-
-    if is_playing then
-        if State.roll_peak_max > State.disp_roll_peak then State.disp_roll_peak = State.roll_peak_max
-        else State.disp_roll_peak = State.disp_roll_peak - (State.falloff_db_sec * dt)
-            if State.disp_roll_peak < State.roll_peak_max then State.disp_roll_peak = State.roll_peak_max end
-        end
-        if State.roll_rms_max > State.disp_roll_rms then State.disp_roll_rms = State.roll_rms_max
-        else State.disp_roll_rms = State.disp_roll_rms - (State.falloff_db_sec * dt)
-            if State.disp_roll_rms < State.roll_rms_max then State.disp_roll_rms = State.roll_rms_max end
-        end
-    else
-        State.disp_roll_peak = -150
-        State.disp_roll_rms  = -150
     end
 
     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_WindowBg(), VisualSettings.Color_Background)
@@ -1309,17 +1343,17 @@ local function loop()
         -- held key acts once.
         if reaper.ImGui_GetKeyMods(ctx) == reaper.ImGui_Mod_None() then
             if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_R(), false) then
-                State.num_peak_max = -150
-                State.num_rms_max  = -150
+                for _, id in ipairs(POINTS) do
+                    State.points[id].max_peak, State.points[id].max_rms = -150, -150
+                end
                 do_roll_reset      = true
             end
             if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_C(), false) then
-                State.num_peak_max = -150
-                State.num_rms_max  = -150
+                for _, id in ipairs(POINTS) do
+                    State.points[id].max_peak, State.points[id].max_rms = -150, -150
+                end
                 do_roll_reset      = true
-                State.clip_log = {}
-                State.clip_count = 0
-                State.last_clip_time = -100
+                clear_clips()
             end
             if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_B(), false) then
                 State.show_balance_meter = not State.show_balance_meter
@@ -1471,35 +1505,32 @@ local function loop()
         local peak_x = start_x
         local rms_x = peak_x + pair_w + State.column_gap
 
+        -- Until the main window is redrawn per point, it shows the watched point
+        local drawn = State.points[State.watched or "post"]
+
         -- 🔴 PEAK METER
         local p_inf_reset, p_roll_reset, p_tgt_act, p_tgt_db = DrawStereoMeterPair(
-            draw_list, peak_x, v_meter_start_y, State.peak_max_l, State.peak_max_r, "PEAK",
+            draw_list, peak_x, v_meter_start_y, drawn.peak_l, drawn.peak_r, "PEAK",
             State.peak_db_min, State.peak_db_max, State.meter_width, dynamic_h,
-            State.num_peak_max, State.disp_roll_peak, State.tgt_peak_active, State.tgt_peak_db, State.meter_scale_mode
+            drawn.max_peak, drawn.disp_roll_peak, State.tgt_peak_active, State.tgt_peak_db, State.meter_scale_mode
         )
-        if p_inf_reset then State.num_peak_max = -150 end
+        if p_inf_reset then drawn.max_peak = -150 end
         if p_roll_reset then do_roll_reset = true end
         State.tgt_peak_active = p_tgt_act
         State.tgt_peak_db = p_tgt_db
 
         --  RMS METER
         local r_inf_reset, r_roll_reset, r_tgt_act, r_tgt_db = DrawStereoMeterPair(
-            draw_list, rms_x, v_meter_start_y, State.rms_smooth_l, State.rms_smooth_r, "RMS",
+            draw_list, rms_x, v_meter_start_y, drawn.rms_l, drawn.rms_r, "RMS",
             State.rms_db_min, State.rms_db_max, State.meter_width, dynamic_h,
-            State.num_rms_max, State.disp_roll_rms, State.tgt_rms_active, State.tgt_rms_db, State.meter_scale_mode
+            drawn.max_rms, drawn.disp_roll_rms, State.tgt_rms_active, State.tgt_rms_db, State.meter_scale_mode
         )
-        if r_inf_reset then State.num_rms_max = -150 end
+        if r_inf_reset then drawn.max_rms = -150 end
         if r_roll_reset then do_roll_reset = true end
         State.tgt_rms_active = r_tgt_act
         State.tgt_rms_db = r_tgt_db or -18.0
 
-        if do_roll_reset then
-            State.audio_history = {}
-            State.roll_peak_max = -150
-            State.roll_rms_max = -150
-            State.disp_roll_peak = -150
-            State.disp_roll_rms = -150
-        end
+        if do_roll_reset then clear_rolling() end
 
         -- 🎚️ METER SCALE DROPDOWN
         reaper.ImGui_PushFont(ctx, settings_font, VisualSettings.Settings_Font_Size)

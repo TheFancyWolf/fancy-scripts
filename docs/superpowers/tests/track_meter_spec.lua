@@ -10,6 +10,7 @@ local function amp(db) return 10 ^ (db / 20) end
 --   now, play_state, play_pos   clock and transport
 --   selected, master_selected   the selected normal track (a table) and whether the master is selected
 --   levels                      Track_GetPeakInfo by channel (0, 1 peak; 1024, 1025 loudness), linear
+--   tap_levels                  the same for a hidden track, by its point id; a point with no entry reads levels
 --   visible                     what ImGui_Begin answers for the main window
 --   keys, mods                  keys[name] = "press" | "repeat" (a held key repeating), GetKeyMods
 --   pushed                      every PushStyleColor as { id, colour }
@@ -22,12 +23,13 @@ local function amp(db) return 10 ^ (db / 20) end
 --                               A test may pre-fill { tap = true, tag = "post" } for hidden tracks saved in the project
 --   change_count, project       what GetProjectStateChangeCount and EnumProjects answer
 --   atexit                      the functions given to reaper.atexit
---   A track table may carry name, tag (its fancy_meter_tap value), guid, and dead (ValidatePtr fails).
+--   A track table may carry name, tag (its fancy_meter_tap value), guid, dead (ValidatePtr fails), and
+--   values (what GetMediaTrackInfo_Value answers for it by parameter, before the canned answers).
 --   GetTrackNumSends answers a canned 1: the stub stores nothing about sends.
 --   opts (optional table)       fields copied into env before the script loads
 local function load_meter(opts)
   local env = { ext = {}, calls = {}, now = 100.0, play_state = 0, play_pos = 0, selected = nil, master_selected = false,
-                master = { name = "" }, levels = {}, visible = false, keys = {}, mods = 0, pushed = {}, texts = {},
+                master = { name = "" }, levels = {}, tap_levels = {}, visible = false, keys = {}, mods = 0, pushed = {}, texts = {},
                 tracks = {}, change_count = 1, project = { name = "project" }, atexit = {} }
   for k, v in pairs(opts or {}) do env[k] = v end
   local function record(name, ...) env.calls[#env.calls + 1] = { name, ... } end
@@ -58,6 +60,7 @@ local function load_meter(opts)
       return false, ""
     end,
     GetMediaTrackInfo_Value = function(track, parm)
+      if track.values and track.values[parm] ~= nil then return track.values[parm] end
       if parm == "I_VUMODE" then return 66 end
       if parm == "IP_TRACKNUMBER" then return track == env.master and -1 or 1 end
       return 0
@@ -80,7 +83,9 @@ local function load_meter(opts)
     DeleteTrack = function(...) record("DeleteTrack", ...) end,
     Undo_BeginBlock = function(...) record("Undo_BeginBlock", ...) end,
     GetTrackColor = function() return 0 end,
-    Track_GetPeakInfo = function(_, channel) return env.levels[channel] or 0 end,
+    Track_GetPeakInfo = function(track, channel)
+      return (track and track.tap and env.tap_levels[track.tag] or env.levels)[channel] or 0
+    end,
     ImGui_Begin = function(_, title)
       if title == "Track Meters" then return env.visible, true end
       return true, true
@@ -149,8 +154,8 @@ test("holds keep recording while the window is hidden", function()
   env.selected = { name = "Vox" }
   env.levels = { [0] = amp(-6), [1] = amp(-9), [1024] = amp(-20), [1025] = amp(-20) }
   env.visible = false   -- another tab of the same docker is in front
-  frame(M, env)
-  near(M.State.num_peak_max, -6, 0.01, "infinite peak hold")
+  for _ = 1, 6 do frame(M, env) end   -- 0.2 s: the send exists
+  near(M.State.points.post.max_peak, -6, 0.01, "infinite peak hold")
 end)
 
 local QUIET = { [0] = amp(-30), [1] = amp(-30), [1024] = amp(-40), [1025] = amp(-40) }
@@ -160,16 +165,16 @@ test("the master track is metered when it is selected", function()
   local M, env = load_meter()
   env.master_selected = true
   env.levels = { [0] = amp(-3), [1] = amp(-3), [1024] = amp(-14), [1025] = amp(-14) }
-  frame(M, env)
+  for _ = 1, 6 do frame(M, env) end
   eq(M.State.last_active_track, env.master, "metered track")
-  near(M.State.num_peak_max, -3, 0.01, "infinite peak hold")
+  near(M.State.points.post.max_peak, -3, 0.01, "infinite peak hold")
 end)
 
 test("the RMS bars start at silence", function()
   local M, env = load_meter()
   frame(M, env)   -- nothing selected, nothing playing
-  near(M.State.rms_smooth_l, -150, 10, "left RMS bar")
-  near(M.State.rms_smooth_r, -150, 10, "right RMS bar")
+  near(M.State.points.post.rms_l, -150, 10, "left RMS bar")
+  near(M.State.points.post.rms_r, -150, 10, "right RMS bar")
 end)
 
 -- The left RMS bar half a second after the level steps from -40 to -10 dB, drawn at fps frames a second
@@ -178,10 +183,11 @@ local function rms_after_step(fps)
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.levels = QUIET
-  frame(M, env, 1 / fps)   -- from silence the bar goes straight to -40
+  -- 0.2 s at -40 until the send exists: from silence the bar goes straight to -40
+  for _ = 1, math.ceil(0.2 * fps) do frame(M, env, 1 / fps) end
   env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-10), [1025] = amp(-10) }
   for _ = 1, fps // 2 do frame(M, env, 1 / fps) end
-  return M.State.rms_smooth_l
+  return M.State.points.post.rms_l
 end
 
 test("RMS smoothing takes the same time at any frame rate", function()
@@ -195,15 +201,16 @@ test("the two RMS holds read what the RMS bar showed", function()
   local M, env = load_meter()
   env.selected = { name = "Vox" }
   env.levels = QUIET
-  frame(M, env)
+  for _ = 1, 6 do frame(M, env) end   -- the send exists
   env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-10), [1025] = amp(-12) }
   local bar_max = -150
   for _ = 1, 10 do
     frame(M, env)
-    bar_max = math.max(bar_max, M.State.rms_smooth_l, M.State.rms_smooth_r)
+    local post = M.State.points.post
+    bar_max = math.max(bar_max, post.rms_l, post.rms_r)
   end
-  near(M.State.num_rms_max, bar_max, 1e-9, "infinite RMS hold")
-  near(M.State.roll_rms_max, bar_max, 1e-9, "rolling RMS hold")
+  near(M.State.points.post.max_rms, bar_max, 1e-9, "infinite RMS hold")
+  near(M.State.points.post.roll_rms, bar_max, 1e-9, "rolling RMS hold")
 end)
 
 -- A playing meter past the half second after play start in which clips are not logged
@@ -483,6 +490,141 @@ test("a locked track is found again by its GUID", function()
   frame(M, env)
   eq(M.State.is_locked, true, "still locked")
   eq(M.Engine.metered_track(), again)
+end)
+
+test("each shown point reads its own hidden track", function()
+  local M, env = load_meter()
+  M.State.show_in, M.State.show_pre = true, true
+  env.selected = { name = "A" }
+  env.tap_levels = {
+    ["in"] = { [0] = amp(-6),    [1] = amp(-12),   [1024] = amp(-9.01),  [1025] = amp(-15.01) },
+    pre    = { [0] = amp(-26.07), [1] = amp(-32.07), [1024] = amp(-29.08), [1025] = amp(-35.08) },
+    post   = { [0] = amp(-38.07), [1] = amp(-44.07), [1024] = amp(-41.08), [1025] = amp(-47.08) },
+  }
+  for _ = 1, 8 do frame(M, env) end
+  near(M.State.points["in"].max_peak, -6.0, 0.01)
+  near(M.State.points.pre.max_peak, -26.07, 0.01)
+  near(M.State.points.post.max_peak, -38.07, 0.01)
+  near(M.State.points["in"].rms_l, -9.01, 0.01)
+  near(M.State.points.post.rms_l, -41.08, 0.01)
+end)
+
+test("RMS is never derived from the peak", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.levels = { [0] = amp(-6), [1] = amp(-6), [1024] = 0, [1025] = 0 }
+  for _ = 1, 8 do frame(M, env) end
+  near(M.State.points.post.max_peak, -6, 0.01)
+  near(M.State.points.post.rms_l, -150, 0.01)
+end)
+
+test("the master is read from its own meter, Post-fader only", function()
+  local M, env = load_meter()
+  M.State.show_in = true
+  env.master_selected = true
+  env.levels = { [0] = amp(-3), [1] = amp(-3), [1024] = amp(-14), [1025] = amp(-14) }
+  for _ = 1, 8 do frame(M, env) end
+  near(M.State.points.post.max_peak, -3, 0.01)
+  near(M.State.points["in"].max_peak, -150, 0.01)
+end)
+
+test("clips are counted at the watched point only", function()
+  local M, env = load_meter()
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { ["in"] = OVER, post = QUIET }
+  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
+  eq(M.State.watched, "post"); eq(M.State.clip_count, 0)
+end)
+
+test("the clip count clears when the watched point changes", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { post = OVER, ["in"] = QUIET }
+  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
+  assert(M.State.clip_count > 0)
+  M.Logic.toggle_point(M.State, "in"); M.Logic.toggle_point(M.State, "post")
+  frame(M, env)
+  eq(M.State.watched, "in"); eq(M.State.clip_count, 0)
+  eq(M.State.status.text, "Clip count cleared: now watching Input.")
+end)
+
+test("a point that is switched off forgets its holds", function()
+  local M, env = load_meter()
+  M.State.show_in = true
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 8 do frame(M, env) end
+  M.Logic.toggle_point(M.State, "in")
+  frame(M, env)
+  near(M.State.points["in"].max_peak, -150, 0.01)
+end)
+
+test("a point reads silence until its send comes from the metered track", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, 6 do frame(M, env) end
+  env.selected = { name = "B" }
+  env.levels = OVER
+  frame(M, env)   -- the send still comes from A
+  near(M.State.points.post.max_peak, -150, 0.01, "during the settle")
+  for _ = 1, 5 do frame(M, env) end
+  near(M.State.points.post.max_peak, 1, 0.01, "once the send moved")
+end)
+
+test("a hidden track restored under a new pointer is used again, not made again", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  for _ = 1, 6 do frame(M, env) end
+  local old = M.Engine.taps.post.track
+  old.dead = true
+  local restored = { tap = true, tag = "post", name = "Fancy Meter: Post-fader (metering only)" }
+  env.tracks = { old, restored }
+  env.change_count = 2; env.calls = {}
+  frame(M, env)   -- well inside the half second between two scans
+  for _, c in ipairs(env.calls) do assert(c[1] ~= "InsertTrackAtIndex", "a new hidden track was added") end
+  eq(M.Engine.taps.post.track, restored)
+end)
+
+test("a hidden track added after an open folder closes it", function()
+  local folder = { name = "Folder", values = { I_FOLDERDEPTH = 1 } }
+  local M, env = load_meter({ tracks = { folder } })
+  frame(M, env)
+  local hidden = env.tracks[2]
+  assert(hidden and hidden.tap, "a hidden track was added")
+  local depth
+  for _, c in ipairs(env.calls) do
+    if c[1] == "SetMediaTrackInfo_Value" or c[1] == "GetSetMediaTrackInfo_String" then
+      assert(c[2] ~= folder, "the user's folder track was written to: " .. tostring(c[3]))
+      if c[1] == "SetMediaTrackInfo_Value" and c[2] == hidden and c[3] == "I_FOLDERDEPTH" then depth = c[4] end
+    end
+  end
+  eq(depth, -1, "the hidden track's folder depth")
+end)
+
+test("a hidden-track setting that reads wrong is put back after a project change", function()
+  local M, env = load_meter()
+  env.selected = { name = "A" }
+  for _ = 1, 6 do frame(M, env) end
+  local hidden = M.Engine.taps.post.track
+  hidden.values = { D_VOL = 0.5 }   -- the user moved its fader
+  local function vol_writes()
+    local n = 0
+    for _, c in ipairs(env.calls) do
+      if c[1] == "SetMediaTrackInfo_Value" and c[2] == hidden and c[3] == "D_VOL" and c[4] == 1 then n = n + 1 end
+    end
+    return n
+  end
+  env.calls = {}
+  frame(M, env)
+  eq(vol_writes(), 0, "no project change, nothing put back")
+  env.change_count = 2
+  env.now = env.now + 1
+  frame(M, env)
+  eq(vol_writes(), 1, "after the project change")
 end)
 
 -- Tests appended by later tasks go above this line.
