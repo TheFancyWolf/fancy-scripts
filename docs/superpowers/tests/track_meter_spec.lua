@@ -25,7 +25,7 @@ local function amp(db) return 10 ^ (db / 20) end
 --   pushed                      every PushStyleColor as { id, colour }
 --   texts                       every text drawn with DrawList_AddTextEx, DrawList_AddText, Text, TextColored
 --                               and every Button label (up to ## or ###)
---   ext                         what GetExtState answers, keyed "S_point" and the like
+--   ext                         what GetExtState answers, keyed "S_show_post" and the like
 --   calls                       every recorded call as { name, args... } (SetExtState, InsertTrackAtIndex,
 --                               CreateTrackSend, RemoveTrackSend, SetTrackSendInfo_Value,
 --                               SetMediaTrackInfo_Value, GetSetMediaTrackInfo_String sets, DeleteTrack, Undo_BeginBlock,
@@ -394,56 +394,89 @@ test("the settings tabs get their own colours", function()
   eq(by_id.ImGui_Col_TabDimmedSelected, V.Tab_Active, "selected tab, window not focused")
 end)
 
--- Level choice: one level at a time
+local function drawn(env) return "|" .. table.concat(env.texts, "|") .. "|" end
 
-test("the meter opens on Post-fader", function()
+-- Levels: each of Input, Pre-fader and Post-fader turns on and off; every level that is on shows a pair
+
+local function shown(M, is_master) return table.concat(M.Logic.shown_points(M.State, is_master or false), ",") end
+
+test("the meter opens with Post-fader on only", function()
   local M = load_meter()
-  eq(M.State.point, "post")
-  eq(M.DEFAULTS.point, "post")
+  eq(shown(M), "post")
+  eq(M.State.show_in, false); eq(M.State.show_pre, false); eq(M.State.show_post, true)
 end)
 
-test("the level is restored from the saved settings; an unknown one reads as Post-fader", function()
-  eq(load_meter({ ext = { S_point = "in" } }).State.point, "in")
-  eq(load_meter({ ext = { S_point = "pre" } }).State.point, "pre")
-  eq(load_meter({ ext = { S_point = "both" } }).State.point, "post")
+test("the levels that are on are restored from the saved settings", function()
+  eq(shown((load_meter({ ext = { S_show_in = "true", S_show_post = "false" } }))), "in")
+  eq(shown((load_meter({ ext = { S_show_in = "true", S_show_pre = "true" } }))), "in,pre,post")
 end)
 
-test("choosing a level: one at a time, the master has only Post-fader", function()
+test("saved settings with every level off open on Post-fader", function()
+  local M = load_meter({ ext = { S_show_in = "false", S_show_pre = "false", S_show_post = "false" } })
+  eq(shown(M), "post"); eq(M.State.show_post, true)
+end)
+
+test("turning levels on and off; the last level that is on stays on", function()
   local M = load_meter()
-  local S = { point = "post" }
-  eq(M.Logic.set_point(S, "in", false), true); eq(S.point, "in")
-  eq(M.Logic.set_point(S, "in", false), false, "the same level again changes nothing"); eq(S.point, "in")
-  eq(M.Logic.set_point(S, "pre", true), false, "Pre-fader on the master"); eq(S.point, "in")
-  eq(M.Logic.set_point(S, "post", true), true); eq(S.point, "post")
-  eq(M.Logic.set_point(S, "nope", false), false); eq(S.point, "post")
+  local L, S = M.Logic, { show_in = false, show_pre = false, show_post = true }
+  eq(L.toggle_point(S, "in", false), true); eq(S.show_in, true)
+  eq(L.toggle_point(S, "pre", false), true); eq(S.show_pre, true)
+  eq(L.toggle_point(S, "post", false), true); eq(S.show_post, false)
+  eq(L.toggle_point(S, "in", false), true); eq(S.show_in, false)
+  eq(L.toggle_point(S, "pre", false), false, "Pre-fader is the last one on"); eq(S.show_pre, true)
+  eq(L.toggle_point(S, "nope", false), false)
 end)
 
-test("keys 1, 2 and 3 choose Input, Pre-fader and Post-fader", function()
+test("on the master only Post-fader can be turned on or off, and it stays on", function()
+  local L = load_meter().Logic
+  local S = { show_in = false, show_pre = false, show_post = true }
+  eq(L.toggle_point(S, "in", true), false, "Input on the master"); eq(S.show_in, false)
+  eq(L.toggle_point(S, "pre", true), false, "Pre-fader on the master"); eq(S.show_pre, false)
+  eq(L.toggle_point(S, "post", true), false, "the last level that is on"); eq(S.show_post, true)
+end)
+
+test("the shown levels are in signal order; the master shows Post-fader only", function()
+  local L = load_meter().Logic
+  local all = { show_in = true, show_pre = true, show_post = true }
+  eq(table.concat(L.shown_points(all, false), ","), "in,pre,post")
+  eq(table.concat(L.shown_points({ show_in = false, show_pre = true, show_post = true }, false), ","), "pre,post")
+  eq(table.concat(L.shown_points(all, true), ","), "post")
+  eq(table.concat(L.shown_points({ show_in = true, show_pre = false, show_post = false }, true), ","), "post",
+     "Input only, on the master: Post-fader is shown instead")
+end)
+
+test("the engine wants exactly the shown levels", function()
+  local L = load_meter().Logic
+  eq(table.concat(L.wanted_points({ show_in = true, show_pre = false, show_post = true }, false), ","), "in,post")
+  eq(table.concat(L.wanted_points({ show_in = true, show_pre = true, show_post = true }, true), ","), "post")
+end)
+
+test("keys 1, 2 and 3 turn Input, Pre-fader and Post-fader on and off", function()
   local M, env = load_meter({ visible = true })
   env.selected = { name = "A" }
   env.shortcuts = { [reaper.ImGui_Key_1()] = true }
   frame(M, env); env.shortcuts = {}
-  eq(M.State.point, "in")
+  eq(shown(M), "in,post")
   env.shortcuts = { [reaper.ImGui_Key_2()] = true }
   frame(M, env); env.shortcuts = {}
-  eq(M.State.point, "pre")
+  eq(shown(M), "in,pre,post")
   env.shortcuts = { [reaper.ImGui_Key_3()] = true }
   frame(M, env); env.shortcuts = {}
-  eq(M.State.point, "post")
-  env.shortcuts = { [reaper.ImGui_Key_1()] = true, [reaper.ImGui_Key_2()] = true }
-  frame(M, env)
-  eq(M.State.point, "pre", "two keys in one frame: the later one wins, still one level")
+  eq(shown(M), "in,pre")
+  env.shortcuts = { [reaper.ImGui_Key_1()] = true }
+  frame(M, env); env.shortcuts = {}
+  eq(shown(M), "pre")
 end)
 
-test("a click on the switch chooses the level", function()
+test("a click on a switch segment turns that level on and off", function()
   local M, env = load_meter({ visible = true })
   env.selected = { name = "A" }
   env.click = "level_pre"
   frame(M, env)
-  eq(M.State.point, "pre")
-  env.click = "level_in"
+  eq(shown(M), "pre,post")
+  env.click = "level_pre"
   frame(M, env)
-  eq(M.State.point, "in")
+  eq(shown(M), "post")
 end)
 
 test("the switch draws IN, PRE and POST", function()
@@ -458,57 +491,43 @@ test("on the master, keys 1 and 2 and the IN and PRE segments do nothing", funct
   local M, env = load_meter({ visible = true, master_selected = true })
   env.shortcuts = { [reaper.ImGui_Key_1()] = true }
   frame(M, env); env.shortcuts = {}
-  eq(M.State.point, "post", "key 1")
+  eq(M.State.show_in, false, "key 1")
   env.shortcuts = { [reaper.ImGui_Key_2()] = true }
   frame(M, env); env.shortcuts = {}
-  eq(M.State.point, "post", "key 2")
+  eq(M.State.show_pre, false, "key 2")
   env.click = "level_in"
   frame(M, env)
-  eq(M.State.point, "post", "a click on IN")
+  eq(M.State.show_in, false, "a click on IN")
 end)
 
-test("the active level: the saved choice, or Post-fader on the master", function()
-  local L = load_meter().Logic
-  eq(L.active_point("in", false), "in"); eq(L.active_point("pre", false), "pre"); eq(L.active_point("post", false), "post")
-  eq(L.active_point("in", true), "post"); eq(L.active_point("pre", true), "post")
-end)
-
-test("the master is metered at Post-fader without changing the saved level", function()
-  local M, env = load_meter({ ext = { S_point = "in" } })
+test("the master is metered at Post-fader without changing the saved levels", function()
+  local M, env = load_meter({ ext = { S_show_in = "true", S_show_post = "false" } })
   env.master_selected = true
   env.levels = { [0] = amp(-3), [1] = amp(-3), [1024] = amp(-14), [1025] = amp(-14) }
   for _ = 1, 8 do frame(M, env) end
   near(M.State.points.post.max_peak, -3, 0.01, "Post-fader read from the master's own meter")
   near(M.State.points["in"].max_peak, -150, 0.01, "Input is not measured")
-  eq(M.State.point, "in", "the saved choice stays")
-  for _, w in ipairs(ext_writes(env)) do assert(w[3] ~= "S_point", "the level was saved again") end
+  eq(M.State.show_in, true, "the saved choice stays"); eq(M.State.show_post, false)
+  for _, w in ipairs(ext_writes(env)) do assert(not w[3]:find("^S_show_"), "a level was saved again") end
   env.master_selected = false
   env.selected = { name = "A" }
   for _ = 1, WARM do frame(M, env) end
   eq(M.Engine.taps["in"] ~= nil, true, "back on a normal track, Input is metered again")
 end)
 
-test("the engine wants exactly the active level", function()
-  local L = load_meter().Logic
-  eq(table.concat(L.wanted_points("pre", false), ","), "pre")
-  eq(table.concat(L.wanted_points("in", false), ","), "in")
-  eq(table.concat(L.wanted_points("in", true), ","), "post")
-end)
-
-test("only the active level's send exists; the other hidden tracks stay", function()
-  local M, env = load_meter({ ext = { S_point = "pre" } })
+test("every shown level has its own send; one turned off loses its send and keeps its hidden track", function()
+  local M, env = load_meter({ ext = { S_show_pre = "true" } })
   env.selected = { name = "A" }
   for _ = 1, 6 do frame(M, env) end
-  local inserted, sends, mode = 0, 0, nil
+  local inserted, sends = 0, 0
   for _, c in ipairs(env.calls) do
     if c[1] == "InsertTrackAtIndex" then inserted = inserted + 1 end
     if c[1] == "CreateTrackSend" then sends = sends + 1 end
-    if c[1] == "SetTrackSendInfo_Value" and c[5] == "I_SENDMODE" then mode = c[6] end
   end
-  eq(inserted, 1, "one hidden track"); eq(sends, 1, "one send"); eq(mode, 3, "post-FX send for Pre-fader")
-  eq(M.Engine.taps.pre ~= nil, true); eq(M.Engine.taps.post, nil); eq(M.Engine.taps["in"], nil)
+  eq(inserted, 2, "two hidden tracks"); eq(sends, 2, "two sends")
+  eq(M.Engine.taps.pre ~= nil, true); eq(M.Engine.taps.post ~= nil, true); eq(M.Engine.taps["in"], nil)
   env.calls = {}
-  M.Logic.set_point(M.State, "in", false)
+  M.Logic.toggle_point(M.State, "pre", false)
   frame(M, env)
   local removed, made, deleted = 0, 0, 0
   for _, c in ipairs(env.calls) do
@@ -516,40 +535,55 @@ test("only the active level's send exists; the other hidden tracks stay", functi
     if c[1] == "CreateTrackSend" then made = made + 1 end
     if c[1] == "DeleteTrack" then deleted = deleted + 1 end
   end
-  eq(removed, 1, "Pre-fader's send removed"); eq(made, 1, "Input's send made"); eq(deleted, 0, "no hidden track deleted")
+  eq(removed, 1, "Pre-fader's send removed"); eq(made, 0, "no new send"); eq(deleted, 0, "no hidden track deleted")
   eq(M.Engine.taps.pre ~= nil, true, "Pre-fader's hidden track is kept")
 end)
 
-test("switching the level resets the holds and the clip count", function()
+test("all three levels are measured at once, each from its own hidden track", function()
+  local M, env = load_meter({ ext = { S_show_in = "true", S_show_pre = "true" } })
+  env.selected = { name = "A" }
+  env.tap_levels = {
+    ["in"] = { [0] = amp(-6),  [1] = amp(-6),  [1024] = amp(-9),  [1025] = amp(-9) },
+    pre    = { [0] = amp(-20), [1] = amp(-20), [1024] = amp(-23), [1025] = amp(-23) },
+    post   = { [0] = amp(-30), [1] = amp(-30), [1024] = amp(-33), [1025] = amp(-33) },
+  }
+  for _ = 1, WARM do frame(M, env) end
+  near(M.State.points["in"].max_peak, -6, 0.01, "Input")
+  near(M.State.points.pre.max_peak, -20, 0.01, "Pre-fader")
+  near(M.State.points.post.max_peak, -30, 0.01, "Post-fader")
+end)
+
+test("a level turned on starts from zero; the others keep their holds and the clip count", function()
   local M, env = load_meter()
   env.selected = { name = "A" }
   env.play_state = 1
   env.tap_levels = { post = OVER, ["in"] = QUIET }
   for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
-  assert(M.State.clip_count > 0, "clips at Post-fader")
-  M.State.points["in"].max_peak, M.State.points["in"].max_rms = -5, -5   -- left from an earlier time on Input
-  M.State.balance_val, M.State.balance_val_fast = 5, 5
-  M.Logic.set_point(M.State, "in", false)
-  frame(M, env)
-  eq(M.State.clip_count, 0, "clip count"); eq(#M.State.clip_log, 0, "clip log")
-  near(M.State.points["in"].max_peak, -150, 0.01, "Input's Max peak")
-  near(M.State.points["in"].max_rms, -150, 0.01, "Input's Max RMS")
-  near(M.State.balance_val, 0, 1e-9, "slow balance"); near(M.State.balance_val_fast, 0, 1e-9, "fast balance")
-end)
-
-test("the holds are reset once on a switch, not every frame", function()
-  local M, env = load_meter()
-  env.selected = { name = "A" }
-  env.levels = QUIET
-  for _ = 1, 8 do frame(M, env) end
-  M.Logic.set_point(M.State, "in", false)
-  frame(M, env)
+  local clips = M.State.clip_count
+  assert(clips > 0, "clips at Post-fader")
+  M.State.points["in"].max_peak = -5   -- left from an earlier time with Input on
+  M.Logic.toggle_point(M.State, "in", false)
+  env.tap_levels = { post = QUIET, ["in"] = QUIET }
+  env.play_pos = 41 / 30; frame(M, env)
+  near(M.State.points["in"].max_peak, -150, 0.01, "Input's Max peak, reset once")
+  near(M.State.points.post.max_peak, 1, 0.01, "Post-fader keeps its hold")
+  eq(M.State.clip_count, clips, "the clip count stays")
   M.State.points["in"].max_peak = -5   -- a mark that only a second reset would wipe
   frame(M, env)
   near(M.State.points["in"].max_peak, -5, 0.01, "not reset again")
 end)
 
-test("clips are counted at the active level only", function()
+test("a clip at any shown level is logged with its level's name", function()
+  local M, env = load_meter({ ext = { S_show_in = "true" } })
+  env.selected = { name = "A" }
+  env.play_state = 1
+  env.tap_levels = { ["in"] = OVER, post = QUIET }
+  for i = 1, 40 do env.play_pos = i / 30; frame(M, env) end
+  assert(M.State.clip_count > 0, "a clip at Input is counted")
+  eq(M.State.clip_log[1].point, "in")
+end)
+
+test("a level that is not shown logs no clips", function()
   local M, env = load_meter()
   env.selected = { name = "A" }
   env.play_state = 1
@@ -558,23 +592,70 @@ test("clips are counted at the active level only", function()
   eq(M.State.clip_count, 0)
 end)
 
-test("a level is saved when it changes and not otherwise", function()
+test("a level turned on or off is saved, and nothing else is written", function()
   local M, env = load_meter()
   frame(M, env); env.calls = {}
   frame(M, env)
   eq(#ext_writes(env), 0, "nothing changed, nothing written")
-  M.Logic.set_point(M.State, "in", false)
+  M.Logic.toggle_point(M.State, "in", false)
   frame(M, env)
   local writes = ext_writes(env)
-  eq(writes[1][3], "S_point"); eq(writes[1][4], "in"); eq(#writes, 1)
+  eq(#writes, 1); eq(writes[1][3], "S_show_in"); eq(writes[1][4], "true")
 end)
 
 test("a change on the very first frame is saved", function()
   local M, env = load_meter()
-  M.Logic.set_point(M.State, "pre", false)
+  M.Logic.toggle_point(M.State, "pre", false)
   frame(M, env)
   local writes = ext_writes(env)
-  eq(#writes, 1); eq(writes[1][3], "S_point"); eq(writes[1][4], "pre")
+  eq(#writes, 1); eq(writes[1][3], "S_show_pre"); eq(writes[1][4], "true")
+end)
+
+test("with two or more levels shown each pair is labelled with its level", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  frame(M, env)
+  local t = drawn(env)
+  assert(not t:find("|POST-FADER|", 1, true), "one level: no label, as in the original " .. t)
+  M.Logic.toggle_point(M.State, "in", false)
+  env.texts = {}; frame(M, env)
+  t = drawn(env)
+  assert(t:find("|INPUT|", 1, true) and t:find("|POST-FADER|", 1, true), t)
+  local seen = {}
+  for _, x in ipairs(env.texts) do seen[x] = (seen[x] or 0) + 1 end
+  eq(seen["PEAK"], 2); eq(seen["RMS"], 2); eq(seen["∞"], 4); eq(seen["↻"], 4)
+end)
+
+test("a narrow pair's target marker shows its two values without icons", function()
+  local M, env = load_meter({ visible = true, ext = { S_show_in = "true", S_show_pre = "true" } })
+  env.selected = { name = "A" }
+  M.State.tgt_peak_active = true
+  for _ = 1, 8 do frame(M, env) end
+  env.texts = {}; frame(M, env)
+  local seen = {}
+  for _, x in ipairs(env.texts) do seen[x] = (seen[x] or 0) + 1 end
+  eq(seen["∞"], 6, "the readout boxes only"); eq(seen["---"], 6, "two values in each PEAK marker")
+end)
+
+test("three levels draw in a narrow window without an error at every text size", function()
+  for size = 1, 3 do
+    local M, env = load_meter({ visible = true, win_w = 200, win_h = 300,
+                                ext = { S_text_size = tostring(size), S_show_in = "true", S_show_pre = "true" } })
+    env.selected = { name = "A" }
+    M.State.tgt_peak_active, M.State.tgt_rms_active = true, true
+    for _ = 1, 8 do frame(M, env) end
+  end
+end)
+
+test("a click on one level's readout box resets that level only", function()
+  local M, env = load_meter({ visible = true, ext = { S_show_in = "true" } })
+  env.selected = { name = "A" }
+  env.levels = QUIET
+  for _ = 1, WARM do frame(M, env) end
+  env.click = "in_PEAK_inf_btn"
+  frame(M, env)
+  near(M.State.points["in"].max_peak, -150, 0.01, "Input's peak hold restarted")
+  near(M.State.points.post.max_peak, -30, 0.01, "Post-fader's stays")
 end)
 
 -- Engine
@@ -732,7 +813,8 @@ test("each level reads its own hidden track", function()
   }
   local want = { ["in"] = { -6.0, -9.01 }, pre = { -26.07, -29.08 }, post = { -38.07, -41.08 } }
   for id, w in pairs(want) do
-    local M, env = load_meter({ ext = { S_point = id } })
+    local M, env = load_meter({ ext = { S_show_in = tostring(id == "in"), S_show_pre = tostring(id == "pre"),
+                                        S_show_post = tostring(id == "post") } })
     env.selected = { name = "A" }
     env.tap_levels = levels
     for _ = 1, WARM do frame(M, env) end
@@ -952,7 +1034,6 @@ test("the main window uses the script's own background colour", function()
   eq(bg, M.VisualSettings.Color_Background)
 end)
 
-local function drawn(env) return "|" .. table.concat(env.texts, "|") .. "|" end
 
 test("with no track the header says so", function()
   local M, env = load_meter({ visible = true })
@@ -967,8 +1048,8 @@ test("a track with no name shows as Track and its number", function()
   assert(drawn(env):find("|Track 1|", 1, true), drawn(env))
 end)
 
-test("the readouts show the active level's values", function()
-  local M, env = load_meter({ visible = true, ext = { S_point = "in" } })
+test("the readouts show the shown level's values only", function()
+  local M, env = load_meter({ visible = true, ext = { S_show_in = "true", S_show_post = "false" } })
   env.selected = { name = "A" }
   env.tap_levels = { ["in"] = { [0] = amp(-6), [1] = amp(-6), [1024] = amp(-9), [1025] = amp(-9) },
                      post = { [0] = amp(-38.1), [1] = amp(-38.1), [1024] = amp(-41.1), [1025] = amp(-41.1) } }
@@ -1021,7 +1102,7 @@ test("a click on the infinite box resets that column's hold and nothing else", f
   env.selected = { name = "A" }
   env.levels = QUIET
   for _ = 1, WARM do frame(M, env) end
-  env.click = "PEAK_inf_btn"
+  env.click = "post_PEAK_inf_btn"
   frame(M, env)
   near(M.State.points.post.max_peak, -150, 0.01, "peak hold restarted (measuring runs before drawing)")
   near(M.State.points.post.roll_peak, -30, 0.01, "the rolling window of the same column goes on")
@@ -1033,7 +1114,7 @@ test("a click on a rolling box restarts that column's rolling window and nothing
   env.selected = { name = "A" }
   env.levels = QUIET
   for _ = 1, WARM do frame(M, env) end
-  env.click = "PEAK_roll_btn"
+  env.click = "post_PEAK_roll_btn"
   frame(M, env)
   near(M.State.points.post.roll_peak, -150, 0.01, "the clicked column's rolling window restarted")
   near(M.State.points.post.max_peak, -30, 0.01, "the infinite hold of the same column stays")
@@ -1097,12 +1178,13 @@ test("a level is available on the master only at Post-fader", function()
   eq(L.point_available("post", true), true); eq(L.point_available("in", false), true)
 end)
 
-test("a scaled value steps down to the unscaled size when it does not fit", function()
+test("a value too wide for its room shrinks to fit, never under the smallest size", function()
   local L = load_meter().Logic
-  eq(L.fit_size(28, 14, 60, 70), 28, "fits")
-  eq(L.fit_size(28, 14, 70, 70), 28, "just fits")
-  eq(L.fit_size(28, 14, 71, 70), 14, "too wide: the unscaled size")
-  eq(L.fit_size(14, 14, 90, 70), 14, "Normal stays Normal")
+  eq(L.fit_size(28, 60, 70), 28, "fits")
+  eq(L.fit_size(28, 70, 70), 28, "just fits")
+  eq(L.fit_size(28, 140, 70), 14, "twice too wide: half the size")
+  eq(L.fit_size(14, 140, 70), L.MIN_TEXT_SIZE, "never under the smallest size")
+  eq(L.MIN_TEXT_SIZE, 9)
 end)
 
 test("MAX resets Max only, the rolling box restarts the rolling window only", function()
@@ -1142,7 +1224,7 @@ test("text size is saved when it changes", function()
   eq(#writes, 1); eq(writes[1][3], "S_text_size"); eq(writes[1][4], "2")
 end)
 
-test("Settings has the original controls, the level and the text size", function()
+test("Settings has the original controls, the three levels and the text size", function()
   local M, env = load_meter({ visible = true })
   M.State.show_settings = true
   frame(M, env)
@@ -1151,14 +1233,14 @@ test("Settings has the original controls, the level and the text size", function
                            "Window Background", "Active Tab", "Inactive Tab", "Hovered Tab",
                            "Unselected Dim Opacity", "Tooltip Font Size", "Settings Font Size", "Meter Text Size",
                            "Column Gap (px)", "Show Stereo Balance Drift", "Max Range (+/- dB)",
-                           "Slow Drift Speed (sec)", "Fast Drift Speed (sec)", "Level", "Min DB", "Max DB",
+                           "Slow Drift Speed (sec)", "Fast Drift Speed (sec)", "Input", "Pre-fader", "Post-fader", "Min DB", "Max DB",
                            "Smoothing", "Meter Falloff (dB/s)", "Rolling Window (sec)",
                            "Enable Peak Target by Default", "Default Peak Target (dB)",
                            "Enable RMS Target by Default", "Default RMS Target (dB)",
                            "Marker Size", "Box Indent (px)", "Box Opacity" }) do
     assert(t:find("|" .. label .. "|", 1, true), label .. " is missing from Settings")
   end
-  for _, line in ipairs({ "1 / 2 / 3 : Meter Input / Pre-fader / Post-fader.",
+  for _, line in ipairs({ "1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.",
                           "Esc : Close the window when it is floating.",
                           "Space : Your REAPER Space shortcut (Play/stop by default).",
                           "R : Reset infinite and rolling meters.", "L : Lock/Unlock current track." }) do

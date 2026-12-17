@@ -215,6 +215,17 @@ The three Show buttons replace the two three-way switches sketched in the brains
 └──────────────────────────────┘
 ```
 
+## Amendment C (2026-12-17): several levels at once, in the original look
+
+Asked by TheFancyWolf in chat on 2026-12-17: "it was nice being able to see multiple meters, can we add that feature back so we are turning them on and off and it can show all three meters at the same time input pre and post?" **This section wins over Amendment B's "one at a time" and its "Not kept: several levels side by side".** Everything else in Amendment B stands.
+
+- **Switch:** IN, PRE and POST each turn their level on and off (click, keys 1 / 2 / 3, or three checkboxes "Input", "Pre-fader", "Post-fader" under "Levels Shown" in Meter Settings > Level Meters). A segment is lit while its level is shown. The last level that is on cannot be turned off. Post-fader only is the default. Saved as `S_show_in`, `S_show_pre`, `S_show_post`.
+- **Meters:** one group per shown level, side by side in signal order, each with the original PEAK and RMS pairs. With two or more groups a caption ("INPUT", "PRE-FADER", "POST-FADER") sits over each group and a grid-coloured line separates the groups. With one group the window is exactly Amendment B's.
+- **Narrow pairs:** when a readout value does not fit half a pair, the ↻ box is stacked under the ∞ box, each as wide as the pair, and the target marker shows the two distances in rows (infinite over rolling) without icons. Values shrink to fit, never under 9 px.
+- **Targets** stay one peak and one RMS target shared by every group, so the same line sits on each level.
+- **Engine:** every shown level has its own send; a level turned off loses its send and keeps its hidden track. On the master only Post-fader is shown, the saved choice is kept.
+- **Holds and clips:** a level turned on starts from zero; the others keep their holds and the clip count. Clips are logged at any shown level, each with the level's name in Recent Clips. The balance follows the last shown level (nearest the output) and restarts from the centre when that changes.
+
 ## Amendment B (2026-12-16): back to the original look
 
 Decided by TheFancyWolf in chat on 2026-12-16 after using the redesign: "I think this is a step backwards. We should go for the visual look of the original. This is harder to read." **This section wins over everything above about the main window's look, including Amendment A.** The metering engine, the measuring, the key handling and the code fixes stay.
