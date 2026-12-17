@@ -1232,8 +1232,7 @@ test("Settings has the original controls, the three levels and the text size", f
   for _, label in ipairs({ "Safe Zone", "Warning Zone", "Clip Zone", "Target Line", "Meter Background",
                            "Window Background", "Active Tab", "Inactive Tab", "Hovered Tab",
                            "Unselected Dim Opacity", "Tooltip Font Size", "Settings Font Size", "Meter Text Size",
-                           "Column Gap (px)", "Show Stereo Balance Drift", "Max Range (+/- dB)",
-                           "Slow Drift Speed (sec)", "Fast Drift Speed (sec)", "Input", "Pre-fader", "Post-fader", "Min DB", "Max DB",
+                           "Column Gap (px)", "Input", "Pre-fader", "Post-fader", "Min DB", "Max DB",
                            "Smoothing", "Meter Falloff (dB/s)", "Rolling Window (sec)",
                            "Enable Peak Target by Default", "Default Peak Target (dB)",
                            "Enable RMS Target by Default", "Default RMS Target (dB)",
@@ -1259,6 +1258,26 @@ test("the original settings are kept and saved", function()
   local keys = {}
   for _, w in ipairs(ext_writes(env)) do keys[w[3]] = w[4] end
   eq(keys.S_rms_db_min, "-40"); eq(keys.V_Color_Safe, tostring(0x112233FF))
+end)
+
+test("the stereo balance drift is gone: not drawn, not in Settings, no B key, nothing saved", function()
+  local M, env = load_meter({ visible = true })
+  env.selected = { name = "A" }
+  M.State.show_settings = true
+  frame(M, env)
+  local t = "|" .. table.concat(env.texts, "|") .. "|"
+  for _, gone in ipairs({ "STEREO BALANCE DRIFT", "Stereo Balance", "Show Stereo Balance Drift", "Max Range (+/- dB)",
+                          "Slow Drift Speed (sec)", "Fast Drift Speed (sec)", "B : Toggle Stereo Balance visibility." }) do
+    assert(not t:find("|" .. gone .. "|", 1, true), gone .. " is still drawn")
+  end
+  for _, k in ipairs({ "show_balance_meter", "balance_meter_height", "balance_db_scale", "balance_window_sec",
+                       "balance_window_sec_fast", "balance_val", "balance_val_fast", "balance_point" }) do
+    eq(M.State[k], nil, k)
+  end
+  env.calls = {}
+  env.shortcuts = { [reaper.ImGui_Key_B()] = true }
+  frame(M, env)
+  eq(#ext_writes(env), 0, "B changes nothing")
 end)
 
 -- Tests appended by later tasks go above this line.

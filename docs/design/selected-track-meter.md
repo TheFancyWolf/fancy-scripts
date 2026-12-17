@@ -215,6 +215,10 @@ The three Show buttons replace the two three-way switches sketched in the brains
 └──────────────────────────────┘
 ```
 
+## Amendment D (2026-12-17): no stereo balance drift
+
+Decided by TheFancyWolf in chat on 2026-12-17: "i dont think the stereo drift feature is useful. Can we remove all that feature and its related code?" **This section wins over every earlier mention of the balance strip.** The strip, the "Stereo Balance" Settings tab (visibility, range, drift speeds), the B shortcut, its Shortcuts line and the saved `S_show_balance_meter`, `S_balance_*` settings are gone; the meters start right under the IN / PRE / POST switch.
+
 ## Amendment C (2026-12-17): several levels at once, in the original look
 
 Asked by TheFancyWolf in chat on 2026-12-17: "it was nice being able to see multiple meters, can we add that feature back so we are turning them on and off and it can show all three meters at the same time input pre and post?" **This section wins over Amendment B's "one at a time" and its "Not kept: several levels side by side".** Everything else in Amendment B stands.
@@ -224,7 +228,7 @@ Asked by TheFancyWolf in chat on 2026-12-17: "it was nice being able to see mult
 - **Narrow pairs:** when a readout value does not fit half a pair, the ↻ box is stacked under the ∞ box, each as wide as the pair, and the target marker shows the two distances in rows (infinite over rolling) without icons. Values shrink to fit, never under 9 px.
 - **Targets** stay one peak and one RMS target shared by every group, so the same line sits on each level.
 - **Engine:** every shown level has its own send; a level turned off loses its send and keeps its hidden track. On the master only Post-fader is shown, the saved choice is kept.
-- **Holds and clips:** a level turned on starts from zero; the others keep their holds and the clip count. Clips are logged at any shown level, each with the level's name in Recent Clips. The balance follows the last shown level (nearest the output) and restarts from the centre when that changes.
+- **Holds and clips:** a level turned on starts from zero; the others keep their holds and the clip count. Clips are logged at any shown level, each with the level's name in Recent Clips.
 
 ## Amendment B (2026-12-16): back to the original look
 

@@ -1,13 +1,14 @@
 -- @description Fancy Selected Track Meter
 -- @author Fancy Scripts
--- @version 11.1.0
+-- @version 11.2.0
 -- @changelog
---   + The original look is back: track-colour header with the name pill and padlock, clip badge, menu button, stereo balance, PEAK and RMS pairs with the infinite and rolling boxes, scale numbers and the target marker
+--   + The original look is back: track-colour header with the name pill and padlock, clip badge, menu button, PEAK and RMS pairs with the infinite and rolling boxes, scale numbers and the target marker
 --   + Your own meter colours, colour pickers, column gap, dim opacity, separate RMS range and target marker size, indent and opacity are back
 --   + IN / PRE / POST under the header (keys 1, 2 and 3) turn each level on and off: every level that is on gets its own PEAK and RMS pair, side by side; Post-fader only by default
 --   + Meter Text Size in Settings: Normal, Large or Extra large for the track name, the readout values and the target marker values
 --   + Kept from 10.x: real RMS, Input / Pre-fader / Post-fader through hidden metering tracks, Esc closes a floating window, Space plays and stops
 --   - The Show row, status line and options menu of 10.x
+--   - The stereo balance drift strip, its Settings tab and the B shortcut
 -- @about
 --   Real-time visual metering display for the selected track, with customizable colors, peak hold and docking support.
 --   Shows Input (before the track's FX), Pre-fader (after the FX) and Post-fader, each on its own or side by side.
@@ -159,9 +160,7 @@ local State = {
     show_pre            = DEFAULTS.show_pre,
     show_post           = DEFAULTS.show_post,
     shown               = {},                   -- [id] = true for every level shown last frame
-    balance_point       = nil,                  -- the level the balance was read from last frame
     show_settings       = false,
-    show_balance_meter  = true,
 
     meter_scale_mode    = 1,
 
@@ -169,14 +168,6 @@ local State = {
     locked_track        = nil,
     locked_guid         = nil,   -- finds the locked track again if an undo gives it a new pointer
     last_active_track   = nil,
-
-    -- Balance Drift Parameters
-    balance_meter_height   = 80,
-    balance_db_scale       = 12.0,
-    balance_window_sec     = 2.0,
-    balance_window_sec_fast= 0.15,
-    balance_val            = 0.0,
-    balance_val_fast       = 0.0,
 
     column_gap    = 12,
     peak_warn_db  = -6.0,
@@ -221,8 +212,7 @@ for _, id in ipairs(POINTS) do State.points[id] = new_point() end
 
 local PersistStateKeys = {
     "show_in", "show_pre", "show_post",
-    "show_balance_meter", "meter_scale_mode",
-    "balance_meter_height", "balance_db_scale", "balance_window_sec", "balance_window_sec_fast",
+    "meter_scale_mode",
     "column_gap", "peak_db_min", "peak_db_max", "rms_db_min", "rms_db_max",
     "falloff_db_sec", "damping",
     "tgt_peak_active", "tgt_peak_db", "tgt_rms_active", "tgt_rms_db",
@@ -781,8 +771,8 @@ local function point_source(id, track, track_is_master, now)
 end
 
 -- Moves one point's bars, holds and rolling history by one frame. Readings are linear amplitudes; a
--- loudness of 0 is silence (-150), never derived from the peak. Returns the frame's peaks (dB) and the
--- louder incoming RMS (dB) for the clip log and balance.
+-- loudness of 0 is silence (-150), never derived from the peak. Returns the frame's left and right
+-- peaks (dB) for the clip log.
 local function measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
     local cur_peak_l, cur_peak_r = AmpToDb(peak_l), AmpToDb(peak_r)
     local cur_rms_l, cur_rms_r = AmpToDb(rms_l), AmpToDb(rms_r)
@@ -830,7 +820,7 @@ local function measure_point(p, peak_l, peak_r, rms_l, rms_r, dt, now, is_playin
         p.disp_roll_peak, p.disp_roll_rms = -150, -150
     end
 
-    return cur_peak_l, cur_peak_r, max_incoming_rms
+    return cur_peak_l, cur_peak_r
 end
 
 -- Clears the clip log and count (track change, level change, C)
@@ -932,14 +922,13 @@ local function clear_clips_and_holds()
     clear_clips()
 end
 
--- Plain keys, no modifier, no repeat: 1 2 3 L B M R C
+-- Plain keys, no modifier, no repeat: 1 2 3 L M R C
 local function handle_keys(track, track_is_master)
     local point_keys = { reaper.ImGui_Key_1(), reaper.ImGui_Key_2(), reaper.ImGui_Key_3() }
     for i, id in ipairs(POINTS) do
         if reaper.ImGui_Shortcut(ctx, point_keys[i]) then Logic.toggle_point(State, id, track_is_master) end
     end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_L()) then toggle_lock(track) end
-    if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_B()) then State.show_balance_meter = not State.show_balance_meter end
     if reaper.ImGui_Shortcut(ctx, reaper.ImGui_Key_M()) then
         State.meter_scale_mode = State.meter_scale_mode == 1 and 2 or 1
     end
@@ -1029,69 +1018,6 @@ local function has_instrument(track, track_is_master)
         c.value = (reaper.TrackFX_GetInstrument(track) or -1) >= 0
     end
     return c.value
-end
-
-local function DrawBalanceMeter(draw_list, width, x_pos, y_pos, balance_val, balance_val_fast, current_height)
-    reaper.ImGui_DrawList_AddRectFilled(draw_list, x_pos, y_pos, x_pos + width, y_pos + current_height + 10, VisualSettings.Color_MeterBG, 6.0)
-
-    local center_x = x_pos + (width / 2)
-    local center_y = y_pos + (current_height / 2 + 2)
-
-    local track_w = width - 60
-    local track_x1 = center_x - (track_w / 2)
-    local track_x2 = center_x + (track_w / 2)
-
-    reaper.ImGui_DrawList_AddLine(draw_list, track_x1, center_y, track_x2, center_y, VisualSettings.Color_GridLine, 2.0)
-    reaper.ImGui_DrawList_AddLine(draw_list, center_x, center_y - 8, center_x, center_y + 8, VisualSettings.Color_TextDim, 2.0)
-
-    local max_db = State.balance_db_scale or 12.0
-    local half_db = max_db / 2.0
-    local ticks = {-max_db, -half_db, half_db, max_db}
-
-    for _, db in ipairs(ticks) do
-        local px = center_x + (db / max_db) * (track_w / 2)
-        reaper.ImGui_DrawList_AddLine(draw_list, px, center_y - 4, px, center_y + 4, VisualSettings.Color_GridLine, 1.5)
-
-        local txt
-        if math.floor(db) == db then txt = tostring(math.abs(db))
-        else txt = string.format("%.1f", math.abs(db)) end
-
-        reaper.ImGui_PushFont(ctx, bold_font, 11)
-        local tw = reaper.ImGui_CalcTextSize(ctx, txt)
-        reaper.ImGui_PopFont(ctx)
-        reaper.ImGui_DrawList_AddTextEx(draw_list, bold_font, 11, px - (tw/2), center_y + 10, VisualSettings.Color_TextDim, txt)
-    end
-
-    local title_tw = reaper.ImGui_CalcTextSize(ctx, "STEREO BALANCE DRIFT")
-    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, center_x - (title_tw/2), y_pos + 10, VisualSettings.Color_Text, "STEREO BALANCE DRIFT")
-    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, track_x1, y_pos + 10, VisualSettings.Color_TextDim, "L")
-
-    local r_tw = reaper.ImGui_CalcTextSize(ctx, "R")
-    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, track_x2 - r_tw, y_pos + 10, VisualSettings.Color_TextDim, "R")
-
-    local safe_slow = balance_val or 0.0
-    local safe_fast = balance_val_fast or 0.0
-    local clamped_val_slow = math.max(-max_db, math.min(safe_slow, max_db))
-    local clamped_val_fast = math.max(-max_db, math.min(safe_fast, max_db))
-
-    local bubble_x_slow = center_x + (clamped_val_slow / max_db) * (track_w / 2)
-    local bubble_x_fast = center_x + (clamped_val_fast / max_db) * (track_w / 2)
-
-    reaper.ImGui_DrawList_AddCircle(draw_list, bubble_x_fast, center_y, 9, 0xFFFFFF44, 12, 1.5)
-    reaper.ImGui_DrawList_AddCircleFilled(draw_list, bubble_x_slow, center_y, 6, VisualSettings.Color_Safe)
-    reaper.ImGui_DrawList_AddCircleFilled(draw_list, bubble_x_slow, center_y, 2, VisualSettings.Color_Background)
-
-    local diff_str
-    if math.abs(safe_slow) < 0.1 then diff_str = "Perfectly Centered"
-    elseif safe_slow < 0 then diff_str = string.format("Left leaning by %.1f dB", math.abs(safe_slow))
-    else diff_str = string.format("Right leaning by %.1f dB", math.abs(safe_slow)) end
-
-    local diff_tw = reaper.ImGui_CalcTextSize(ctx, diff_str)
-    reaper.ImGui_DrawList_AddTextEx(draw_list, nil, 12, center_x - (diff_tw/2), y_pos + current_height - 10, VisualSettings.Color_TextDim, diff_str)
-
-    reaper.ImGui_SetCursorScreenPos(ctx, x_pos, y_pos)
-    reaper.ImGui_InvisibleButton(ctx, "balance_tt", width, current_height)
-    DrawTooltip(ctx, "Stereo Balance Drift\n\nShows the spatial center of mass for the mix.\nCalculated by taking the difference between Left and Right RMS,\nthen passing it through dual RC integration filters\n(Slow for gravity, Fast for transients).\n\nShortcut: B")
 end
 
 -- IN / PRE / POST across the window under the header, one segment each, in the tab colours; a segment is lit
@@ -1492,7 +1418,7 @@ end
 -- 6g. MAIN WINDOW
 -------------------------------------------------------------------------------
 -- The original window: header strip in the track colour with the name pill, padlock, clip badge and menu
--- button; the IN / PRE / POST switch; the balance; a PEAK and an RMS pair for every shown level, side by
+-- button; the IN / PRE / POST switch; a PEAK and an RMS pair for every shown level, side by
 -- side in signal order and labelled when there are two or more; the scale dropdown. Returns false when Esc
 -- closed a floating window. A level turned on or off this frame shows from the next frame on.
 local function draw_main_contents(track, track_is_master, shown_list, docked)
@@ -1644,11 +1570,6 @@ local function draw_main_contents(track, track_is_master, shown_list, docked)
     local content_start_y = switch_y + VisualSettings.Switch_Height + 15
     local v_meter_start_y = content_start_y
 
-    if State.show_balance_meter and available_w > 100 then
-        local bal_x = win_pos_x + VisualSettings.Window_Padding
-        DrawBalanceMeter(draw_list, available_w, bal_x, content_start_y, State.balance_val, State.balance_val_fast, State.balance_meter_height)
-        v_meter_start_y = content_start_y + State.balance_meter_height + 20
-    end
 
     -- With two or three levels a label line names each level over its pairs
     local n = #shown_list
@@ -1781,8 +1702,6 @@ local function loop()
 
     if is_playing and not was_playing then
         for _, id in ipairs(POINTS) do clear_holds(State.points[id]) end
-        State.balance_val  = 0.0
-        State.balance_val_fast = 0.0
         State.play_start_time = now
         State.last_clip_time = -100
     end
@@ -1818,8 +1737,6 @@ local function loop()
     -- A new track starts from zero
     if track ~= State.last_active_track then
         for _, id in ipairs(POINTS) do clear_holds(State.points[id]) end
-        State.balance_val  = 0.0
-        State.balance_val_fast = 0.0
         clear_clips()
         State.last_active_track = track
     end
@@ -1834,7 +1751,6 @@ local function loop()
 
     -- Every shown level is measured. Clips are logged at any of them, with the loudest level's name.
     local clip_peak, clip_point = -150, nil
-    local bal_peak_l, bal_peak_r, bal_rms = -150, -150, -150
     for _, id in ipairs(shown_list) do
         local src = not is_warming_up and point_source(id, track, track_is_master, now) or nil
         local peak_l, peak_r, rms_l, rms_r = 0, 0, 0, 0
@@ -1844,12 +1760,10 @@ local function loop()
             rms_l  = reaper.Track_GetPeakInfo(src, 1024) or 0
             rms_r  = reaper.Track_GetPeakInfo(src, 1025) or 0
         end
-        local cur_peak_l, cur_peak_r, max_incoming_rms =
+        local cur_peak_l, cur_peak_r =
             measure_point(State.points[id], peak_l, peak_r, rms_l, rms_r, dt, now, is_playing, is_warming_up)
         local frame_peak = math.max(cur_peak_l, cur_peak_r)
         if frame_peak > clip_peak then clip_peak, clip_point = frame_peak, id end
-        -- The balance follows the last shown level (the one nearest the track's output)
-        bal_peak_l, bal_peak_r, bal_rms = cur_peak_l, cur_peak_r, max_incoming_rms
     end
 
     -- 📡 Actionable Clip Logging
@@ -1864,24 +1778,6 @@ local function loop()
         end
     end
 
-    -- Balance: a new level to follow starts it from the centre; silence (no track, or a level not measured
-    -- yet) lets it drift back there
-    local balance_point = shown_list[#shown_list]
-    if balance_point ~= State.balance_point then
-        State.balance_val, State.balance_val_fast = 0.0, 0.0
-        State.balance_point = balance_point
-    end
-    local bp = State.points[balance_point]
-    local target_balance_slow = 0.0
-    local target_balance_fast = 0.0
-    if bal_rms > -70.0 then target_balance_slow = bp.rms_r - bp.rms_l end
-    if math.max(bal_peak_l, bal_peak_r) > -70.0 then target_balance_fast = bal_peak_r - bal_peak_l end
-
-    local alpha_bal_slow = 1.0 - math.exp(-dt / State.balance_window_sec)
-    State.balance_val = State.balance_val + (target_balance_slow - State.balance_val) * alpha_bal_slow
-
-    local alpha_bal_fast = 1.0 - math.exp(-dt / State.balance_window_sec_fast)
-    State.balance_val_fast = State.balance_val_fast + (target_balance_fast - State.balance_val_fast) * alpha_bal_fast
 
     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_WindowBg(), VisualSettings.Color_Background)
     reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_WindowPadding(), 0, 0)
@@ -2082,39 +1978,7 @@ local function loop()
                     reaper.ImGui_EndTabItem(ctx)
                 end
 
-                -- TAB 2: Stereo Balance
-                if reaper.ImGui_BeginTabItem(ctx, "Stereo Balance") then
-                    reaper.ImGui_Text(ctx, "Visibility")
-                    reaper.ImGui_Separator(ctx)
-                    local _
-                    _, State.show_balance_meter = reaper.ImGui_Checkbox(ctx, "Show Stereo Balance Drift", State.show_balance_meter)
-                    DrawTooltip(ctx, "Toggle the top horizontal balance meter.\nShortcut: B")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "Range")
-                    reaper.ImGui_Separator(ctx)
-                    _, State.balance_db_scale = reaper.ImGui_SliderDouble(ctx, "Max Range (+/- dB)", State.balance_db_scale, 1.0, 24.0, "%.1f")
-                    DrawTooltip(ctx, "Decibel range from center to edge.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Text(ctx, "Drift Speeds")
-                    reaper.ImGui_Separator(ctx)
-                    _, State.balance_window_sec = reaper.ImGui_SliderDouble(ctx, "Slow Drift Speed (sec)", State.balance_window_sec, 0.1, 10.0, "%.1f")
-                    DrawTooltip(ctx, "Integration time for sustained RMS balance.")
-
-                    _, State.balance_window_sec_fast = reaper.ImGui_SliderDouble(ctx, "Fast Drift Speed (sec)", State.balance_window_sec_fast, 0.033, 2.0, "%.3f")
-                    DrawTooltip(ctx, "Integration time for instantaneous Peak balance.")
-
-                    reaper.ImGui_Dummy(ctx, 0, 10)
-                    reaper.ImGui_Separator(ctx)
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), VisualSettings.Color_TextDim)
-                    reaper.ImGui_Text(ctx, "💡 Tip: Ctrl/Cmd + Click any slider to type a value.")
-                    reaper.ImGui_PopStyleColor(ctx)
-
-                    reaper.ImGui_EndTabItem(ctx)
-                end
-
-                -- TAB 3: Level Meters
+                -- TAB 2: Level Meters
                 if reaper.ImGui_BeginTabItem(ctx, "Level Meters") then
                     reaper.ImGui_Text(ctx, "Levels Shown")
                     reaper.ImGui_Separator(ctx)
@@ -2170,7 +2034,7 @@ local function loop()
                     reaper.ImGui_EndTabItem(ctx)
                 end
 
-                -- TAB 4: Target Markers
+                -- TAB 3: Target Markers
                 if reaper.ImGui_BeginTabItem(ctx, "Target Markers") then
                     reaper.ImGui_Text(ctx, "Peaks")
                     reaper.ImGui_Separator(ctx)
@@ -2213,7 +2077,7 @@ local function loop()
                     reaper.ImGui_EndTabItem(ctx)
                 end
 
-                -- TAB 5: Shortcuts
+                -- TAB 4: Shortcuts
                 if reaper.ImGui_BeginTabItem(ctx, "Shortcuts") then
                     reaper.ImGui_Text(ctx, "Keyboard Shortcuts")
                     reaper.ImGui_Separator(ctx)
@@ -2221,7 +2085,6 @@ local function loop()
                     reaper.ImGui_Text(ctx, "1 / 2 / 3 : Show or hide Input / Pre-fader / Post-fader.")
                     reaper.ImGui_Text(ctx, "R : Reset infinite and rolling meters.")
                     reaper.ImGui_Text(ctx, "C : Clear clip log and reset meters.")
-                    reaper.ImGui_Text(ctx, "B : Toggle Stereo Balance visibility.")
                     reaper.ImGui_Text(ctx, "M : Switch Meter Scale Mode (Linear/Mixer).")
                     reaper.ImGui_Text(ctx, "L : Lock/Unlock current track.")
                     reaper.ImGui_Text(ctx, "Esc : Close the window when it is floating.")
